@@ -56,6 +56,7 @@ type openedFont struct {
 	fontID  int32
 	metrics FontMetrics
 	face    *goFont.Face
+	size    int32
 }
 
 // HarfBuzzTextLayout implements [TextLayout] using HarfBuzz shaping
@@ -68,6 +69,11 @@ type HarfBuzzTextLayout struct {
 	provider GlyphProvider
 	fonts    [MaxFonts]*openedFont
 	cache    *shapeCache
+	// slotGeneration counts, per fontID, how often the provider has handed
+	// the layout that ID for another font. It is part of the shape cache
+	// key, so runs shaped with a slot's earlier font are never returned for
+	// its current one.
+	slotGeneration [MaxFonts]uint32
 }
 
 // NewTextLayout creates a [HarfBuzzTextLayout] that loads fonts from
@@ -118,31 +124,41 @@ func (tl *HarfBuzzTextLayout) OpenTemporaryFont(req OpenFontRequest) (FontMetric
 	return metrics, nil
 }
 
-// CloseTemporaryFont forwards to the provider. No-op for permanent-range
-// fontIDs (which is what every fontID returned by the current provider
-// stubs is, until the temp-pool IPC lands).
+// CloseTemporaryFont forwards to the provider, which may release the slot
+// and give its fontID to the next font opened (see registerOpenedFont).
+// No-op for permanent fontIDs.
 func (tl *HarfBuzzTextLayout) CloseTemporaryFont(fontID int32) error {
 	return tl.provider.CloseTemporaryFont(fontID)
 }
 
 // registerOpenedFont stages a freshly-returned font with the HarfBuzz
-// shaper if it hasn't already been seen at this fontID. Bounded by
-// MaxFonts; out-of-range IDs (temp-pool with 0x1000 bit, once the real
+// shaper unless the layout already holds that font at this fontID. Bounded
+// by MaxFonts; out-of-range IDs (temp-pool with 0x1000 bit, once the real
 // IPC lands) skip registration here and would route through whatever
 // expanded scheme replaces the fixed-size tl.fonts table.
+//
+// A provider reuses the fontID of a closed temporary font for the next font
+// it opens (DirectGlyphProvider.CloseTemporaryFont, allocFontID), and the
+// close may have gone through another layout or DrawContext on the same
+// provider. So a fontID the layout knows can come back for another face or
+// size: the layout then registers the new font in place of the old one.
 func (tl *HarfBuzzTextLayout) registerOpenedFont(metrics FontMetrics, size int32) {
 	if metrics.FontID < 0 || metrics.FontID >= MaxFonts {
 		return
 	}
-	if tl.fonts[metrics.FontID] != nil {
-		return
-	}
 	face := tl.provider.Face(metrics.FontID)
+	if of := tl.fonts[metrics.FontID]; of != nil {
+		if of.face == face && of.size == size {
+			return
+		}
+		tl.slotGeneration[metrics.FontID]++
+	}
 	tl.shaper.RegisterFont(metrics.FontID, face, size)
 	tl.fonts[metrics.FontID] = &openedFont{
 		fontID:  metrics.FontID,
 		metrics: metrics,
 		face:    face,
+		size:    size,
 	}
 }
 
@@ -165,6 +181,7 @@ func (tl *HarfBuzzTextLayout) shapeWithCache(params ShapingParams) (ShapedRun, e
 	key := shapeCacheKey{
 		text:      params.Text,
 		fontID:    params.FontID,
+		slotGen:   tl.slotGenerationOf(params.FontID),
 		direction: params.Direction,
 		script:    params.Script,
 		language:  params.Language,
@@ -179,6 +196,15 @@ func (tl *HarfBuzzTextLayout) shapeWithCache(params ShapingParams) (ShapedRun, e
 	}
 	tl.cache.put(key, run)
 	return run, nil
+}
+
+// slotGenerationOf is the generation of fontID's slot, 0 for an ID outside
+// the table (which the shaper rejects).
+func (tl *HarfBuzzTextLayout) slotGenerationOf(fontID int32) uint32 {
+	if fontID < 0 || fontID >= MaxFonts {
+		return 0
+	}
+	return tl.slotGeneration[fontID]
 }
 
 // LayoutText shapes the text and rasterizes each glyph, returning

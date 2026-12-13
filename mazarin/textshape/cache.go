@@ -17,6 +17,7 @@ const ShapeCacheSize = 16384
 type shapeCacheKey struct {
 	text      string
 	fontID    int32
+	slotGen   uint32 // HarfBuzzTextLayout.slotGeneration of fontID when shaped
 	direction Direction
 	script    Script
 	language  string
