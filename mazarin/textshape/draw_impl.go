@@ -97,8 +97,7 @@ type DrawContextImpl struct {
 	groupStack []groupEntry
 
 	// text
-	tl      *HarfBuzzTextLayout
-	metrics [MaxFonts]*FontMetrics
+	tl *HarfBuzzTextLayout
 }
 
 // NewDrawContext creates a DrawContextImpl rendering onto a new width×height
@@ -163,11 +162,10 @@ func (dc *DrawContextImpl) Height() int         { return dc.height }
 func (dc *DrawContextImpl) NewChildContext(target *image.RGBA) DrawContext {
 	b := target.Bounds()
 	child := &DrawContextImpl{
-		width:   b.Dx(),
-		height:  b.Dy(),
-		im:      target,
-		tl:      dc.tl,
-		metrics: dc.metrics,
+		width:  b.Dx(),
+		height: b.Dy(),
+		im:     target,
+		tl:     dc.tl,
 	}
 	child.gs = graphicsState{
 		matrix:        IdentityMatrix(),
@@ -1445,58 +1443,34 @@ func (dc *DrawContextImpl) FillRectangle(x, y, w, h float64) {
 
 // --- Text ---
 
-// OpenFont loads a font via the internal TextLayout and caches its metrics.
+// OpenFont loads a font via the internal TextLayout, which keeps its
+// metrics for GetFontMetrics.
 func (dc *DrawContextImpl) OpenFont(family string, variant, size int32) (FontMetrics, error) {
-	m, err := dc.tl.OpenFont(OpenFontRequest{
+	return dc.tl.OpenFont(OpenFontRequest{
 		Family:  family,
 		Variant: variant,
 		Size:    size,
 	})
-	if err != nil {
-		return FontMetrics{}, err
-	}
-	dc.cacheFontMetrics(m)
-	return m, nil
 }
 
 // OpenTemporaryFont forwards to the underlying TextLayout's temp-pool
-// open. Caches the returned metrics the same way OpenFont does so
-// subsequent GetFontMetrics(fontID) calls work uniformly. Callers must
+// open; GetFontMetrics(fontID) works as after OpenFont. Callers must
 // pair with CloseTemporaryFont once the render scope ends; see the
 // [DrawContext.OpenTemporaryFont] doc comment for permanent-fontID
 // no-op semantics.
 func (dc *DrawContextImpl) OpenTemporaryFont(family string, variant, size int32) (FontMetrics, error) {
-	m, err := dc.tl.OpenTemporaryFont(OpenFontRequest{
+	return dc.tl.OpenTemporaryFont(OpenFontRequest{
 		Family:  family,
 		Variant: variant,
 		Size:    size,
 	})
-	if err != nil {
-		return FontMetrics{}, err
-	}
-	dc.cacheFontMetrics(m)
-	return m, nil
 }
 
 // CloseTemporaryFont releases a temporary fontID previously returned by
 // OpenTemporaryFont. Forwards to the TextLayout (and through to the
-// provider). The metrics cache entry is left in place — permanent-range
-// fontIDs may still be reused by other callers, and temp-range entries
-// will be overwritten on the next OpenTemporaryFont with the same ID.
+// provider), which may give the fontID to the next font opened.
 func (dc *DrawContextImpl) CloseTemporaryFont(fontID int32) error {
 	return dc.tl.CloseTemporaryFont(fontID)
-}
-
-// cacheFontMetrics stores metrics in the per-fontID cache so
-// GetFontMetrics works without going back through the TextLayout.
-// Bounds-checked; out-of-range fontIDs (e.g. temp-pool 0x1000+ once
-// the real IPC lands) silently skip cache population — those callers
-// will pay a small lookup cost via tl.CachedFontMetrics fallback.
-func (dc *DrawContextImpl) cacheFontMetrics(m FontMetrics) {
-	if m.FontID >= 0 && int(m.FontID) < len(dc.metrics) {
-		cp := m
-		dc.metrics[m.FontID] = &cp
-	}
 }
 
 // RegisterBuffer forwards a font buffer registration to the underlying
@@ -1732,12 +1706,12 @@ func (dc *DrawContextImpl) MeasureTextWithFeatures(text string, fontID int32, fe
 	return float64(adv) / 64.0
 }
 
-// GetFontMetrics returns the cached metrics for a previously opened font.
+// GetFontMetrics returns the metrics of the font the TextLayout holds at
+// fontID: the layout is the one place that follows a fontID from one font
+// to the next (HarfBuzzTextLayout.registerOpenedFont), and contexts that
+// share it (NewChildContext) see the same font.
 func (dc *DrawContextImpl) GetFontMetrics(fontID int32) FontMetrics {
-	if fontID >= 0 && int(fontID) < len(dc.metrics) && dc.metrics[fontID] != nil {
-		return *dc.metrics[fontID]
-	}
-	return FontMetrics{}
+	return dc.tl.CachedFontMetrics(fontID)
 }
 
 // TextLayout returns the underlying TextLayout for direct access to
