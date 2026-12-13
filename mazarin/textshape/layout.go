@@ -138,10 +138,12 @@ func (tl *HarfBuzzTextLayout) CloseTemporaryFont(fontID int32) error {
 // expanded scheme replaces the fixed-size tl.fonts table.
 //
 // A provider reuses the fontID of a closed temporary font for the next font
-// it opens (DirectGlyphProvider.CloseTemporaryFont, allocFontID), and the
-// close may have gone through another layout or DrawContext on the same
-// provider. So a fontID the layout knows can come back for another face or
-// size: the layout then registers the new font in place of the old one.
+// it opens (DirectGlyphProvider.CloseTemporaryFont, allocFontID). So a
+// fontID the layout knows can come back from an open for another face or
+// size, whoever closed the old font: the layout then registers the new font
+// in place of the old one. It learns this only from its own opens: a layout
+// that keeps using a fontID another layout on the provider has closed and
+// reused still shapes with the old font.
 // The face is the font's identity here, so a temporary font that is closed
 // and opened again is registered afresh when the provider parsed it again
 // (no other slot kept its face), and its cached runs are shaped again.
@@ -150,11 +152,10 @@ func (tl *HarfBuzzTextLayout) registerOpenedFont(metrics FontMetrics, size int32
 		return
 	}
 	face := tl.provider.Face(metrics.FontID)
-	if of := tl.fonts[metrics.FontID]; of != nil {
-		if of.face == face && of.size == size {
-			return
-		}
-		tl.slotGeneration[metrics.FontID]++
+	of := tl.fonts[metrics.FontID]
+	if of != nil && of.face == face && of.size == size {
+		of.metrics = metrics
+		return
 	}
 	tl.shaper.RegisterFont(metrics.FontID, face, size)
 	tl.fonts[metrics.FontID] = &openedFont{
@@ -162,6 +163,11 @@ func (tl *HarfBuzzTextLayout) registerOpenedFont(metrics FontMetrics, size int32
 		metrics: metrics,
 		face:    face,
 		size:    size,
+	}
+	if of != nil {
+		// After the new font is in place, so that a run shaped meanwhile
+		// with the old one is cached under the old generation.
+		tl.slotGeneration[metrics.FontID]++
 	}
 }
 

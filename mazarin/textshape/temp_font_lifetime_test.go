@@ -148,9 +148,14 @@ func TestTextLayoutReregistersRecycledSlot(t *testing.T) {
 		name   string
 		second OpenFontRequest
 		text   string
+		// held, when set, stays open throughout, so that the provider
+		// shares its face with the fonts of the same family.
+		held *OpenFontRequest
 	}{
-		{"another size", OpenFontRequest{Family: testFontLatin, Size: 36}, "Hello"},
-		{"another face", OpenFontRequest{Family: testFontCJK, Size: 18}, "Hello"},
+		{"another size", OpenFontRequest{Family: testFontLatin, Size: 36}, "Hello", nil},
+		{"another face", OpenFontRequest{Family: testFontCJK, Size: 18}, "Hello", nil},
+		{"another size of a shared face", OpenFontRequest{Family: testFontLatin, Size: 36}, "Hello",
+			&OpenFontRequest{Family: testFontLatin, Size: 24}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shape := func(tl *HarfBuzzTextLayout, fontID int32) ShapedRun {
@@ -170,6 +175,11 @@ func TestTextLayoutReregistersRecycledSlot(t *testing.T) {
 			want := shape(fresh, wantMetrics.FontID)
 
 			tl := NewTextLayout(fontDir(t))
+			if tc.held != nil {
+				if _, err := tl.OpenFont(*tc.held); err != nil {
+					t.Fatalf("OpenFont held: %v", err)
+				}
+			}
 			old, err := tl.OpenTemporaryFont(first)
 			if err != nil {
 				t.Fatalf("OpenTemporaryFont first: %v", err)
@@ -188,6 +198,9 @@ func TestTextLayoutReregistersRecycledSlot(t *testing.T) {
 				t.Fatalf("second font got fontID %d, want the recycled %d: the test no longer exercises slot reuse", got.FontID, old.FontID)
 			}
 
+			if tc.held != nil && tl.provider.Face(got.FontID) != tl.provider.Face(0) {
+				t.Fatalf("the recycled slot does not share the held font's face: the test no longer exercises a shared face")
+			}
 			if cached := tl.CachedFontMetrics(got.FontID); cached != got {
 				t.Errorf("CachedFontMetrics = %+v, want the second font's %+v", cached, got)
 			}
