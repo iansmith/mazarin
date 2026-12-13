@@ -142,6 +142,9 @@ func (tl *HarfBuzzTextLayout) CloseTemporaryFont(fontID int32) error {
 // close may have gone through another layout or DrawContext on the same
 // provider. So a fontID the layout knows can come back for another face or
 // size: the layout then registers the new font in place of the old one.
+// The face is the font's identity here, so a temporary font that is closed
+// and opened again is registered afresh when the provider parsed it again
+// (no other slot kept its face), and its cached runs are shaped again.
 func (tl *HarfBuzzTextLayout) registerOpenedFont(metrics FontMetrics, size int32) {
 	if metrics.FontID < 0 || metrics.FontID >= MaxFonts {
 		return
