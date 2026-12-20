@@ -74,6 +74,8 @@ type HarfBuzzTextLayout struct {
 	// key, so runs shaped with a slot's earlier font are never returned for
 	// its current one.
 	slotGeneration [MaxFonts]uint32
+	// transformed holds glyph masks rasterized through a draw matrix.
+	transformed transformedGlyphCache
 }
 
 // NewTextLayout creates a [HarfBuzzTextLayout] that loads fonts from
@@ -224,7 +226,7 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 		return nil, err
 	}
 
-	of := tl.fonts[params.FontID]
+	of := tl.openedFont(params.FontID)
 	if of == nil {
 		return nil, err
 	}
@@ -272,10 +274,24 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 // CachedFontMetrics returns the FontMetrics for a previously opened font.
 // Returns zero-value FontMetrics if fontID has not been opened.
 func (tl *HarfBuzzTextLayout) CachedFontMetrics(fontID int32) FontMetrics {
-	if fontID < 0 || fontID >= MaxFonts || tl.fonts[fontID] == nil {
+	of := tl.openedFont(fontID)
+	if of == nil {
 		return FontMetrics{}
 	}
-	return tl.fonts[fontID].metrics
+	return of.metrics
+}
+
+// openedFont returns the font the layout holds at fontID, nil if none.
+func (tl *HarfBuzzTextLayout) openedFont(fontID int32) *openedFont {
+	if fontID < 0 || fontID >= MaxFonts {
+		return nil
+	}
+	return tl.fonts[fontID]
+}
+
+// scale is the font's pixels per font unit, as the providers compute it.
+func (of *openedFont) scale() float32 {
+	return float32(of.size) / float32(of.face.Upem())
 }
 
 // ShapeText shapes text and returns per-glyph IDs and advances without

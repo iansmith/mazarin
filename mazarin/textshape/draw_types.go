@@ -121,6 +121,13 @@ func (a Matrix) Multiply(b Matrix) Matrix {
 	}
 }
 
+// isTranslation reports whether a only moves points: its 2×2 is the
+// identity, to within the rounding a matrix composed back to it carries.
+func (a Matrix) isTranslation() bool {
+	const eps = 1e-9
+	return math.Abs(a.XX-1) < eps && math.Abs(a.YY-1) < eps && math.Abs(a.XY) < eps && math.Abs(a.YX) < eps
+}
+
 func (a Matrix) TransformPoint(x, y float64) (float64, float64) {
 	return a.XX*x + a.XY*y + a.X0, a.YX*x + a.YY*y + a.Y0
 }
