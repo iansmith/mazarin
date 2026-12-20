@@ -170,6 +170,8 @@ func (tl *HarfBuzzTextLayout) registerOpenedFont(metrics FontMetrics, size int32
 		// After the new font is in place, so that a run shaped meanwhile
 		// with the old one is cached under the old generation.
 		tl.slotGeneration[metrics.FontID]++
+		// Its keys hold faces, and this was the layout's last use of one.
+		tl.transformed.reset()
 	}
 }
 

@@ -45,8 +45,24 @@ func newGlyphMatrix(m Matrix) glyphMatrix {
 	return gm
 }
 
+// identityGlyphMatrix leaves the outline as rasterized.
+var identityGlyphMatrix = glyphMatrix{xx: 1, yy: 1}
+
 // isAxisAligned reports whether m only scales (or mirrors) along the axes.
 func (m glyphMatrix) isAxisAligned() bool { return m.xy == 0 && m.yx == 0 }
+
+// glyphRaster splits the 2×2 of m, for glyphs of the font of, into the
+// pixels per font unit to rasterize at and the matrix left to apply to the
+// outline. A uniform scale is all font size, with the identity left over:
+// the glyphs are then rasterized by [RenderGlyph] exactly as a provider
+// rasterizes them for a font opened at the scaled size.
+func (of *openedFont) glyphRaster(m Matrix) (scale float32, gm glyphMatrix) {
+	gm = newGlyphMatrix(m)
+	if gm.isAxisAligned() && gm.xx == gm.yy && gm.xx > 0 {
+		return float32(float64(of.size)*m.XX) / float32(of.face.Upem()), identityGlyphMatrix
+	}
+	return of.scale(), gm
+}
 
 // maxGlyphMaskSize is the device text size above which glyphs are filled as
 // paths, ShouldDrawAsPath's memoryLimit.
@@ -61,16 +77,18 @@ func shouldDrawAsPath(size int32, m Matrix) bool {
 }
 
 // textMatrix returns the affine draw matrix, or false when the transform has
-// a perspective part and no affine matrix describes it.
+// a perspective part and no affine matrix describes it. A perspective row
+// within matrixEpsilon of (0, 0, w) is the residue of a composition, not
+// perspective.
 func (dc *DrawContextImpl) textMatrix() (Matrix, bool) {
 	if !dc.gs.hasProj {
 		return dc.gs.matrix, true
 	}
 	p := dc.gs.proj
-	if p[6] != 0 || p[7] != 0 || p[8] <= projNearEpsilon {
+	w := p[8]
+	if w <= projNearEpsilon || math.Abs(p[6]) >= matrixEpsilon*w || math.Abs(p[7]) >= matrixEpsilon*w {
 		return Matrix{}, false
 	}
-	w := p[8]
 	return Matrix{XX: p[0] / w, XY: p[1] / w, X0: p[2] / w, YX: p[3] / w, YY: p[4] / w, Y0: p[5] / w}, true
 }
 
@@ -126,7 +144,7 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 		return true
 	}
 
-	gm := newGlyphMatrix(m)
+	scale, gm := of.glyphRaster(m)
 	eachGlyph(func(gid uint32, gx, gy float64) {
 		// Masks are rasterized for a pen on the pixel grid. Along the axes
 		// the pen snaps as on the untransformed route (x floored, y
@@ -141,7 +159,7 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 		if !isPixelCoord(dx) || !isPixelCoord(dy) {
 			return
 		}
-		g := dc.tl.transformedGlyph(of, gid, gm)
+		g := dc.tl.transformedGlyph(of.face, scale, gid, gm)
 		if len(g.alpha) == 0 {
 			return
 		}
@@ -263,13 +281,14 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 	}, alpha.Pix
 }
 
-// transformedGlyphKey identifies a transformed glyph mask. The face and
-// size stand for the font, not its fontID, which a provider reuses.
+// transformedGlyphKey identifies a transformed glyph mask by what it was
+// rasterized from (openedFont.glyphRaster). The face stands for the font,
+// not its fontID, which a provider reuses.
 type transformedGlyphKey struct {
-	face *goFont.Face
-	size int32
-	gid  uint32
-	m    glyphMatrix
+	face  *goFont.Face
+	scale float32
+	gid   uint32
+	m     glyphMatrix
 }
 
 // transformedGlyphCacheBytes bounds the mask bytes transformedGlyphCache
@@ -289,11 +308,12 @@ type transformedGlyphCache struct {
 	bytes  int
 }
 
-// transformedGlyph returns gid's mask under m in the font of, rasterizing it
-// on first use. A glyph with no outline has an empty mask.
-func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, gid uint32, m glyphMatrix) *tier2Glyph {
+// transformedGlyph returns the mask of face's glyph gid at scale pixels per
+// font unit under m, rasterizing it on first use. A glyph with no outline has
+// an empty mask.
+func (tl *HarfBuzzTextLayout) transformedGlyph(face *goFont.Face, scale float32, gid uint32, m glyphMatrix) *tier2Glyph {
 	c := &tl.transformed
-	key := transformedGlyphKey{face: of.face, size: of.size, gid: gid, m: m}
+	key := transformedGlyphKey{face: face, scale: scale, gid: gid, m: m}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if g, ok := c.glyphs[key]; ok {
@@ -302,21 +322,35 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, gid uint32, m gly
 
 	var info *GlyphInfo
 	var alpha []byte
-	if m.isAxisAligned() && m.xx == m.yy && m.xx > 0 {
-		// A uniform scale is a font size: rasterize exactly as the
-		// providers do for a font opened at that size.
-		info, alpha = RenderGlyph(of.face, goFont.GID(gid), of.scale()*m.xx)
+	if m == identityGlyphMatrix {
+		info, alpha = RenderGlyph(face, goFont.GID(gid), scale)
 	} else {
-		info, alpha = renderGlyphTransformed(of.face, goFont.GID(gid), of.scale(), m)
+		info, alpha = renderGlyphTransformed(face, goFont.GID(gid), scale, m)
 	}
 	g := &tier2Glyph{info: *info, alpha: alpha}
 
 	cost := transformedGlyphEntryBytes + len(alpha)
-	if c.glyphs == nil || c.bytes+cost > transformedGlyphCacheBytes {
+	if c.bytes+cost > transformedGlyphCacheBytes {
+		c.clear()
+	}
+	if c.glyphs == nil {
 		c.glyphs = make(map[transformedGlyphKey]*tier2Glyph)
-		c.bytes = 0
 	}
 	c.glyphs[key] = g
 	c.bytes += cost
 	return g
+}
+
+// reset empties the cache, for the layout to call when it lets go of a
+// font: the keys hold font faces.
+func (c *transformedGlyphCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.clear()
+}
+
+// clear empties the cache; the caller holds mu.
+func (c *transformedGlyphCache) clear() {
+	c.glyphs = nil
+	c.bytes = 0
 }

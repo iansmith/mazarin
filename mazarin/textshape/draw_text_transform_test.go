@@ -342,3 +342,73 @@ func TestTransformedGlyphCacheIsBounded(t *testing.T) {
 		t.Errorf("cache holds %d entries, want at most %d", n, limit)
 	}
 }
+
+// TestDrawTextProjectiveResidueIsNotPerspective: a homography whose
+// perspective row is only the rounding residue of its composition (a full
+// turn in 3D, a perspective times its inverse) is affine for text, which
+// keeps its grid-fitted masks.
+func TestDrawTextProjectiveResidueIsNotPerspective(t *testing.T) {
+	draw := func(setup func(dc *DrawContextImpl)) []byte {
+		dc := newTextTestContext(t, 240, 80)
+		fontID := openTestFont(t, dc, testFontAhem, 16)
+		setup(dc)
+		dc.DrawText("XpX", fontID, 10.3, 40.6)
+		dc.DrawText("Hamburg", openTestFont(t, dc, testFontLatin, 18), 80.3, 40.6)
+		return dc.im.Pix
+	}
+	want := draw(func(*DrawContextImpl) {})
+	got := draw(func(dc *DrawContextImpl) { dc.MultiplyProjectiveMatrix(1, 0, 0, 0, 1, 0, 1e-17, -1e-17, 1) })
+	if !bytes.Equal(got, want) {
+		t.Error("text under a homography with a 1e-17 perspective residue differs from untransformed text")
+	}
+}
+
+// TestDrawTextUniformScaleIsFontSize: one glyph under scale(s) has exactly
+// the mask of the font opened at the scaled size, also for scales that are
+// not powers of two.
+func TestDrawTextUniformScaleIsFontSize(t *testing.T) {
+	for _, c := range []struct {
+		size, scaled int32
+	}{{10, 13}, {10, 17}, {15, 18}, {20, 23}, {30, 37}, {7, 9}, {12, 55}, {50, 21}} {
+		s := float64(c.scaled) / float64(c.size)
+		scaled := newTextTestContext(t, 120, 120)
+		scaled.Scale(s, s)
+		scaled.DrawText("g", openTestFont(t, scaled, testFontLatin, c.size), 40/s, 60/s)
+
+		plain := newTextTestContext(t, 120, 120)
+		plain.DrawText("g", openTestFont(t, plain, testFontLatin, c.scaled), 40, 60)
+		if !bytes.Equal(scaled.im.Pix, plain.im.Pix) {
+			t.Errorf("%dpx 'g' under scale(%d/%d) differs from the %dpx font's; ink %v vs %v",
+				c.size, c.scaled, c.size, c.scaled, inkBounds(scaled), inkBounds(plain))
+		}
+	}
+}
+
+// TestTransformedGlyphCacheDropsReplacedFont: when a closed font's slot goes
+// to another font the layout lets go of the old face, and so does the cache,
+// whose keys hold it.
+func TestTransformedGlyphCacheDropsReplacedFont(t *testing.T) {
+	dc := newTextTestContext(t, 100, 100)
+	old, err := dc.OpenTemporaryFont(testFontLatin, 0, 18)
+	if err != nil {
+		t.Fatalf("OpenTemporaryFont: %v", err)
+	}
+	dc.Scale(2, 2)
+	dc.DrawText("Hamburg", old.FontID, 5, 20)
+	if len(dc.tl.transformed.glyphs) == 0 {
+		t.Fatal("drawing scaled text cached no glyph: the test no longer exercises the cache")
+	}
+	if err := dc.CloseTemporaryFont(old.FontID); err != nil {
+		t.Fatalf("CloseTemporaryFont: %v", err)
+	}
+	got, err := dc.OpenTemporaryFont(testFontAhem, 0, 18)
+	if err != nil {
+		t.Fatalf("OpenTemporaryFont: %v", err)
+	}
+	if got.FontID != old.FontID {
+		t.Fatalf("second font got fontID %d, want the recycled %d: the test no longer exercises slot reuse", got.FontID, old.FontID)
+	}
+	if n := len(dc.tl.transformed.glyphs); n != 0 {
+		t.Errorf("cache holds %d glyphs of the replaced font, want 0", n)
+	}
+}
