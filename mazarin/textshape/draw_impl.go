@@ -1503,6 +1503,9 @@ func (dc *DrawContextImpl) DrawText(text string, fontID int32, x, y float64) {
 // the provider's glyph masks.
 func (dc *DrawContextImpl) drawTextUntransformed(text string, fontID int32, x, y float64, features []FontFeature, blend glyphBlend) {
 	tx, ty := dc.transformPoint(x, y)
+	if !isPixelCoord(tx) || !isPixelCoord(ty) {
+		return
+	}
 
 	// Decompose tx into integer-pixel origin and fractional sub-pixel carry.
 	// Using Floor for the origin keeps the fractional remainder in [0, 1),
@@ -1534,6 +1537,11 @@ func (dc *DrawContextImpl) drawTextUntransformed(text string, fontID int32, x, y
 			int(txFloor)+int(g.X), int(math.Round(ty))+int(g.Y), blend)
 	}
 }
+
+// isPixelCoord reports whether v can be the device coordinate of something
+// drawn: finite, and near enough for integer pixel arithmetic on it not to
+// overflow. Text whose origin is not draws nothing.
+func isPixelCoord(v float64) bool { return math.Abs(v) < 1<<30 }
 
 // glyphBlend selects the arithmetic that composites a glyph mask. DrawText
 // and DrawTextWithFeatures have always rounded differently, and each keeps
@@ -1859,7 +1867,7 @@ func (dc *DrawContextImpl) blendOver(px, py int, r, g, b, a uint32, cov uint8) {
 // s onto an axis-aligned device rectangle with whole-pixel edges — where
 // anti-aliased coverage equals xdraw's pixel-centre rule.
 func imageEdgesOnPixelGrid(m Matrix, s image.Point) bool {
-	if math.Abs(m.XY) >= 1e-9 || math.Abs(m.YX) >= 1e-9 {
+	if !m.isAxisAligned() {
 		return false
 	}
 	x0, y0 := m.TransformPoint(0, 0)

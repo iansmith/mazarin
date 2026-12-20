@@ -31,6 +31,20 @@ type glyphMatrix struct {
 	xx, yx, xy, yy float32
 }
 
+// newGlyphMatrix returns the 2×2 of m without the rounding noise of a
+// composed matrix (matrixEpsilon): scale(s) rotate(360deg) is the glyph
+// matrix of scale(s), and takes the same route to the same pixels.
+func newGlyphMatrix(m Matrix) glyphMatrix {
+	gm := glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
+	if m.isAxisAligned() {
+		gm.xy, gm.yx = 0, 0
+		if math.Abs(m.XX-m.YY) < matrixEpsilon {
+			gm.yy = gm.xx
+		}
+	}
+	return gm
+}
+
 // isAxisAligned reports whether m only scales (or mirrors) along the axes.
 func (m glyphMatrix) isAxisAligned() bool { return m.xy == 0 && m.yx == 0 }
 
@@ -74,7 +88,7 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 	if of == nil {
 		return true
 	}
-	if sum := m.XX + m.YX + m.XY + m.YY + m.X0 + m.Y0; math.IsNaN(sum) || math.IsInf(sum, 0) {
+	if sum := m.XX + m.YX + m.XY + m.YY + m.X0 + m.Y0 + x + y; math.IsNaN(sum) || math.IsInf(sum, 0) {
 		return true // nothing to draw; also keeps mask sizes finite
 	}
 	run, err := dc.tl.ShapeText(ShapingParams{
@@ -112,18 +126,25 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 		return true
 	}
 
-	gm := glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
+	gm := newGlyphMatrix(m)
 	eachGlyph(func(gid uint32, gx, gy float64) {
-		g := dc.tl.transformedGlyph(of, gid, gm)
-		if len(g.alpha) == 0 {
-			return
-		}
 		// Masks are rasterized for a pen on the pixel grid. Along the axes
 		// the pen snaps as on the untransformed route (x floored, y
 		// rounded), so text under a scale has the pixels of the same text
 		// in a font of the scaled size; otherwise no axis is the line's,
-		// and both round to the nearest pixel.
+		// and both round to the nearest pixel, Skia's rounding for glyphs
+		// without sub-pixel positioning
+		// (SkGlyphPositionRoundingSpec::HalfAxisSampleFreq,
+		// src/core/SkGlyph.cpp:697-700 @ skia
+		// d19e557ac3175dc4f9e52d86dd1476c4dfe06a3e).
 		dx, dy := m.TransformPoint(gx, gy)
+		if !isPixelCoord(dx) || !isPixelCoord(dy) {
+			return
+		}
+		g := dc.tl.transformedGlyph(of, gid, gm)
+		if len(g.alpha) == 0 {
+			return
+		}
 		originX := math.Floor(dx)
 		if !gm.isAxisAligned() {
 			originX = math.Round(dx)
@@ -256,6 +277,10 @@ type transformedGlyphKey struct {
 // the cache is emptied when full rather than left to grow.
 const transformedGlyphCacheBytes = 8 << 20
 
+// transformedGlyphEntryBytes is what a cached glyph counts for besides its
+// mask: the key, the entry and its share of the map.
+const transformedGlyphEntryBytes = 128
+
 // transformedGlyphCache holds the glyph masks rasterized through a matrix,
 // the counterpart of Skia's strike keyed on fPost2x2.
 type transformedGlyphCache struct {
@@ -286,11 +311,12 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, gid uint32, m gly
 	}
 	g := &tier2Glyph{info: *info, alpha: alpha}
 
-	if c.glyphs == nil || c.bytes+len(alpha) > transformedGlyphCacheBytes {
+	cost := transformedGlyphEntryBytes + len(alpha)
+	if c.glyphs == nil || c.bytes+cost > transformedGlyphCacheBytes {
 		c.glyphs = make(map[transformedGlyphKey]*tier2Glyph)
 		c.bytes = 0
 	}
 	c.glyphs[key] = g
-	c.bytes += len(alpha)
+	c.bytes += cost
 	return g
 }

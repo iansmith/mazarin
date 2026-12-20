@@ -279,3 +279,66 @@ func TestDrawTextTranslationKeepsUntransformedPixels(t *testing.T) {
 		}
 	}
 }
+
+// TestDrawTextFarOriginDrawsNothing: an origin too far away to be a pixel
+// coordinate, or not finite, draws nothing on either route.
+func TestDrawTextFarOriginDrawsNothing(t *testing.T) {
+	for _, scale := range []float64{1, 2} {
+		for _, at := range [][2]float64{
+			{-1e30, 40}, {1e30, 40}, {40, -1e30}, {40, 1e30},
+			{math.Inf(1), 40}, {40, math.Inf(-1)}, {math.NaN(), 40}, {40, math.NaN()},
+		} {
+			dc := newTextTestContext(t, 100, 100)
+			fontID := openTestFont(t, dc, testFontLatin, 18)
+			dc.Scale(scale, scale)
+			dc.DrawText("Hamburgefonts jgy", fontID, at[0], at[1])
+			dc.DrawTextWithFeatures("Hamburgefonts jgy", fontID, at[0], at[1], kernFeature)
+			if got := inkBounds(dc); !got.Empty() {
+				t.Errorf("scale %v, origin %v: ink %v, want none", scale, at, got)
+			}
+		}
+	}
+}
+
+// TestDrawTextScaleIgnoresRoundingNoise: a matrix composed back to a plain
+// scale through rotations draws the pixels of the plain scale; the residue
+// of sin(2π) does not take the text off the grid-fitted route.
+func TestDrawTextScaleIgnoresRoundingNoise(t *testing.T) {
+	draw := func(family string, turn func(dc *DrawContextImpl)) []byte {
+		dc := newTextTestContext(t, 300, 120)
+		fontID := openTestFont(t, dc, family, 13)
+		dc.Scale(1.5, 1.5)
+		turn(dc)
+		dc.DrawText("Hamburg XX", fontID, 10.3, 60.4)
+		return dc.im.Pix
+	}
+	for _, family := range []string{testFontAhem, testFontLatin} {
+		want := draw(family, func(*DrawContextImpl) {})
+		for name, turn := range map[string]func(dc *DrawContextImpl){
+			"full turn":      func(dc *DrawContextImpl) { dc.Rotate(2 * math.Pi) },
+			"there and back": func(dc *DrawContextImpl) { dc.Rotate(0.3); dc.Rotate(-0.3) },
+			"two half turns": func(dc *DrawContextImpl) { dc.Rotate(math.Pi); dc.Rotate(math.Pi) },
+		} {
+			if got := draw(family, turn); !bytes.Equal(got, want) {
+				t.Errorf("%s, scale(1.5) then %s: pixels differ from scale(1.5)", family, name)
+			}
+		}
+	}
+}
+
+// TestTransformedGlyphCacheIsBounded: glyphs without a mask count against
+// the cache's bound too, so a matrix that changes every frame cannot grow it
+// without limit.
+func TestTransformedGlyphCacheIsBounded(t *testing.T) {
+	dc := newTextTestContext(t, 50, 50)
+	fontID := openTestFont(t, dc, testFontLatin, 18)
+	for i := range 2 * transformedGlyphCacheBytes / transformedGlyphEntryBytes {
+		dc.Push()
+		dc.Rotate(float64(i+1) * 1e-6)
+		dc.DrawText(" ", fontID, 10, 10)
+		dc.Pop()
+	}
+	if n, limit := len(dc.tl.transformed.glyphs), transformedGlyphCacheBytes/transformedGlyphEntryBytes; n > limit {
+		t.Errorf("cache holds %d entries, want at most %d", n, limit)
+	}
+}
