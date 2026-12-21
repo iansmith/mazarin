@@ -1355,15 +1355,25 @@ func (dc *DrawContextImpl) strokeWithPattern(pat Pattern) {
 // the two-corner axis-aligned fast path in FillRectangle. It saves and
 // restores any path the caller was mid-building.
 func (dc *DrawContextImpl) fillRectAsPath(x, y, w, h float64) {
+	dc.withScratchPath(func() {
+		dc.MoveTo(x, y)
+		dc.LineTo(x+w, y)
+		dc.LineTo(x+w, y+h)
+		dc.LineTo(x, y+h)
+		dc.ClosePath()
+		dc.fillWithPattern(dc.gs.fillPattern)
+	})
+}
+
+// withScratchPath runs draw on an empty path and then puts back the path the
+// caller was building.
+func (dc *DrawContextImpl) withScratchPath(draw func()) {
 	savedPath, savedCur, savedBehind := dc.path, dc.hasCurrent, dc.projBehindCamera
+	savedStartX, savedStartY, savedX, savedY := dc.startX, dc.startY, dc.currentX, dc.currentY
 	dc.path, dc.hasCurrent, dc.projBehindCamera = nil, false, false
-	dc.MoveTo(x, y)
-	dc.LineTo(x+w, y)
-	dc.LineTo(x+w, y+h)
-	dc.LineTo(x, y+h)
-	dc.ClosePath()
-	dc.fillWithPattern(dc.gs.fillPattern)
+	draw()
 	dc.path, dc.hasCurrent, dc.projBehindCamera = savedPath, savedCur, savedBehind
+	dc.startX, dc.startY, dc.currentX, dc.currentY = savedStartX, savedStartY, savedX, savedY
 }
 
 func (dc *DrawContextImpl) FillRectangle(x, y, w, h float64) {
@@ -1480,8 +1490,22 @@ func (dc *DrawContextImpl) RegisterBuffer(family string, variant int32, data []b
 }
 
 // DrawText shapes, rasterizes, and composites text at (x, y) baseline.
+// A draw matrix that is more than a translation transforms the glyphs too
+// (drawTextTransformed).
 func (dc *DrawContextImpl) DrawText(text string, fontID int32, x, y float64) {
+	if dc.drawTextTransformed(text, fontID, x, y, nil, blendDrawText) {
+		return
+	}
+	dc.drawTextUntransformed(text, fontID, x, y, nil, blendDrawText)
+}
+
+// drawTextUntransformed draws text whose matrix only moves its origin, with
+// the provider's glyph masks.
+func (dc *DrawContextImpl) drawTextUntransformed(text string, fontID int32, x, y float64, features []FontFeature, blend glyphBlend) {
 	tx, ty := dc.transformPoint(x, y)
+	if !isPixelCoord(tx) || !isPixelCoord(ty) {
+		return
+	}
 
 	// Decompose tx into integer-pixel origin and fractional sub-pixel carry.
 	// Using Floor for the origin keeps the fractional remainder in [0, 1),
@@ -1499,11 +1523,41 @@ func (dc *DrawContextImpl) DrawText(text string, fontID int32, x, y float64) {
 		Direction: LTR,
 		Script:    ScriptLatin,
 		StartPenX: fracPenX,
+		Features:  features,
 	})
 	if err != nil || run == nil {
 		return
 	}
 
+	for _, g := range run.Glyphs {
+		if len(g.Alpha) == 0 {
+			continue
+		}
+		dc.compositeGlyphMask(g.Alpha, int(g.Width), int(g.Height),
+			int(txFloor)+int(g.X), int(math.Round(ty))+int(g.Y), blend)
+	}
+}
+
+// isPixelCoord reports whether v can be the device coordinate of something
+// drawn: finite, and near enough for integer pixel arithmetic on it not to
+// overflow. Text whose origin is not draws nothing.
+func isPixelCoord(v float64) bool { return math.Abs(v) < 1<<30 }
+
+// glyphBlend selects the arithmetic that composites a glyph mask. DrawText
+// and DrawTextWithFeatures have always rounded differently, and each keeps
+// its own pixels.
+type glyphBlend uint8
+
+const (
+	// blendDrawText premultiplies the color by the coverage first.
+	blendDrawText glyphBlend = iota
+	// blendWithFeatures divides the blended sum once.
+	blendWithFeatures
+)
+
+// compositeGlyphMask draws the w×h alpha mask with its top-left at
+// (originX, originY) in the current color, source-over, within the clip.
+func (dc *DrawContextImpl) compositeGlyphMask(alpha []byte, w, h, originX, originY int, blend glyphBlend) {
 	// Decompose current color into RGBA components.
 	fr, fg, fb, fa := dc.gs.color.RGBA()
 	// Values are 0..0xffff; we want 0..255.
@@ -1512,64 +1566,62 @@ func (dc *DrawContextImpl) DrawText(text string, fontID int32, x, y float64) {
 	fB := uint8(fb >> 8)
 	fA := uint8(fa >> 8)
 
+	// The part of the mask on the canvas and inside the clip rect.
 	bounds := dc.im.Bounds()
+	visible := image.Rect(originX, originY, originX+w, originY+h).Intersect(bounds)
+	if dc.gs.hasClipRect {
+		visible = visible.Intersect(dc.gs.clipRect)
+	}
 
-	for _, g := range run.Glyphs {
-		if len(g.Alpha) == 0 {
-			continue
-		}
-		originX := int(txFloor) + int(g.X)
-		originY := int(math.Round(ty)) + int(g.Y)
-		w := int(g.Width)
-		h := int(g.Height)
-
-		for py := 0; py < h; py++ {
-			for px := 0; px < w; px++ {
-				dstX := originX + px
-				dstY := originY + py
-				if dstX < bounds.Min.X || dstX >= bounds.Max.X ||
-					dstY < bounds.Min.Y || dstY >= bounds.Max.Y {
-					continue
-				}
-				mask := g.Alpha[py*w+px]
-				if mask == 0 {
-					continue
-				}
-
-				// Apply clip rect.
-				if dc.gs.hasClipRect {
-					if dstX < dc.gs.clipRect.Min.X || dstX >= dc.gs.clipRect.Max.X ||
-						dstY < dc.gs.clipRect.Min.Y || dstY >= dc.gs.clipRect.Max.Y {
-						continue
-					}
-				}
-				// Apply the clip mask's coverage.
-				if dc.gs.clipMask != nil {
-					if mask = mulCoverage(mask, dc.clipCoverageAt(dstX, dstY)); mask == 0 {
-						continue
-					}
-				}
-
-				// Blend: src = foreground color * (mask/255) * (fA/255)
-				// Use Porter-Duff Over.
-				coverage := uint32(mask) * uint32(fA) / 255
-				if coverage == 0 {
-					continue
-				}
-				sR := uint32(fR) * coverage / 255
-				sG := uint32(fG) * coverage / 255
-				sB := uint32(fB) * coverage / 255
-				sA := coverage
-
-				dst := dc.im.RGBAAt(dstX, dstY)
-				inv := uint32(255) - sA
-				dc.im.SetRGBA(dstX, dstY, color.RGBA{
-					R: uint8(sR + uint32(dst.R)*inv/255),
-					G: uint8(sG + uint32(dst.G)*inv/255),
-					B: uint8(sB + uint32(dst.B)*inv/255),
-					A: uint8(sA + uint32(dst.A)*inv/255),
-				})
+	for dstY := visible.Min.Y; dstY < visible.Max.Y; dstY++ {
+		for dstX := visible.Min.X; dstX < visible.Max.X; dstX++ {
+			mask := alpha[(dstY-originY)*w+dstX-originX]
+			if mask == 0 {
+				continue
 			}
+
+			// Apply the clip mask's coverage.
+			if dc.gs.clipMask != nil {
+				if mask = mulCoverage(mask, dc.clipCoverageAt(dstX, dstY)); mask == 0 {
+					continue
+				}
+			}
+
+			if blend == blendWithFeatures {
+				off := (dstY-bounds.Min.Y)*dc.im.Stride + (dstX-bounds.Min.X)*4
+				dR := dc.im.Pix[off+0]
+				dG := dc.im.Pix[off+1]
+				dB := dc.im.Pix[off+2]
+				dA := dc.im.Pix[off+3]
+
+				srcA := uint32(fA) * uint32(mask) / 255
+				invA := 255 - srcA
+				dc.im.Pix[off+0] = uint8((uint32(fR)*srcA + uint32(dR)*invA) / 255)
+				dc.im.Pix[off+1] = uint8((uint32(fG)*srcA + uint32(dG)*invA) / 255)
+				dc.im.Pix[off+2] = uint8((uint32(fB)*srcA + uint32(dB)*invA) / 255)
+				dc.im.Pix[off+3] = uint8((srcA + uint32(dA)*invA/255))
+				continue
+			}
+
+			// Blend: src = foreground color * (mask/255) * (fA/255)
+			// Use Porter-Duff Over.
+			coverage := uint32(mask) * uint32(fA) / 255
+			if coverage == 0 {
+				continue
+			}
+			sR := uint32(fR) * coverage / 255
+			sG := uint32(fG) * coverage / 255
+			sB := uint32(fB) * coverage / 255
+			sA := coverage
+
+			dst := dc.im.RGBAAt(dstX, dstY)
+			inv := uint32(255) - sA
+			dc.im.SetRGBA(dstX, dstY, color.RGBA{
+				R: uint8(sR + uint32(dst.R)*inv/255),
+				G: uint8(sG + uint32(dst.G)*inv/255),
+				B: uint8(sB + uint32(dst.B)*inv/255),
+				A: uint8(sA + uint32(dst.A)*inv/255),
+			})
 		}
 	}
 }
@@ -1611,81 +1663,10 @@ func (dc *DrawContextImpl) DrawTextWithFeatures(text string, fontID int32, x, y 
 		dc.DrawText(text, fontID, x, y)
 		return
 	}
-
-	tx, ty := dc.transformPoint(x, y)
-	txFloor := math.Floor(tx)
-	fracPenX := int32(math.Round((tx - txFloor) * 64))
-
-	run, err := dc.tl.LayoutText(ShapingParams{
-		Text:      text,
-		FontID:    fontID,
-		Direction: LTR,
-		Script:    ScriptLatin,
-		StartPenX: fracPenX,
-		Features:  features,
-	})
-	if err != nil || run == nil {
+	if dc.drawTextTransformed(text, fontID, x, y, features, blendWithFeatures) {
 		return
 	}
-
-	fr, fg, fb, fa := dc.gs.color.RGBA()
-	fR := uint8(fr >> 8)
-	fG := uint8(fg >> 8)
-	fB := uint8(fb >> 8)
-	fA := uint8(fa >> 8)
-
-	bounds := dc.im.Bounds()
-
-	for _, g := range run.Glyphs {
-		if len(g.Alpha) == 0 {
-			continue
-		}
-		originX := int(txFloor) + int(g.X)
-		originY := int(math.Round(ty)) + int(g.Y)
-		w := int(g.Width)
-		h := int(g.Height)
-
-		for py := 0; py < h; py++ {
-			for px := 0; px < w; px++ {
-				dstX := originX + px
-				dstY := originY + py
-				if dstX < bounds.Min.X || dstX >= bounds.Max.X ||
-					dstY < bounds.Min.Y || dstY >= bounds.Max.Y {
-					continue
-				}
-				mask := g.Alpha[py*w+px]
-				if mask == 0 {
-					continue
-				}
-
-				if dc.gs.hasClipRect {
-					if dstX < dc.gs.clipRect.Min.X || dstX >= dc.gs.clipRect.Max.X ||
-						dstY < dc.gs.clipRect.Min.Y || dstY >= dc.gs.clipRect.Max.Y {
-						continue
-					}
-				}
-				// Apply the clip mask's coverage.
-				if dc.gs.clipMask != nil {
-					if mask = mulCoverage(mask, dc.clipCoverageAt(dstX, dstY)); mask == 0 {
-						continue
-					}
-				}
-
-				off := (dstY-bounds.Min.Y)*dc.im.Stride + (dstX-bounds.Min.X)*4
-				dR := dc.im.Pix[off+0]
-				dG := dc.im.Pix[off+1]
-				dB := dc.im.Pix[off+2]
-				dA := dc.im.Pix[off+3]
-
-				srcA := uint32(fA) * uint32(mask) / 255
-				invA := 255 - srcA
-				dc.im.Pix[off+0] = uint8((uint32(fR)*srcA + uint32(dR)*invA) / 255)
-				dc.im.Pix[off+1] = uint8((uint32(fG)*srcA + uint32(dG)*invA) / 255)
-				dc.im.Pix[off+2] = uint8((uint32(fB)*srcA + uint32(dB)*invA) / 255)
-				dc.im.Pix[off+3] = uint8((srcA + uint32(dA)*invA/255))
-			}
-		}
-	}
+	dc.drawTextUntransformed(text, fontID, x, y, features, blendWithFeatures)
 }
 
 // MeasureTextWithFeatures is like MeasureText but applies OpenType features during shaping.
@@ -1812,8 +1793,7 @@ func (dc *DrawContextImpl) DrawImageAnchored(im image.Image, x, y int, ax, ay fl
 	}
 
 	// Check if matrix is identity-like (pure translation).
-	isIdentityScale := math.Abs(m.XX-1) < 1e-9 && math.Abs(m.YY-1) < 1e-9 &&
-		math.Abs(m.XY) < 1e-9 && math.Abs(m.YX) < 1e-9
+	isIdentityScale := m.isTranslation()
 
 	if isIdentityScale {
 		// Fast path: plain pixel copy.
@@ -1887,7 +1867,7 @@ func (dc *DrawContextImpl) blendOver(px, py int, r, g, b, a uint32, cov uint8) {
 // s onto an axis-aligned device rectangle with whole-pixel edges — where
 // anti-aliased coverage equals xdraw's pixel-centre rule.
 func imageEdgesOnPixelGrid(m Matrix, s image.Point) bool {
-	if math.Abs(m.XY) >= 1e-9 || math.Abs(m.YX) >= 1e-9 {
+	if !m.isAxisAligned() {
 		return false
 	}
 	x0, y0 := m.TransformPoint(0, 0)

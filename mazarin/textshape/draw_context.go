@@ -171,8 +171,9 @@ type DrawContext interface {
 	//     point is on or behind the camera near-plane (homogeneous W ≤ ε)
 	//     are skipped, so the W > 0 part of an image straddling the
 	//     near-plane still renders.
-	//   - Glyph bitmaps are NOT perspective-warped: DrawText* projects only
-	//     the baseline origin and blits the bitmaps unwarped.
+	//   - Text (DrawText*) under perspective is drawn as projected glyph
+	//     outlines, which are paths: the path limitations below apply to
+	//     them.
 	//   - A straight-edged path with a vertex on or behind the near-plane
 	//     (W ≤ ε) is clipped against it (Sutherland–Hodgman in homogeneous
 	//     space, as Skia's PerspectiveClip) for Fill and Clip, so its W > 0

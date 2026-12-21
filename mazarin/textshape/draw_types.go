@@ -121,6 +121,23 @@ func (a Matrix) Multiply(b Matrix) Matrix {
 	}
 }
 
+// isTranslation reports whether a only moves points: its 2×2 is the
+// identity, to within the rounding a matrix composed back to it carries.
+func (a Matrix) isTranslation() bool {
+	return math.Abs(a.XX-1) < matrixEpsilon && math.Abs(a.YY-1) < matrixEpsilon && a.isAxisAligned()
+}
+
+// isAxisAligned reports whether a only scales (or mirrors) and moves points,
+// to within matrixEpsilon.
+func (a Matrix) isAxisAligned() bool {
+	return math.Abs(a.XY) < matrixEpsilon && math.Abs(a.YX) < matrixEpsilon
+}
+
+// matrixEpsilon is the rounding a composed matrix may carry in a component
+// that is exactly 0 or 1 in principle: Rotate(2π) leaves sin(2π) ≈ -2.4e-16
+// where a plain scale has 0.
+const matrixEpsilon = 1e-9
+
 func (a Matrix) TransformPoint(x, y float64) (float64, float64) {
 	return a.XX*x + a.XY*y + a.X0, a.YX*x + a.YY*y + a.Y0
 }
