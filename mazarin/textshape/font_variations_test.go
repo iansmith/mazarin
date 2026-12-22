@@ -2,7 +2,6 @@ package textshape
 
 import (
 	"bytes"
-	"os"
 	"reflect"
 	"testing"
 )
@@ -136,10 +135,7 @@ func TestVariationsLastSettingApplies(t *testing.T) {
 // TestVariationsMetrics: MVAR moves the underline and the line metrics.
 func TestVariationsMetrics(t *testing.T) {
 	const size, upem = 2048, 2048 // one font unit is one pixel
-	data, err := os.ReadFile(testdataFont(t, testFontUnderline))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := readFont(t, testdataFont(t, testFontUnderline))
 	tl := NewTextLayout(fontDir(t))
 	if err := tl.RegisterBuffer("Underline", 0, data); err != nil {
 		t.Fatal(err)

@@ -44,10 +44,11 @@ type TextLayout interface {
 	// build boxesandglue node lists from shaped glyph data.
 	ShapeText(params ShapingParams) (ShapedRun, error)
 
-	// GlyphBounds returns the ink bounds of a shaped glyph in pixels, y
-	// down, relative to its origin on the baseline. They are the outline's,
-	// not rounded to pixels. Empty for a glyph without ink or an unknown
-	// font.
+	// GlyphBounds returns the bounds of a shaped glyph in pixels, y down,
+	// relative to its origin on the baseline: the box of the outline's
+	// points, not rounded to pixels. It contains the ink, and is larger
+	// where a curve's control point lies outside the curve.
+	// Empty for a glyph without ink or an unknown font.
 	GlyphBounds(fontID int32, gid uint32) RectF
 
 	// HasFeature reports whether the font's GSUB or GPOS table has the
@@ -55,6 +56,8 @@ type TextLayout interface {
 	// {'J','A','N',' '}; zero for the script's default one). A script or
 	// language the table lacks falls back as it does when shaping. Script 0
 	// asks about the whole table, whatever the script and language.
+	// ScriptCommon is not guessed from a text as in shaping: pass the run's
+	// own script.
 	HasFeature(fontID int32, table LayoutTable, feature [4]byte, script Script, langSys [4]byte) bool
 
 	// CachedFontMetrics returns the FontMetrics for a previously

@@ -152,8 +152,8 @@ type GlyphProvider interface {
 	//
 	// The returned FontMetrics may have a fontID in either the
 	// permanent or temporary range — providers MAY satisfy a temporary
-	// open from the permanent pool when the same (family, variant, size)
-	// is already loaded there (the permanent-first optimization).
+	// open from the permanent pool when the same (family, variant, size,
+	// variations) is already loaded there (the permanent-first optimization).
 	// CloseTemporaryFont is a no-op for fontIDs in the permanent range.
 	//
 	// data is the font's raw bytes for CSS @font-face fonts whose

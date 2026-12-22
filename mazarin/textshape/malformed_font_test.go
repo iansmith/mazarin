@@ -28,13 +28,18 @@ func be(t *testing.T, fields ...any) []byte {
 	return b.Bytes()
 }
 
-func loadFont(t *testing.T, path string) *ot.Loader {
+func readFont(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loader, err := ot.NewLoader(bytes.NewReader(data))
+	return data
+}
+
+func loadFont(t *testing.T, path string) *ot.Loader {
+	t.Helper()
+	loader, err := ot.NewLoader(bytes.NewReader(readFont(t, path)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +69,14 @@ func editTable(t *testing.T, path, name string, edit func(old []byte) []byte) []
 	return ot.WriteTTF(tables)
 }
 
+// noSuchRegion makes an MVAR table name a variation region it lacks.
+func noSuchRegion(old []byte) []byte {
+	store := old[binary.BigEndian.Uint16(old[10:]):]
+	data := store[binary.BigEndian.Uint32(store[8:]):]
+	binary.BigEndian.PutUint16(data[6:], 0x7FFF)
+	return old
+}
+
 // TestMalformedVariationsFailTheOpen: go-text indexes with what the font's
 // tables say. A web font whose tables contradict each other fails its open,
 // frees the slot and leaves the other fonts alone.
@@ -73,13 +86,6 @@ func TestMalformedVariationsFailTheOpen(t *testing.T) {
 		identity := []int16{-1 << 14, -1 << 14, 0, 0, 1 << 14, 1 << 14}
 		return be(t, uint32(0x00010000), uint16(0), uint16(3),
 			uint16(3), identity, uint16(3), identity, uint16(3), identity)
-	}
-	noSuchRegion := func(old []byte) []byte {
-		table := bytes.Clone(old)
-		store := table[binary.BigEndian.Uint16(table[10:]):]
-		data := store[binary.BigEndian.Uint32(store[8:]):]
-		binary.BigEndian.PutUint16(data[6:], 0x7FFF)
-		return table
 	}
 	varied := []FontVariation{axis("UNDO", 1000)}
 
@@ -196,5 +202,35 @@ func TestGlyphIDOutOfRange(t *testing.T) {
 		if inkBounds(dc).Empty() {
 			t.Errorf("scale %g: the glyph itself has no ink", scale)
 		}
+	}
+}
+
+// TestMalformedFontFailsToRegister: a font go-text cannot even parse is an
+// error too.
+func TestMalformedFontFailsToRegister(t *testing.T) {
+	tl := NewTextLayout(fontDir(t))
+	bad := editTable(t, testdataFont(t, testFontUnderline), "maxp", func(old []byte) []byte {
+		binary.BigEndian.PutUint16(old[4:], 0) // fewer glyphs than hhea has metrics
+		return old
+	})
+	if err := tl.RegisterBuffer("bad", 0, bad); err == nil {
+		t.Error("RegisterBuffer: no error")
+	}
+	if _, err := tl.OpenFont(OpenFontRequest{Family: "bad", Size: 20}); err == nil {
+		t.Error("OpenFont: no error, though nothing was registered")
+	}
+}
+
+// TestFailedTemporaryOpenForgetsItsData: the data of a temporary open that
+// fails does not stand in the way of good data for the same family.
+func TestFailedTemporaryOpenForgetsItsData(t *testing.T) {
+	path := testdataFont(t, testFontUnderline)
+	p := NewDirectGlyphProvider(fontDir(t))
+	req := OpenFontRequest{Family: "web", Size: 20}
+	if _, err := p.OpenTemporaryFont(req, editTable(t, path, "MVAR", noSuchRegion)); err == nil {
+		t.Fatal("bad data: no error")
+	}
+	if _, err := p.OpenTemporaryFont(req, readFont(t, path)); err != nil {
+		t.Errorf("good data after bad: %v", err)
 	}
 }

@@ -244,11 +244,12 @@ func (df *directFont) isInstance(settings []FontVariation) bool {
 	return slices.Equal(df.face.Coords(), variationCoords(df.face.Font, settings))
 }
 
-// recoverMalformedFont, deferred by the opens, makes an error of a panic.
-// go-text checks a font's tables one by one, not against each other: avar
-// with more maps than fvar has axes, or a delta set for a region the store
-// lacks, is an index out of range. This covers what an open reads, not
-// shaping or a glyph rasterized later. Blink keeps such a font, and leaves broken variation and layout tables to HarfBuzz
+// recoverMalformedFont, deferred where a font is parsed or opened, makes an
+// error of a panic. go-text checks a font's tables one by one, not against
+// each other: avar with more maps than fvar has axes, or a delta set for a
+// region the store lacks, is an index out of range. Shaping, and a glyph
+// rasterized later, can still panic. Blink keeps such a font, and leaves
+// broken variation and layout tables to HarfBuzz
 // (BlinkOTSContext::GetTableAction,
 // platform/fonts/web_font_decoder.cc:163-176 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -350,7 +351,9 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (m FontMetrics, err 
 // Subsequent OpenFont calls for that key reuse the parsed face instead of
 // touching the filesystem. Used by CSS @font-face: caller fetches/decompresses
 // the font, then hands the buffer here. data is retained by reference.
-func (p *DirectGlyphProvider) RegisterBuffer(family string, variant int32, data []byte) error {
+func (p *DirectGlyphProvider) RegisterBuffer(family string, variant int32, data []byte) (err error) {
+	defer recoverMalformedFont(family, &err)
+
 	if family == "" {
 		return errors.New("RegisterBuffer: empty family")
 	}
@@ -378,6 +381,13 @@ func (p *DirectGlyphProvider) findRegistered(family string, variant int32) *regi
 		return nil
 	}
 	return p.registered[regKey{family, variant}]
+}
+
+// unregister drops the buffer registered for (family, variant).
+func (p *DirectGlyphProvider) unregister(family string, variant int32) {
+	p.regMu.Lock()
+	defer p.regMu.Unlock()
+	delete(p.registered, regKey{family, variant})
 }
 
 // resolveFamily converts a logical family name + variant to a filesystem path.
@@ -496,10 +506,11 @@ func (p *DirectGlyphProvider) allocFontID() int32 {
 //
 // If data is non-nil and the (family, variant) isn't already registered
 // via RegisterBuffer, the data is registered as a transient buffer for
-// the duration of the open. The buffer is NOT removed from the
-// registered map by CloseTemporaryFont — callers that want full cleanup
-// of @font-face buffers need explicit unregister support (TODO if a
-// real louis14 standalone use case demands it).
+// the duration of the open, and dropped again if the open fails. The
+// buffer is NOT removed from the registered map by CloseTemporaryFont —
+// callers that want full cleanup of @font-face buffers need explicit
+// unregister support (TODO if a real louis14 standalone use case demands
+// it).
 func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte) (m FontMetrics, err error) {
 	defer recoverMalformedFont(req.Family, &err)
 
@@ -513,13 +524,18 @@ func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte
 	}
 	// If caller passed bytes for a not-yet-registered family/variant,
 	// register them so OpenFont's existing path can find them.
+	registered := false
 	if len(data) > 0 && p.findRegistered(req.Family, req.Variant) == nil {
 		if err := p.RegisterBuffer(req.Family, req.Variant, data); err != nil {
 			return FontMetrics{}, err
 		}
+		registered = true
 	}
 	m, err = p.OpenFont(req)
 	if err != nil {
+		if registered { // a later open may bring better data
+			p.unregister(req.Family, req.Variant)
+		}
 		return m, err
 	}
 	// Mark the slot OpenFont just allocated as temporary, so the eventual

@@ -15,9 +15,9 @@ type HarfBuzzShaper struct {
 	fonts [MaxFonts]*harfbuzz.Font
 }
 
-// MaxFonts caps how many distinct (family, variant, size) combinations a
-// provider/shaper/layout can hold open at once. Embedded mazzy contexts
-// touch a handful of fonts, but host visualtest accumulates ~120+ unique
+// MaxFonts caps how many distinct (family, variant, size, variations)
+// combinations a provider/shaper/layout can hold open at once. Embedded
+// mazzy contexts touch a handful of fonts, but host visualtest accumulates ~120+ unique
 // combos across thousands of WPT cases sharing one shared provider, so
 // the cap is sized generously. Memory cost: ~8 bytes per slot × number of
 // per-slot pointer arrays in the package — negligible at this size.
@@ -67,7 +67,7 @@ func (s *HarfBuzzShaper) Shape(params ShapingParams) (ShapedRun, error) {
 	buf := harfbuzz.NewBuffer()
 	buf.AddRunes(runes, offset, length)
 
-	// Set segment properties. Explicit values override; ScriptCommon (zero)
+	// Set segment properties. Explicit values override; ScriptCommon
 	// and an LTR that is not explicit signal "auto-detect via
 	// GuessSegmentProperties".
 	if params.Direction != LTR || params.ExplicitDirection {
