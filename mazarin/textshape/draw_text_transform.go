@@ -185,8 +185,8 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 	if dx, dy := dc.transformPoint(x, y); math.IsNaN(dx+dy) || math.IsInf(dx+dy, 0) {
 		return
 	}
-	outline, ok := of.face.GlyphDataOutline(uint16(gid))
-	if !ok || len(outline.Segments) == 0 {
+	outline, ok := glyphOutline(of.face, goFont.GID(gid))
+	if !ok {
 		return
 	}
 	// Font units, y up, to the text's space, y down.
@@ -220,8 +220,8 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 // other m gets no grid-fitting, as FreeType does not hint a rotated or
 // skewed outline: both mask origins are floored.
 func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix) (*GlyphInfo, []byte) {
-	outline, ok := face.GlyphDataOutline(uint16(gid))
-	if !ok || len(outline.Segments) == 0 {
+	outline, ok := glyphOutline(face, gid)
+	if !ok {
 		return &GlyphInfo{}, nil
 	}
 	// Font units, y up, to device pixels, y down, relative to the pen.

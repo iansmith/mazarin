@@ -20,6 +20,35 @@ import (
 	"golang.org/x/image/vector"
 )
 
+// glyphOutline returns the outline every route draws, in font units, y up.
+// false for a glyph without one and for an ID past sfnt's 16 bits.
+func glyphOutline(face *goFont.Face, gid goFont.GID) (goFont.GlyphOutline, bool) {
+	if gid > math.MaxUint16 {
+		return goFont.GlyphOutline{}, false
+	}
+	outline, ok := face.GlyphDataOutline(uint16(gid))
+	return outline, ok && len(outline.Segments) > 0
+}
+
+// controlBox is the box around an outline's points, control points included,
+// in font units, y up.
+type controlBox struct {
+	minX, minY, maxX, maxY float32
+}
+
+// outlineBox returns the control box of an outline that has segments.
+func outlineBox(outline goFont.GlyphOutline) controlBox {
+	first := outline.Segments[0].Args[0]
+	box := controlBox{first.X, first.Y, first.X, first.Y}
+	for i := range outline.Segments {
+		for _, pt := range outline.Segments[i].ArgsSlice() {
+			box.minX, box.maxX = min(box.minX, pt.X), max(box.maxX, pt.X)
+			box.minY, box.maxY = min(box.minY, pt.Y), max(box.maxY, pt.Y)
+		}
+	}
+	return box
+}
+
 // RenderGlyph rasterizes a glyph by GID using outline segments from the
 // go-text Face, producing an alpha bitmap. scale is pointSize / upem.
 // Returns nil info if the glyph has no renderable outline.
@@ -28,41 +57,17 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 	advFontUnits := face.HorizontalAdvance(gid)
 	advFixed := int32(advFontUnits * scale * 64) // fixed.Int26_6
 
-	// Get outline. GlyphDataOutline takes uint16 glyph ID.
-	outline, ok := face.GlyphDataOutline(uint16(gid))
-	if !ok || len(outline.Segments) == 0 {
+	outline, ok := glyphOutline(face, gid)
+	if !ok {
 		// Space or glyph with no outline -- return info with zero dimensions.
 		return &GlyphInfo{Advance: advFixed}, nil
 	}
 
 	// Scale segments from font units to pixels and find bounding box.
 	// Font coords: Y up. Screen coords: Y down. Flip Y.
-	var minX, minY, maxX, maxY float32
-	first := true
-	for _, seg := range outline.Segments {
-		for _, pt := range seg.ArgsSlice() {
-			x := pt.X * scale
-			y := -pt.Y * scale
-			if first {
-				minX, maxX = x, x
-				minY, maxY = y, y
-				first = false
-			} else {
-				if x < minX {
-					minX = x
-				}
-				if x > maxX {
-					maxX = x
-				}
-				if y < minY {
-					minY = y
-				}
-				if y > maxY {
-					maxY = y
-				}
-			}
-		}
-	}
+	box := outlineBox(outline)
+	minX, maxX := box.minX*scale, box.maxX*scale
+	minY, maxY := -box.maxY*scale, -box.minY*scale
 
 	// Grid-fit the vertical extent so the glyph's device-pixel rows are not
 	// split by a fractional top edge. FreeType (and Skia's glyph pipeline
@@ -239,13 +244,29 @@ func (df *directFont) isInstance(settings []FontVariation) bool {
 	return slices.Equal(df.face.Coords(), variationCoords(df.face.Font, settings))
 }
 
+// recoverMalformedFont, deferred by the opens, makes an error of a panic.
+// go-text checks a font's tables one by one, not against each other: avar
+// with more maps than fvar has axes, or a delta set for a region the store
+// lacks, is an index out of range. This covers what an open reads, not
+// shaping or a glyph rasterized later. Blink keeps such a font, and leaves broken variation and layout tables to HarfBuzz
+// (BlinkOTSContext::GetTableAction,
+// platform/fonts/web_font_decoder.cc:163-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func recoverMalformedFont(family string, err *error) {
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("malformed font %s: %v", family, r)
+	}
+}
+
 // OpenFont loads a font at the requested size and returns font-level
 // metrics. If the same font/variant/size was already opened with the same
 // variations, the cached result is returned. A cache hit also UPGRADES any temporary slot to
 // permanent — OpenFont semantically promises a stable fontID, so a slot
 // that the caller has reached via OpenFont must outlive any subsequent
 // CloseTemporaryFont pass that would otherwise nil it.
-func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error) {
+func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (m FontMetrics, err error) {
+	defer recoverMalformedFont(req.Family, &err)
+
 	// Check cache hit.
 	if id := p.findCachedFont(req); id >= 0 {
 		p.fonts[id].isTemporary = false
@@ -255,7 +276,7 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error)
 	// Allocate a slot.
 	fontID := p.allocFontID()
 	if fontID < 0 {
-		return FontMetrics{}, errors.New("no free font slots (max 32)")
+		return FontMetrics{}, fmt.Errorf("no free font slots (max %d)", MaxFonts)
 	}
 
 	// Reuse an already-parsed face if same family was loaded at different
@@ -291,9 +312,13 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error)
 		if err != nil {
 			return FontMetrics{}, fmt.Errorf("mmap font file: %w", err)
 		}
+		defer func() {
+			if p.fonts[fontID] == nil { // the open failed
+				syscall.Munmap(fontData)
+			}
+		}()
 		face, err = goFont.ParseTTF(bytes.NewReader(fontData))
 		if err != nil {
-			syscall.Munmap(fontData)
 			return FontMetrics{}, fmt.Errorf("parse font: %w", err)
 		}
 	}
@@ -307,6 +332,7 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error)
 	upem := float32(face.Upem())
 	scale := float32(req.Size) / upem
 
+	m = computeFontMetricsWithData(face, scale, fontID, fontData)
 	p.fonts[fontID] = &directFont{
 		face:     face,
 		scale:    scale,
@@ -315,11 +341,8 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error)
 		size:     req.Size,
 		fontData: fontData,
 		tier2:    make(map[uint32]*tier2Glyph),
+		cache:    buildGlyphCache(face, scale, uint32(fontID), req.Size, m),
 	}
-
-	m := p.metricsFor(int32(fontID))
-	p.fonts[fontID].cache = buildGlyphCache(face, scale, uint32(fontID), req.Size, m)
-
 	return m, nil
 }
 
@@ -477,7 +500,9 @@ func (p *DirectGlyphProvider) allocFontID() int32 {
 // registered map by CloseTemporaryFont — callers that want full cleanup
 // of @font-face buffers need explicit unregister support (TODO if a
 // real louis14 standalone use case demands it).
-func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte) (FontMetrics, error) {
+func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte) (m FontMetrics, err error) {
+	defer recoverMalformedFont(req.Family, &err)
+
 	// Permanent-first: reuse existing slot if the same key is loaded.
 	// The slot's permanent/temporary status is preserved — if it was
 	// already permanent, it stays permanent; if it was temporary, it
@@ -493,7 +518,7 @@ func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte
 			return FontMetrics{}, err
 		}
 	}
-	m, err := p.OpenFont(req)
+	m, err = p.OpenFont(req)
 	if err != nil {
 		return m, err
 	}

@@ -377,16 +377,16 @@ func (tl *HarfBuzzTextLayout) GlyphBounds(fontID int32, gid uint32) RectF {
 	if of == nil {
 		return RectF{}
 	}
-	ext, ok := of.face.GlyphExtents(goFont.GID(gid))
+	outline, ok := glyphOutline(of.face, goFont.GID(gid))
 	if !ok {
 		return RectF{}
 	}
+	box := outlineBox(outline)
 	// In float64: openedFont.scale is already rounded to float32.
 	px := func(units float32) float64 {
 		return float64(units) * float64(of.size) / float64(of.face.Upem())
 	}
-	// The extents start at the top left, y up, so the height is negative.
-	return RectF{X: px(ext.XBearing), Y: -px(ext.YBearing), Width: px(ext.Width), Height: -px(ext.Height)}
+	return RectF{X: px(box.minX), Y: -px(box.maxY), Width: px(box.maxX - box.minX), Height: px(box.maxY - box.minY)}
 }
 
 // HasFeature implements [TextLayout].

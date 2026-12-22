@@ -84,8 +84,9 @@ type DrawContext interface {
 
 	// DrawGlyphs draws glyphs that are already shaped, glyphs[i] with its
 	// origin on the baseline at positions[i], in user space. Nothing is
-	// reshaped; rasterization, caching, clipping and transforms are those of
-	// DrawText. A glyph without a position, or the reverse, is not drawn.
+	// reshaped; rasterization, blending, caching, clipping and transforms are
+	// those of DrawText (not of DrawTextWithFeatures, which rounds a blend
+	// differently). A glyph without a position, or the reverse, is not drawn.
 	// The slices are not kept.
 	DrawGlyphs(fontID int32, glyphs []uint32, positions []Point)
 

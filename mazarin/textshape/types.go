@@ -69,8 +69,12 @@ type OpenFontRequest struct {
 	// Variations are the axis settings of a variable font (CSS
 	// font-variation-settings), in design units. Axes the font lacks are
 	// ignored and the last setting of an axis wins. Each place on the axes is
-	// a font of its own, with its own FontID. Only a [VariableGlyphProvider]
-	// applies them: [HarfBuzzTextLayout] fails the open on any other.
+	// a font of its own, with its own FontID, and there are [MaxFonts] of
+	// them: open settings that change, as in an animation, with
+	// OpenTemporaryFont and close them. Settings equal to the font's
+	// defaults still open another font than no settings do. Only a
+	// [VariableGlyphProvider] applies them: [HarfBuzzTextLayout] fails the
+	// open on any other.
 	Variations []FontVariation
 }
 
@@ -214,7 +218,8 @@ type FontFeature struct {
 	// Start and End limit the feature to the characters [Start, End) of
 	// ShapingParams.Text, as rune indices of the whole text (not of the
 	// item). End 0 means the end of the text, so the zero values apply the
-	// feature everywhere. Blink's FontFeatureRange.
+	// feature everywhere and an empty range cannot be expressed. Blink's
+	// FontFeatureRange.
 	Start, End uint32
 }
 
@@ -225,7 +230,8 @@ type ShapingParams struct {
 
 	// ItemOffset and ItemLength select the part of Text to shape, in runes;
 	// the rest is context, which decides e.g. how an Arabic letter at the
-	// item's edge joins. ItemLength 0 means up to the end of Text. HarfBuzz
+	// item's edge joins. ItemLength 0 means up to the end of Text, so
+	// an empty item cannot be expressed: do not shape one. HarfBuzz
 	// looks at 5 characters on either side of the item, so Text need not
 	// hold more context than that.
 	ItemOffset, ItemLength int
@@ -267,7 +273,7 @@ type ShapedGlyph struct {
 // ShapedRun is the output of the shaper for a single text+font+direction.
 type ShapedRun struct {
 	FontID    int32
-	Direction Direction
+	Direction Direction // ShapingParams.Direction, not the guessed one
 	Glyphs    []ShapedGlyph
 }
 

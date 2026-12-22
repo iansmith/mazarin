@@ -85,6 +85,6 @@ func layoutHasFeature(table *goFont.Layout, feature ot.Tag, script language.Scri
 	}
 	// -1 becomes 0xFFFF, harfbuzz.DefaultLanguageIndex.
 	return slices.ContainsFunc(s.GetLangSys(uint16(langIndex)).FeatureIndices, func(i uint16) bool {
-		return table.Features[i].Tag == feature
+		return int(i) < len(table.Features) && table.Features[i].Tag == feature
 	})
 }
