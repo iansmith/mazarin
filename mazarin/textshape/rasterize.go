@@ -87,11 +87,11 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 	// a ROUNDED placement offset (DrMinY = round(minY)). The fractional part is
 	// thereby absorbed into the mask rather than leaking into per-row coverage.
 	// This holds only because the compositor adds DrMinY to an already-INTEGER
-	// pen: layout.go floors it via `py := (penY + sg.YOffset) >> 6`, and
-	// fontcache/face.go via `dot.Y.Floor()`. Integer pen + integer DrMinY means
-	// mask row 0 always lands on a whole device row. Rounding minY rather than
-	// flooring it only picks the nearer of the two integer placements, bounding
-	// the placement error at 0.5px instead of 1px.
+	// pen: placeGlyph takes whole pixels, and fontcache/face.go floors via
+	// `dot.Y.Floor()`. Integer pen + integer DrMinY means mask row 0 always
+	// lands on a whole device row. Rounding minY rather than flooring it only
+	// picks the nearer of the two integer placements, bounding the placement
+	// error at 0.5px instead of 1px.
 	//
 	// Pixel bounds, with 1px of trailing padding for anti-aliasing.
 	pixMinX := int(math.Floor(float64(minX)))

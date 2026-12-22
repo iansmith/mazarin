@@ -57,7 +57,8 @@ type TextLayout interface {
 	// language the table lacks falls back as it does when shaping. Script 0
 	// asks about the whole table, whatever the script and language.
 	// ScriptCommon is not guessed from a text as in shaping: pass the run's
-	// own script.
+	// own script. For 'vert', pass script 0: vertical shaping falls back to
+	// any script's 'vert' when the run's own script has none.
 	HasFeature(fontID int32, table LayoutTable, feature [4]byte, script Script, langSys [4]byte) bool
 
 	// CachedFontMetrics returns the FontMetrics for a previously
@@ -306,7 +307,8 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 }
 
 // placeGlyph returns the provider's mask of a glyph whose origin is at pixel
-// (x, y), the zero value for a glyph without ink.
+// (x, y), the zero value for a glyph without ink. The mask is grid-fitted to
+// whole pixels (RenderGlyph), so rounding the pen is the caller's part.
 func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (PositionedGlyph, error) {
 	gi, alpha, err := tl.provider.GlyphByGID(fontID, gid)
 	if err != nil || gi == nil || gi.Width == 0 || gi.Height == 0 {
