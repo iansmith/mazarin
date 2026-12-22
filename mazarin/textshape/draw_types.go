@@ -154,3 +154,13 @@ func (a Matrix) Rotate(angle float64) Matrix {
 	c, s := math.Cos(angle), math.Sin(angle)
 	return Matrix{XX: c, YX: s, XY: -s, YY: c}.Multiply(a)
 }
+
+// Point is a position in user space, y down (Skia's SkPoint).
+type Point struct {
+	X, Y float64
+}
+
+// RectF is a rectangle in user space, y down (Blink's gfx::RectF).
+type RectF struct {
+	X, Y, Width, Height float64
+}

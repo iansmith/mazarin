@@ -40,6 +40,19 @@ type TextLayout interface {
 	// build boxesandglue node lists from shaped glyph data.
 	ShapeText(params ShapingParams) (ShapedRun, error)
 
+	// GlyphBounds returns the ink bounds of a shaped glyph in pixels, y
+	// down, relative to its origin on the baseline. They are the outline's,
+	// not rounded to pixels. Empty for a glyph without ink or an unknown
+	// font.
+	GlyphBounds(fontID int32, gid uint32) RectF
+
+	// HasFeature reports whether the font's GSUB or GPOS table has the
+	// feature for the script and the OpenType language system (e.g.
+	// {'J','A','N',' '}; zero for the script's default one). A script or
+	// language the table lacks falls back as it does when shaping. Script 0
+	// asks about the whole table, whatever the script and language.
+	HasFeature(fontID int32, table LayoutTable, feature [4]byte, script Script, langSys [4]byte) bool
+
 	// CachedFontMetrics returns the FontMetrics for a previously
 	// opened font. Returns zero-value if fontID has not been opened.
 	CachedFontMetrics(fontID int32) FontMetrics
@@ -323,4 +336,14 @@ func (tl *HarfBuzzTextLayout) MeasureText(params ShapingParams) (int32, error) {
 		total += sg.XAdvance
 	}
 	return total, nil
+}
+
+// GlyphBounds implements [TextLayout].
+func (tl *HarfBuzzTextLayout) GlyphBounds(fontID int32, gid uint32) RectF {
+	return RectF{}
+}
+
+// HasFeature implements [TextLayout].
+func (tl *HarfBuzzTextLayout) HasFeature(fontID int32, table LayoutTable, feature [4]byte, script Script, langSys [4]byte) bool {
+	return false
 }

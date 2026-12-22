@@ -82,6 +82,13 @@ type DrawContext interface {
 	// MeasureTextWithFeatures is like MeasureText but applies OpenType features.
 	MeasureTextWithFeatures(text string, fontID int32, features []FontFeature) float64
 
+	// DrawGlyphs draws glyphs that are already shaped, glyphs[i] with its
+	// origin on the baseline at positions[i], in user space. Nothing is
+	// reshaped; rasterization, caching, clipping and transforms are those of
+	// DrawText. A glyph without a position, or the reverse, is not drawn.
+	// The slices are not kept.
+	DrawGlyphs(fontID int32, glyphs []uint32, positions []Point)
+
 	// FontMetrics returns the cached metrics for a previously opened font.
 	GetFontMetrics(fontID int32) FontMetrics
 

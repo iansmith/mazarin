@@ -1669,6 +1669,10 @@ func (dc *DrawContextImpl) DrawTextWithFeatures(text string, fontID int32, x, y 
 	dc.drawTextUntransformed(text, fontID, x, y, features, blendWithFeatures)
 }
 
+// DrawGlyphs implements [DrawContext].
+func (dc *DrawContextImpl) DrawGlyphs(fontID int32, glyphs []uint32, positions []Point) {
+}
+
 // MeasureTextWithFeatures is like MeasureText but applies OpenType features during shaping.
 func (dc *DrawContextImpl) MeasureTextWithFeatures(text string, fontID int32, features []FontFeature) float64 {
 	if len(features) == 0 {
