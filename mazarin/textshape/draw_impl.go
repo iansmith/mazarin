@@ -1507,15 +1507,7 @@ func (dc *DrawContextImpl) drawTextUntransformed(text string, fontID int32, x, y
 		return
 	}
 
-	// Decompose tx into integer-pixel origin and fractional sub-pixel carry.
-	// Using Floor for the origin keeps the fractional remainder in [0, 1),
-	// giving a StartPenX in [0, 63] fixed.Int26_6 units. This matches Blink's
-	// sub-pixel pen accumulation: each glyph's position is
-	//   floor(tx) + floor((StartPenX + penX + XOffset) / 64)
-	// which equals floor(tx + (penX + XOffset) / 64) — pixel-perfect regardless
-	// of how the line's text is split across inline runs.
-	txFloor := math.Floor(tx)
-	fracPenX := int32(math.Round((tx - txFloor) * 64))
+	originX, fracPenX := splitPenX(tx)
 
 	run, err := dc.tl.LayoutText(ShapingParams{
 		Text:      text,
@@ -1530,12 +1522,30 @@ func (dc *DrawContextImpl) drawTextUntransformed(text string, fontID int32, x, y
 	}
 
 	for _, g := range run.Glyphs {
-		if len(g.Alpha) == 0 {
-			continue
-		}
-		dc.compositeGlyphMask(g.Alpha, int(g.Width), int(g.Height),
-			int(txFloor)+int(g.X), int(math.Round(ty))+int(g.Y), blend)
+		dc.compositeGlyph(g, originX, int32(math.Round(ty)), blend)
 	}
+}
+
+// splitPenX splits a device x into an integer-pixel origin and the fractional
+// sub-pixel carry in fixed.Int26_6 units, 0 to 64: the carry is rounded, so it
+// can be a whole pixel. This matches Blink's sub-pixel pen accumulation: each
+// glyph's position is
+//
+//	floor(x) + floor((frac + penX + XOffset) / 64)
+//
+// which equals floor(x + (penX + XOffset) / 64) — pixel-perfect regardless of
+// how the line's text is split across inline runs.
+func splitPenX(x float64) (px, frac int32) {
+	floor := math.Floor(x)
+	return int32(floor), int32(math.Round((x - floor) * 64))
+}
+
+// compositeGlyph draws a placed glyph's mask, moved by (dx, dy) pixels.
+func (dc *DrawContextImpl) compositeGlyph(g PositionedGlyph, dx, dy int32, blend glyphBlend) {
+	if len(g.Alpha) == 0 {
+		return
+	}
+	dc.compositeGlyphMask(g.Alpha, int(g.Width), int(g.Height), int(dx)+int(g.X), int(dy)+int(g.Y), blend)
 }
 
 // isPixelCoord reports whether v can be the device coordinate of something
@@ -1667,6 +1677,32 @@ func (dc *DrawContextImpl) DrawTextWithFeatures(text string, fontID int32, x, y 
 		return
 	}
 	dc.drawTextUntransformed(text, fontID, x, y, features, blendWithFeatures)
+}
+
+// DrawGlyphs implements [DrawContext].
+func (dc *DrawContextImpl) DrawGlyphs(fontID int32, glyphs []uint32, positions []Point) {
+	of := dc.tl.openedFont(fontID)
+	if of == nil {
+		return
+	}
+	glyphs = glyphs[:min(len(glyphs), len(positions))]
+	m, affine := dc.textMatrix()
+	if !affine || !m.isTranslation() {
+		dc.drawGlyphsTransformed(of, m, affine, glyphs, positions, blendDrawText)
+		return
+	}
+	for i, gid := range glyphs {
+		dx, dy := dc.transformPoint(positions[i].X, positions[i].Y)
+		if !isPixelCoord(dx) || !isPixelCoord(dy) {
+			continue
+		}
+		px, frac := splitPenX(dx)
+		g, err := dc.tl.placeGlyph(fontID, gid, frac>>6, 0)
+		if err != nil {
+			continue
+		}
+		dc.compositeGlyph(g, px, int32(math.Round(dy)), blendDrawText)
+	}
 }
 
 // MeasureTextWithFeatures is like MeasureText but applies OpenType features during shaping.

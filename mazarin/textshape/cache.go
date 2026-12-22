@@ -22,6 +22,9 @@ type shapeCacheKey struct {
 	script    Script
 	language  string
 	features  string // serialized FontFeature list for cache differentiation
+
+	itemOffset, itemLength int
+	explicitDirection      bool
 }
 
 type shapeCacheEntry struct {

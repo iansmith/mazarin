@@ -158,13 +158,9 @@ func TestTextLayoutReregistersRecycledSlot(t *testing.T) {
 			&OpenFontRequest{Family: testFontLatin, Size: 24}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shape := func(tl *HarfBuzzTextLayout, fontID int32) ShapedRun {
+			shape := func(tl *HarfBuzzTextLayout, fontID int32) []ShapedGlyph {
 				t.Helper()
-				run, err := tl.ShapeText(ShapingParams{Text: tc.text, FontID: fontID, Direction: LTR, Script: ScriptLatin})
-				if err != nil {
-					t.Fatalf("ShapeText: %v", err)
-				}
-				return run
+				return shapeText(t, tl, ShapingParams{Text: tc.text, FontID: fontID, Direction: LTR, Script: ScriptLatin})
 			}
 
 			fresh := NewTextLayout(fontDir(t))
@@ -205,13 +201,13 @@ func TestTextLayoutReregistersRecycledSlot(t *testing.T) {
 				t.Errorf("CachedFontMetrics = %+v, want the second font's %+v", cached, got)
 			}
 			run := shape(tl, got.FontID)
-			if len(run.Glyphs) != len(want.Glyphs) {
-				t.Fatalf("shaped %d glyphs, want %d", len(run.Glyphs), len(want.Glyphs))
+			if len(run) != len(want) {
+				t.Fatalf("shaped %d glyphs, want %d", len(run), len(want))
 			}
-			for i := range run.Glyphs {
-				if run.Glyphs[i].GID != want.Glyphs[i].GID || run.Glyphs[i].XAdvance != want.Glyphs[i].XAdvance {
+			for i := range run {
+				if run[i].GID != want[i].GID || run[i].XAdvance != want[i].XAdvance {
 					t.Errorf("glyph %d: GID %d advance %d, want GID %d advance %d (a fresh layout's)",
-						i, run.Glyphs[i].GID, run.Glyphs[i].XAdvance, want.Glyphs[i].GID, want.Glyphs[i].XAdvance)
+						i, run[i].GID, run[i].XAdvance, want[i].GID, want[i].XAdvance)
 				}
 			}
 		})

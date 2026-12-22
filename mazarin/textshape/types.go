@@ -66,6 +66,22 @@ type OpenFontRequest struct {
 	Family  string // logical family name (e.g., "AtkinsonHyperlegible")
 	Variant int32  // style variant (see Variant* constants)
 	Size    int32  // point size (e.g., 18)
+	// Variations are the axis settings of a variable font (CSS
+	// font-variation-settings), in design units. Axes the font lacks are
+	// ignored and the last setting of an axis wins. Each place on the axes is
+	// a font of its own, with its own FontID, and there are [MaxFonts] of
+	// them: open settings that change, as in an animation, with
+	// OpenTemporaryFont and close them. Settings equal to the font's
+	// defaults still open another font than no settings do. Only a
+	// [VariableGlyphProvider] applies them: [HarfBuzzTextLayout] fails the
+	// open on any other.
+	Variations []FontVariation
+}
+
+// FontVariation is one axis setting of a variable font.
+type FontVariation struct {
+	Tag   [4]byte // axis tag, e.g. {'w','g','h','t'}
+	Value float32 // in the axis's design units
 }
 
 // FontMetrics holds font-level metrics returned by [GlyphProvider.OpenFont].
@@ -136,8 +152,8 @@ type GlyphProvider interface {
 	//
 	// The returned FontMetrics may have a fontID in either the
 	// permanent or temporary range — providers MAY satisfy a temporary
-	// open from the permanent pool when the same (family, variant, size)
-	// is already loaded there (the permanent-first optimization).
+	// open from the permanent pool when the same (family, variant, size,
+	// variations) is already loaded there (the permanent-first optimization).
 	// CloseTemporaryFont is a no-op for fontIDs in the permanent range.
 	//
 	// data is the font's raw bytes for CSS @font-face fonts whose
@@ -154,6 +170,17 @@ type GlyphProvider interface {
 	// renderers may track fontIDs across multiple call sites and a
 	// single close pass is the simplest discipline.
 	CloseTemporaryFont(fontID int32) error
+}
+
+// VariableGlyphProvider is a [GlyphProvider] whose opens can apply
+// [OpenFontRequest.Variations]. It is separate from GlyphProvider so that
+// existing providers keep compiling.
+type VariableGlyphProvider interface {
+	GlyphProvider
+
+	// SupportsVariations reports whether an open applies
+	// OpenFontRequest.Variations, or fails if it cannot for that font.
+	SupportsVariations() bool
 }
 
 // Direction specifies the text flow direction.
@@ -187,15 +214,36 @@ const (
 type FontFeature struct {
 	Tag   [4]byte // 4-byte OpenType tag, e.g. {'k','e','r','n'}
 	Value uint32  // 0 = off, 1 = on, >1 for alternates (e.g. salt)
+
+	// Start and End limit the feature to the characters [Start, End) of
+	// ShapingParams.Text, as rune indices of the whole text (not of the
+	// item). End 0 means the end of the text, so the zero values apply the
+	// feature everywhere and an empty range cannot be expressed. Blink's
+	// FontFeatureRange.
+	Start, End uint32
 }
 
 // ShapingParams describes the input to text shaping.
 type ShapingParams struct {
-	Text      string
-	FontID    int32
+	Text   string
+	FontID int32
+
+	// ItemOffset and ItemLength select the part of Text to shape, in runes;
+	// the rest is context, which decides e.g. how an Arabic letter at the
+	// item's edge joins. ItemLength 0 means up to the end of Text, so
+	// an empty item cannot be expressed: do not shape one. HarfBuzz
+	// looks at 5 characters on either side of the item, so Text need not
+	// hold more context than that.
+	ItemOffset, ItemLength int
+
+	// Direction is the item's direction. LTR, the zero value, means "guess
+	// it from the script" unless ExplicitDirection is set.
 	Direction Direction
-	Script    Script
-	Language  string // BCP 47 ("en", "ar", "zh-Hans"); empty = auto
+	// ExplicitDirection makes LTR mean left-to-right, whatever the script.
+	ExplicitDirection bool
+
+	Script   Script
+	Language string // BCP 47 ("en", "ar", "zh-Hans"); empty = auto
 	// StartPenX is the initial pen position in fixed.Int26_6 units (1/64 pixel).
 	// Use the fractional carry from the end of the previous run (prevPenX % 64)
 	// so that glyphs are positioned as if this run is a continuation of the prior
@@ -209,18 +257,23 @@ type ShapingParams struct {
 // ShapedGlyph is a single glyph produced by shaping.
 // All metric values are fixed.Int26_6 (divide by 64 for pixels).
 type ShapedGlyph struct {
-	GID      uint32
-	Cluster  uint32 // byte offset into source text
+	GID uint32
+	// Cluster is the rune index in ShapingParams.Text (the whole text, not
+	// the item) of the first character the glyph belongs to.
+	Cluster  uint32
 	XAdvance int32
 	YAdvance int32
 	XOffset  int32
-	YOffset  int32
+	YOffset  int32 // y up, as HarfBuzz reports it
+	// UnsafeToBreak is HarfBuzz's HB_GLYPH_FLAG_UNSAFE_TO_BREAK: breaking
+	// the line before this glyph's cluster needs both sides reshaped.
+	UnsafeToBreak bool
 }
 
 // ShapedRun is the output of the shaper for a single text+font+direction.
 type ShapedRun struct {
 	FontID    int32
-	Direction Direction
+	Direction Direction // ShapingParams.Direction, not the guessed one
 	Glyphs    []ShapedGlyph
 }
 
@@ -245,3 +298,11 @@ type TextRun struct {
 	LineHeight   int32 // fixed.Int26_6
 	Direction    Direction
 }
+
+// LayoutTable selects an OpenType layout table.
+type LayoutTable uint8
+
+const (
+	GSUB LayoutTable = iota // glyph substitution
+	GPOS                    // glyph positioning
+)

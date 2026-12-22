@@ -106,9 +106,6 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 	if of == nil {
 		return true
 	}
-	if sum := m.XX + m.YX + m.XY + m.YY + m.X0 + m.Y0 + x + y; math.IsNaN(sum) || math.IsInf(sum, 0) {
-		return true // nothing to draw; also keeps mask sizes finite
-	}
 	run, err := dc.tl.ShapeText(ShapingParams{
 		Text:      text,
 		FontID:    fontID,
@@ -123,29 +120,38 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 	// The pen runs in the text's own space, in fixed.Int26_6 as in
 	// HarfBuzzTextLayout.LayoutText, and each glyph's origin is mapped
 	// through the matrix: advances scale and turn with the glyphs.
-	eachGlyph := func(draw func(gid uint32, gx, gy float64)) {
-		var penX, penY int32
-		for _, sg := range run.Glyphs {
-			draw(sg.GID, x+float64(penX+sg.XOffset)/64, y+float64(penY+sg.YOffset)/64)
-			penX += sg.XAdvance
-			penY += sg.YAdvance
-		}
+	glyphs := make([]uint32, len(run.Glyphs))
+	positions := make([]Point, len(run.Glyphs))
+	var penX, penY int32
+	for i, sg := range run.Glyphs {
+		glyphs[i] = sg.GID
+		positions[i] = Point{X: x + float64(penX+sg.XOffset)/64, Y: y + float64(penY+sg.YOffset)/64}
+		penX += sg.XAdvance
+		penY += sg.YAdvance
 	}
+	dc.drawGlyphsTransformed(of, m, affine, glyphs, positions, blend)
+	return true
+}
 
+// drawGlyphsTransformed draws glyphs of the font of, their origins at
+// positions in user space, through the draw matrix textMatrix returned.
+func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affine bool, glyphs []uint32, positions []Point, blend glyphBlend) {
 	if !affine || shouldDrawAsPath(of.size, m) {
 		dc.withScratchPath(func() {
 			saved := dc.gs
 			dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
 			dc.gs.fillRule = FillRuleWinding
 			dc.gs.antiAlias = true
-			eachGlyph(func(gid uint32, gx, gy float64) { dc.fillGlyphOutline(of, gid, gx, gy) })
+			for i, gid := range glyphs {
+				dc.fillGlyphOutline(of, gid, positions[i].X, positions[i].Y)
+			}
 			dc.gs = saved
 		})
-		return true
+		return
 	}
 
 	scale, gm := of.glyphRaster(m)
-	eachGlyph(func(gid uint32, gx, gy float64) {
+	for i, gid := range glyphs {
 		// Masks are rasterized for a pen on the pixel grid. Along the axes
 		// the pen snaps as on the untransformed route (x floored, y
 		// rounded), so text under a scale has the pixels of the same text
@@ -155,13 +161,13 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 		// (SkGlyphPositionRoundingSpec::HalfAxisSampleFreq,
 		// src/core/SkGlyph.cpp:697-700 @ skia
 		// d19e557ac3175dc4f9e52d86dd1476c4dfe06a3e).
-		dx, dy := m.TransformPoint(gx, gy)
+		dx, dy := m.TransformPoint(positions[i].X, positions[i].Y)
 		if !isPixelCoord(dx) || !isPixelCoord(dy) {
-			return
+			continue
 		}
 		g := dc.tl.transformedGlyph(of.face, scale, gid, gm)
 		if len(g.alpha) == 0 {
-			return
+			continue
 		}
 		originX := math.Floor(dx)
 		if !gm.isAxisAligned() {
@@ -169,15 +175,18 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 		}
 		dc.compositeGlyphMask(g.alpha, int(g.info.Width), int(g.info.Height),
 			int(originX)+int(g.info.DrMinX), int(math.Round(dy))+int(g.info.DrMinY), blend)
-	})
-	return true
+	}
 }
 
 // fillGlyphOutline fills one glyph's outline, its origin at (x, y) in the
-// text's space, through the current transform, with the current fill state.
+// text's space, through the current transform, with the current fill state. An
+// origin that does not map to finite numbers draws nothing.
 func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y float64) {
-	outline, ok := of.face.GlyphDataOutline(uint16(gid))
-	if !ok || len(outline.Segments) == 0 {
+	if dx, dy := dc.transformPoint(x, y); math.IsNaN(dx+dy) || math.IsInf(dx+dy, 0) {
+		return
+	}
+	outline, ok := glyphOutline(of.face, goFont.GID(gid))
+	if !ok {
 		return
 	}
 	// Font units, y up, to the text's space, y down.
@@ -211,8 +220,8 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 // other m gets no grid-fitting, as FreeType does not hint a rotated or
 // skewed outline: both mask origins are floored.
 func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix) (*GlyphInfo, []byte) {
-	outline, ok := face.GlyphDataOutline(uint16(gid))
-	if !ok || len(outline.Segments) == 0 {
+	outline, ok := glyphOutline(face, gid)
+	if !ok {
 		return &GlyphInfo{}, nil
 	}
 	// Font units, y up, to device pixels, y down, relative to the pen.
