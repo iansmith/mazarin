@@ -50,9 +50,9 @@ func TestDrawGlyphsMatchesDrawText(t *testing.T) {
 		{"perspective", 24, 20, 60, func(dc *DrawContextImpl) {
 			dc.MultiplyProjectiveMatrix(1, 0, 0, 0, 1, 0, 0.001, 0.002, 1)
 		}},
-		{"translucent", 24, 20.3, 60, func(dc *DrawContextImpl) { dc.SetColor(color.NRGBA{R: 255, A: 100}) }},
+		{"translucent", 24, 20.3, 60, func(dc *DrawContextImpl) { dc.SetColor(color.NRGBA{R: 255, A: 200}) }},
 		{"translucent paths", 24, 1, 9, func(dc *DrawContextImpl) {
-			dc.SetColor(color.NRGBA{R: 255, A: 100})
+			dc.SetColor(color.NRGBA{R: 255, A: 200})
 			dc.Scale(12, 12)
 		}},
 		{"clip", 24, 20, 60, func(dc *DrawContextImpl) {

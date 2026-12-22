@@ -92,6 +92,12 @@ func TestVariationsIdentity(t *testing.T) {
 	if got := open(20, axis("wght", 100), axis("wdth", 75), axis("wght", 700)); got != condensed {
 		t.Errorf("wght set twice, last to 700: font %d, want %d", got, condensed)
 	}
+	if got := open(20, axis("wght", 700), axis("wdth", 75), axis("ZZZZ", 5)); got != condensed {
+		t.Errorf("an axis the font lacks: font %d, want %d", got, condensed)
+	}
+	if black, over := open(20, axis("wght", 900)), open(20, axis("wght", 5000)); over != black {
+		t.Errorf("wght past its maximum: font %d, want the maximum's %d", over, black)
+	}
 	if got := open(20, axis("wght", 700)); got == condensed {
 		t.Errorf("one axis fewer: the same font %d", got)
 	}
@@ -147,12 +153,14 @@ func TestVariationsMetrics(t *testing.T) {
 		return openLayoutFont(t, tl, OpenFontRequest{Family: family, Size: size, Variations: v})
 	}
 
+	// The post table has -150 and 100. A plain open of a variable font is no
+	// base to compare with: go-text adds up a metric's MVAR deltas for it.
 	base := open("Underline")
 	low, thick := open("Underline", axis("UNDO", 1000)), open("Underline", axis("UNDS", 1000))
-	if got, want := low.UnderlinePosition, base.UnderlinePosition-150*64; got != want {
+	if got, want := low.UnderlinePosition, int32((-150-150)*64); got != want {
 		t.Errorf("UNDO 1000: underline position %d, want %d", got, want)
 	}
-	if got, want := thick.UnderlineThickness, base.UnderlineThickness+100*64; got != want {
+	if got, want := thick.UnderlineThickness, int32((100+100)*64); got != want {
 		t.Errorf("UNDS 1000: underline thickness %d, want %d", got, want)
 	}
 	wantLine(t, "UNDO 1000 on the underline", low, base.Ascent/64, base.Descent/64, base.Height/64)
@@ -206,14 +214,14 @@ func TestVariationsTemporaryFont(t *testing.T) {
 	tl.CloseTemporaryFont(light)
 }
 
-// TestVariationsOfAStaticFont: a font without axes ignores them.
+// TestVariationsOfAStaticFont: a font without axes ignores them, and stays
+// the one font.
 func TestVariationsOfAStaticFont(t *testing.T) {
 	tl := NewTextLayout(fontDir(t))
 	plain := openLayoutFont(t, tl, OpenFontRequest{Family: testFontAhem, Size: 20})
 	varied := openLayoutFont(t, tl, OpenFontRequest{Family: testFontAhem, Size: 20, Variations: []FontVariation{axis("wght", 900)}})
-	varied.FontID = plain.FontID
 	if varied != plain {
-		t.Errorf("metrics %+v, want %+v", varied, plain)
+		t.Errorf("font %+v, want %+v", varied, plain)
 	}
 }
 

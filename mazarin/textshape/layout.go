@@ -1,7 +1,11 @@
 package textshape
 
 import (
+	"encoding/binary"
+	"fmt"
+
 	goFont "github.com/go-text/typesetting/font"
+	"github.com/go-text/typesetting/language"
 )
 
 // TextLayout abstracts text shaping and layout. The default
@@ -115,12 +119,27 @@ func NewTextLayoutWithProvider(provider GlyphProvider) *HarfBuzzTextLayout {
 // OpenFont opens a font and registers it with both the shaper and
 // the glyph provider. Returns font-level metrics.
 func (tl *HarfBuzzTextLayout) OpenFont(req OpenFontRequest) (FontMetrics, error) {
+	if err := tl.checkVariations(req); err != nil {
+		return FontMetrics{}, err
+	}
 	metrics, err := tl.provider.OpenFont(req)
 	if err != nil {
 		return FontMetrics{}, err
 	}
 	tl.registerOpenedFont(metrics, req.Size)
 	return metrics, nil
+}
+
+// checkVariations fails for a request with variations when the provider
+// would open the font without them.
+func (tl *HarfBuzzTextLayout) checkVariations(req OpenFontRequest) error {
+	if len(req.Variations) == 0 {
+		return nil
+	}
+	if p, ok := tl.provider.(VariableGlyphProvider); ok && p.SupportsVariations() {
+		return nil
+	}
+	return fmt.Errorf("open font %s: the glyph provider does not support variations", req.Family)
 }
 
 // OpenTemporaryFont forwards to the provider's temp-pool open. Fontsvc-side
@@ -131,6 +150,9 @@ func (tl *HarfBuzzTextLayout) OpenFont(req OpenFontRequest) (FontMetrics, error)
 // real temp-pool IPC lands we'll either widen MaxFonts or move to a sparse
 // map keyed by fontID. Both options preserve this method's semantics.
 func (tl *HarfBuzzTextLayout) OpenTemporaryFont(req OpenFontRequest) (FontMetrics, error) {
+	if err := tl.checkVariations(req); err != nil {
+		return FontMetrics{}, err
+	}
 	metrics, err := tl.provider.OpenTemporaryFont(req, nil)
 	if err != nil {
 		return FontMetrics{}, err
@@ -193,10 +215,13 @@ func serializeFeatures(features []FontFeature) string {
 	if len(features) == 0 {
 		return ""
 	}
-	buf := make([]byte, 0, len(features)*8)
+	var scratch [128]byte // 8 features without a heap allocation
+	buf := scratch[:0]
 	for _, f := range features {
 		buf = append(buf, f.Tag[:]...)
-		buf = append(buf, byte(f.Value>>24), byte(f.Value>>16), byte(f.Value>>8), byte(f.Value))
+		buf = binary.BigEndian.AppendUint32(buf, f.Value)
+		buf = binary.BigEndian.AppendUint32(buf, f.Start)
+		buf = binary.BigEndian.AppendUint32(buf, f.End)
 	}
 	return string(buf)
 }
@@ -205,13 +230,16 @@ func serializeFeatures(features []FontFeature) string {
 // identical runs.
 func (tl *HarfBuzzTextLayout) shapeWithCache(params ShapingParams) (ShapedRun, error) {
 	key := shapeCacheKey{
-		text:      params.Text,
-		fontID:    params.FontID,
-		slotGen:   tl.slotGenerationOf(params.FontID),
-		direction: params.Direction,
-		script:    params.Script,
-		language:  params.Language,
-		features:  serializeFeatures(params.Features),
+		text:              params.Text,
+		itemOffset:        params.ItemOffset,
+		itemLength:        params.ItemLength,
+		fontID:            params.FontID,
+		slotGen:           tl.slotGenerationOf(params.FontID),
+		direction:         params.Direction,
+		explicitDirection: params.ExplicitDirection,
+		script:            params.Script,
+		language:          params.Language,
+		features:          serializeFeatures(params.Features),
 	}
 	if run, ok := tl.cache.get(key); ok {
 		return run, nil
@@ -250,26 +278,14 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 	penX, penY := params.StartPenX, int32(0) // fixed.Int26_6 pen position
 
 	for _, sg := range run.Glyphs {
-		gi, alpha, err := tl.provider.GlyphByGID(params.FontID, sg.GID)
+		// Pixel position: pen plus shaping offset, both fixed.Int26_6.
+		g, err := tl.placeGlyph(params.FontID, sg.GID, (penX+sg.XOffset)>>6, (penY+sg.YOffset)>>6)
 		if err != nil {
 			return nil, err
 		}
-
-		if gi != nil && gi.Width > 0 && gi.Height > 0 {
-			// Pixel position: pen (in pixels) + glyph draw offset + shaping offset.
-			// pen is in fixed.Int26_6, convert to pixels by >> 6.
-			px := (penX + sg.XOffset) >> 6
-			py := (penY + sg.YOffset) >> 6
-
-			glyphs = append(glyphs, PositionedGlyph{
-				X:       px + int32(gi.DrMinX),
-				Y:       py + int32(gi.DrMinY),
-				Width:   gi.Width,
-				Height:  gi.Height,
-				Alpha:   alpha,
-				Cluster: sg.Cluster,
-				GID:     sg.GID,
-			})
+		if g.Width > 0 {
+			g.Cluster = sg.Cluster
+			glyphs = append(glyphs, g)
 		}
 
 		penX += sg.XAdvance
@@ -283,6 +299,23 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 		Descent:      of.metrics.Descent,
 		LineHeight:   of.metrics.Height,
 		Direction:    params.Direction,
+	}, nil
+}
+
+// placeGlyph returns the provider's mask of a glyph whose origin is at pixel
+// (x, y), the zero value for a glyph without ink.
+func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (PositionedGlyph, error) {
+	gi, alpha, err := tl.provider.GlyphByGID(fontID, gid)
+	if err != nil || gi == nil || gi.Width == 0 || gi.Height == 0 {
+		return PositionedGlyph{}, err
+	}
+	return PositionedGlyph{
+		X:      x + int32(gi.DrMinX),
+		Y:      y + int32(gi.DrMinY),
+		Width:  gi.Width,
+		Height: gi.Height,
+		Alpha:  alpha,
+		GID:    gid,
 	}, nil
 }
 
@@ -340,10 +373,31 @@ func (tl *HarfBuzzTextLayout) MeasureText(params ShapingParams) (int32, error) {
 
 // GlyphBounds implements [TextLayout].
 func (tl *HarfBuzzTextLayout) GlyphBounds(fontID int32, gid uint32) RectF {
-	return RectF{}
+	of := tl.openedFont(fontID)
+	if of == nil {
+		return RectF{}
+	}
+	ext, ok := of.face.GlyphExtents(goFont.GID(gid))
+	if !ok {
+		return RectF{}
+	}
+	// In float64: openedFont.scale is already rounded to float32.
+	px := func(units float32) float64 {
+		return float64(units) * float64(of.size) / float64(of.face.Upem())
+	}
+	// The extents start at the top left, y up, so the height is negative.
+	return RectF{X: px(ext.XBearing), Y: -px(ext.YBearing), Width: px(ext.Width), Height: -px(ext.Height)}
 }
 
 // HasFeature implements [TextLayout].
 func (tl *HarfBuzzTextLayout) HasFeature(fontID int32, table LayoutTable, feature [4]byte, script Script, langSys [4]byte) bool {
-	return false
+	of := tl.openedFont(fontID)
+	if of == nil {
+		return false
+	}
+	layout := &of.face.GSUB.Layout
+	if table == GPOS {
+		layout = &of.face.GPOS.Layout
+	}
+	return layoutHasFeature(layout, otTag(feature), language.Script(script), langSys)
 }

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -214,15 +215,39 @@ func NewDirectGlyphProvider(fontDir string) *DirectGlyphProvider {
 	return p
 }
 
+// SupportsVariations implements [VariableGlyphProvider].
+func (p *DirectGlyphProvider) SupportsVariations() bool { return true }
+
+// variationCoords returns the normalized axis coordinates of font at the given
+// settings, of several for one axis the last, as Skia has it. They are nil
+// without settings and for a font that has no axes.
+func variationCoords(font *goFont.Font, settings []FontVariation) []ottables.Coord {
+	if len(settings) == 0 {
+		return nil
+	}
+	variations := make([]goFont.Variation, len(settings))
+	for i, v := range settings {
+		variations[i] = goFont.Variation{Tag: otTag(v.Tag), Value: v.Value}
+	}
+	face := goFont.Face{Font: font} // without the caches NewFace allocates
+	face.SetVariations(variations)
+	return face.Coords()
+}
+
+// isInstance reports whether df is its font at the given settings.
+func (df *directFont) isInstance(settings []FontVariation) bool {
+	return slices.Equal(df.face.Coords(), variationCoords(df.face.Font, settings))
+}
+
 // OpenFont loads a font at the requested size and returns font-level
-// metrics. If the same font/variant/size was already opened, the cached
-// result is returned. A cache hit also UPGRADES any temporary slot to
+// metrics. If the same font/variant/size was already opened with the same
+// variations, the cached result is returned. A cache hit also UPGRADES any temporary slot to
 // permanent — OpenFont semantically promises a stable fontID, so a slot
 // that the caller has reached via OpenFont must outlive any subsequent
 // CloseTemporaryFont pass that would otherwise nil it.
 func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error) {
 	// Check cache hit.
-	if id := p.findCachedFont(req.Family, req.Variant, req.Size); id >= 0 {
+	if id := p.findCachedFont(req); id >= 0 {
 		p.fonts[id].isTemporary = false
 		return p.metricsFor(id), nil
 	}
@@ -233,8 +258,9 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error)
 		return FontMetrics{}, errors.New("no free font slots (max 32)")
 	}
 
-	// Reuse an already-parsed face if same family was loaded at different size.
-	existing := p.findExistingFont(req.Family, req.Variant)
+	// Reuse an already-parsed face if same family was loaded at different
+	// size or variations.
+	existing := p.findExistingFont(req)
 	var face *goFont.Face
 	var fontData []byte
 	switch {
@@ -270,6 +296,12 @@ func (p *DirectGlyphProvider) OpenFont(req OpenFontRequest) (FontMetrics, error)
 			syscall.Munmap(fontData)
 			return FontMetrics{}, fmt.Errorf("parse font: %w", err)
 		}
+	}
+
+	if coords := variationCoords(face.Font, req.Variations); !slices.Equal(coords, face.Coords()) {
+		// The glyph and extents caches of a face hold for one instance.
+		face = goFont.NewFace(face.Font)
+		face.SetCoords(coords)
 	}
 
 	upem := float32(face.Upem())
@@ -389,24 +421,33 @@ func (p *DirectGlyphProvider) GlyphByGID(fontID int32, gid uint32) (*GlyphInfo, 
 
 // --- internal helpers ---
 
-func (p *DirectGlyphProvider) findCachedFont(family string, variant, size int32) int32 {
+func (p *DirectGlyphProvider) findCachedFont(req OpenFontRequest) int32 {
 	for i := int32(0); i < MaxFonts; i++ {
-		if p.fonts[i] != nil && p.fonts[i].family == family &&
-			p.fonts[i].variant == variant && p.fonts[i].size == size {
+		if p.fonts[i] != nil && p.fonts[i].family == req.Family &&
+			p.fonts[i].variant == req.Variant && p.fonts[i].size == req.Size &&
+			p.fonts[i].isInstance(req.Variations) {
 			return i
 		}
 	}
 	return -1
 }
 
-func (p *DirectGlyphProvider) findExistingFont(family string, variant int32) *directFont {
-	for i := int32(0); i < MaxFonts; i++ {
-		if p.fonts[i] != nil && p.fonts[i].family == family &&
-			p.fonts[i].variant == variant && p.fonts[i].face != nil {
-			return p.fonts[i]
+// findExistingFont returns an open font of req's family and variant in any
+// size, one with req's variations if there is one, nil if none is open.
+func (p *DirectGlyphProvider) findExistingFont(req OpenFontRequest) *directFont {
+	var found *directFont
+	for _, df := range p.fonts {
+		if df == nil || df.family != req.Family || df.variant != req.Variant {
+			continue
+		}
+		if df.isInstance(req.Variations) {
+			return df
+		}
+		if found == nil {
+			found = df
 		}
 	}
-	return nil
+	return found
 }
 
 func (p *DirectGlyphProvider) allocFontID() int32 {
@@ -425,7 +466,7 @@ func (p *DirectGlyphProvider) allocFontID() int32 {
 // close semantics that the visualtest harness can use in place of
 // session-wide ResetOpenedFonts.
 //
-// If the requested (family, variant, size) is already cached (permanent-
+// If the requested font is already cached at its size and variations (permanent-
 // first), returns the existing fontID — close on that fontID is a no-op
 // against an already-released slot, which we tolerate via the unknown-
 // fontID guard.
@@ -442,7 +483,7 @@ func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte
 	// already permanent, it stays permanent; if it was temporary, it
 	// stays temporary (this OpenTemporaryFont caller doesn't change
 	// that since they don't promise a long-lived fontID).
-	if id := p.findCachedFont(req.Family, req.Variant, req.Size); id >= 0 {
+	if id := p.findCachedFont(req); id >= 0 {
 		return p.metricsFor(id), nil
 	}
 	// If caller passed bytes for a not-yet-registered family/variant,
@@ -480,7 +521,7 @@ func (p *DirectGlyphProvider) OpenTemporaryFont(req OpenFontRequest, data []byte
 // Munmap is conditional on this slot being the LAST reference to its
 // mmap'd region. OpenFont's findExistingFont path shares fontData by
 // slice reference between slots opened for the same (family, variant)
-// at different sizes — Munmap'ing here unconditionally would dangle
+// at different sizes or variations — Munmap'ing here unconditionally would dangle
 // any sibling slot that still points into the same region. Compared
 // by base-address (&slice[0]) which is stable for slice copies of the
 // same underlying mmap.
@@ -557,21 +598,24 @@ func ComputeFontMetricsWithData(face *goFont.Face, scale float32, fontID int32, 
 
 // computeFontMetricsWithData builds FontMetrics from the font's vertical
 // metrics parsed from fontData (sfntVerticalMetrics). Falls back to the
-// Face's FontHExtents when fontData has no hhea table to parse. The values
-// are the raw table values: variable-font MVAR deltas are not applied.
+// Face's FontHExtents when fontData has no hhea table to parse. The face's
+// variations apply through MVAR to all of them.
 func computeFontMetricsWithData(face *goFont.Face, scale float32, fontID int32, fontData []byte) FontMetrics {
 	var asc, desc, gap float32
-	if m, ok := parseSFNTVerticalMetrics(fontData); ok {
+	if m, ok := parseSFNTVerticalMetrics(fontData, face.Coords()); ok {
 		asc, desc, gap = m.ascenderDescenderLeading()
 	} else {
 		ext, _ := face.FontHExtents()
 		asc, desc, gap = ext.Ascender, ext.Descender, ext.LineGap
 	}
 	return FontMetrics{
-		FontID:             fontID,
-		Height:             int32((asc - desc + gap) * scale * 64),
-		Ascent:             int32(asc * scale * 64),
-		Descent:            int32(-desc * scale * 64),
+		FontID:  fontID,
+		Height:  int32((asc - desc + gap) * scale * 64),
+		Ascent:  int32(asc * scale * 64),
+		Descent: int32(-desc * scale * 64),
+		// Of a variable font opened without variations the values from here on
+		// are off by the sum of the metric's MVAR deltas: go-text's LineMetric
+		// takes a face with no coordinates to be in every region.
 		XHeight:            int32(face.LineMetric(goFont.XHeight) * scale * 64),
 		CapHeight:          int32(face.LineMetric(goFont.CapHeight) * scale * 64),
 		UnderlinePosition:  int32(face.LineMetric(goFont.UnderlinePosition) * scale * 64),
@@ -588,6 +632,8 @@ type sfntVerticalMetrics struct {
 	typoAscender, typoDescender, typoLineGap int16
 	winAscent, winDescent                    uint16
 	hheaAscender, hheaDescender, hheaLineGap int16
+	// MVAR's hasc, hdsc and hlgp deltas at the face's variations.
+	ascenderDelta, descenderDelta, lineGapDelta float32
 }
 
 // kUseTypoMetricsMask is fsSelection bit 7, USE_TYPO_METRICS.
@@ -611,7 +657,9 @@ const (
 // (src/ports/SkFontHost_FreeType.cpp:1597-1611, :1678-1681 @ skia
 // d19e557ac3175dc4f9e52d86dd1476c4dfe06a3e) over FreeType's sfnt_load_face
 // (src/sfnt/sfobjs.c:1489-1522 @ FreeType
-// a5877f48fff8dd6cf8d53c505ce055499376aee2, Chromium's DEPS pin). Not
+// a5877f48fff8dd6cf8d53c505ce055499376aee2, Chromium's DEPS pin). The
+// variation deltas are added to whichever metrics were chosen
+// (tt_apply_mvar, src/truetype/ttgxvar.c:1794-1828 @ the same commit). Not
 // ported: the bitmap-strike branch.
 func (m sfntVerticalMetrics) ascenderDescenderLeading() (ascender, descender, leading float32) {
 	validOS2 := m.hasOS2 && m.os2Version != 0xFFFF
@@ -628,13 +676,14 @@ func (m sfntVerticalMetrics) ascenderDescenderLeading() (ascender, descender, le
 	default:
 		ascender, descender = float32(m.winAscent), -float32(m.winDescent)
 	}
-	return ascender, descender, max(leading, 0)
+	return ascender + m.ascenderDelta, descender + m.descenderDelta, max(leading+m.lineGapDelta, 0)
 }
 
 // parseSFNTVerticalMetrics reads the hhea and OS/2 tables from fontData.
 // ok is false when fontData is empty or has no parsable hhea table; an
-// absent or unparsable OS/2 table leaves hasOS2 false.
-func parseSFNTVerticalMetrics(fontData []byte) (m sfntVerticalMetrics, ok bool) {
+// absent or unparsable OS/2 table leaves hasOS2 false. coords are the face's
+// variations, for the MVAR deltas; nil has none.
+func parseSFNTVerticalMetrics(fontData []byte, coords []ottables.Coord) (m sfntVerticalMetrics, ok bool) {
 	if len(fontData) == 0 {
 		return m, false
 	}
@@ -663,5 +712,35 @@ func parseSFNTVerticalMetrics(fontData []byte) (m sfntVerticalMetrics, ok bool) 
 			}
 		}
 	}
+	if len(coords) > 0 {
+		m.applyMVAR(loader, coords)
+	}
 	return m, true
+}
+
+// applyMVAR sets the deltas from the font's MVAR table, if it has a valid
+// one, rounded to font units as FreeType rounds them.
+func (m *sfntVerticalMetrics) applyMVAR(loader *ot.Loader, coords []ottables.Coord) {
+	raw, err := loader.RawTable(ot.MustNewTag("MVAR"))
+	if err != nil {
+		return
+	}
+	mvar, _, err := ottables.ParseMVAR(raw)
+	if err != nil || mvar.ItemVariationStore.AxisCount() != len(coords) {
+		return
+	}
+	for _, r := range mvar.ValueRecords {
+		var delta *float32
+		switch r.ValueTag {
+		case ot.MustNewTag("hasc"):
+			delta = &m.ascenderDelta
+		case ot.MustNewTag("hdsc"):
+			delta = &m.descenderDelta
+		case ot.MustNewTag("hlgp"):
+			delta = &m.lineGapDelta
+		default:
+			continue
+		}
+		*delta = float32(math.Round(float64(mvar.ItemVariationStore.GetDelta(r.Index, coords))))
+	}
 }

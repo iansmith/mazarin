@@ -68,8 +68,8 @@ type OpenFontRequest struct {
 	Size    int32  // point size (e.g., 18)
 	// Variations are the axis settings of a variable font (CSS
 	// font-variation-settings), in design units. Axes the font lacks are
-	// ignored and the last setting of an axis wins. Each combination is a
-	// font of its own, with its own FontID. Only a [VariableGlyphProvider]
+	// ignored and the last setting of an axis wins. Each place on the axes is
+	// a font of its own, with its own FontID. Only a [VariableGlyphProvider]
 	// applies them: [HarfBuzzTextLayout] fails the open on any other.
 	Variations []FontVariation
 }
