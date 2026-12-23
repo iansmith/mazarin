@@ -3,6 +3,7 @@
 package mazdl
 
 import (
+	"debug/elf"
 	"strings"
 	"testing"
 )
@@ -67,5 +68,50 @@ func TestPluginTLSInitialExecIsRefusedAtLink(t *testing.T) {
 	}
 	if !strings.Contains(log, "R_ARM64_TLS_IE") {
 		t.Fatalf("link failed, but not because of R_ARM64_TLS_IE:\n%s", log)
+	}
+}
+
+// A plugin host is a fixed-address executable (ET_EXEC): every address
+// in it is final at link time. It must carry no R_*_RELATIVE dynamic
+// relocation. The Mazarin kernel applies none, so there they are only
+// dead weight, but a dynamic loader that does apply them (ld.so, when
+// the smoke test runs a host on Linux) writes into the host's read-only
+// segment and the host dies before its first instruction (MAZ-258).
+func TestHostHasNoRelativeRelocations(t *testing.T) {
+	mt := tools(t)
+	relative := map[string]uint32{
+		"arm64": uint32(elf.R_AARCH64_RELATIVE),
+		"amd64": uint32(elf.R_X86_64_RELATIVE),
+	}
+	for _, arch := range linkArches {
+		t.Run(arch, func(t *testing.T) {
+			out := mt.mustLink(t, t.TempDir(), link{arch: arch, pkg: "host", host: true})
+			f, err := elf.Open(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if f.Type != elf.ET_EXEC {
+				t.Fatalf("host is %v; this test is about fixed-address hosts (ET_EXEC)", f.Type)
+			}
+			n := 0
+			for _, s := range f.Sections {
+				if s.Type != elf.SHT_RELA || s.Flags&elf.SHF_ALLOC == 0 {
+					continue
+				}
+				data, err := s.Data()
+				if err != nil {
+					t.Fatalf("%s: %v", s.Name, err)
+				}
+				for off := 0; off+24 <= len(data); off += 24 {
+					if uint32(f.ByteOrder.Uint64(data[off+8:])) == relative[arch] {
+						n++
+					}
+				}
+			}
+			if n != 0 {
+				t.Fatalf("fixed-address host carries %d R_*_RELATIVE dynamic relocations; want 0", n)
+			}
+		})
 	}
 }
