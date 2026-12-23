@@ -187,6 +187,7 @@ replace louis14 => /Users/iansmith/louis14
 // Tool directives - these can be run with "go tool <name>"
 tool (
 	github.com/go-task/task/v3/cmd/task
+	mazzy/cmd/boot-grade
 	mazzy/cmd/check-version
 	mazzy/cmd/compile-constraints
 	mazzy/cmd/elf-diff
