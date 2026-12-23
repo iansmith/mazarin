@@ -69,30 +69,20 @@ func TestSpinlockConcurrent(t *testing.T) {
 }
 
 
-// TestNanoWait verifies nanoWait timing accuracy
+// TestNanoWait checks the one promise nanoWait makes: it does not return
+// until the counter has advanced by the ticks asked for. The counter is read
+// with CurrentTime(0), the same one nanoWait spins on, so the check holds at
+// any tick rate: QEMU's 62.5MHz or a host's 1GHz. There is no upper bound,
+// because a host may deschedule the test at any moment.
 func TestNanoWait(t *testing.T) {
-	// Test that nanoWait actually waits
-	// We can't test exact timing in a unit test (Go scheduler, OS jitter),
-	// but we can verify it takes at least some time
-
-	const ticks = 31 // 500ns at 62.5MHz
-
-	start := time.Now()
-	nanoWait(ticks)
-	elapsed := time.Since(start)
-
-	// Should take at least 100ns (very conservative, actual is 500ns)
-	// Allow for measurement overhead and timer resolution
-	if elapsed < 100*time.Nanosecond {
-		t.Errorf("nanoWait(%d) took %v, expected >= 100ns", ticks, elapsed)
+	for _, ticks := range []uint64{1, 31, 1000, 100000} {
+		start := CurrentTime(0)
+		nanoWait(ticks)
+		elapsed := CurrentTime(0) - start
+		if elapsed < ticks {
+			t.Errorf("nanoWait(%d) returned after %d ticks, want at least %d", ticks, elapsed, ticks)
+		}
 	}
-
-	// Should not take an unreasonably long time (> 100μs)
-	if elapsed > 100*time.Microsecond {
-		t.Errorf("nanoWait(%d) took %v, expected < 100μs", ticks, elapsed)
-	}
-
-	t.Logf("nanoWait(%d ticks) took %v", ticks, elapsed)
 }
 
 // TestCompareAndSwapUint32 tests the CAS primitive directly
