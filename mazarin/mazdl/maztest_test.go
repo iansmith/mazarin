@@ -58,7 +58,7 @@ type link struct {
 	pkg     string   // fixture directory name under testdata/
 	host    bool     // link a plugin host instead of a plugin
 	policy  string   // policy file; "" means the repo's
-	overlay string   // overlay JSON; "" means the userspace overlay
+	overlay string   // plugin only: overlay JSON to build with
 	extra   []string // extra build flags
 }
 
@@ -70,21 +70,20 @@ func (mt *mazTools) run(t *testing.T, dir string, l link) (out string, log strin
 	if policy == "" {
 		policy = mt.policy
 	}
-	overlay := l.overlay
-	if overlay == "" {
-		overlay = mt.overlay
-	}
 	out = filepath.Join(dir, l.pkg+"-"+l.arch)
 	args := []string{"build", "-toolexec=" + mt.toolexec + " " + mt.mazlink}
 	if l.host {
 		args = append(args,
-			"-overlay="+overlay, "-tags", "mazhost",
+			"-overlay="+mt.overlay, "-tags", "mazhost",
 			"-gcflags=all=-dynlink", "-asmflags=all=-dynlink",
 			"-ldflags=-linkmode=internal -dlopen-host-exports="+policy)
 	} else {
 		args = append(args,
 			"-buildmode=plugin",
 			"-ldflags=-linkmode=internal -dlopen-host-packages="+policy)
+		if l.overlay != "" {
+			args = append(args, "-overlay="+l.overlay)
+		}
 	}
 	args = append(args, l.extra...)
 	args = append(args, "-o", out, "./mazarin/mazdl/testdata/"+l.pkg)
@@ -132,6 +131,24 @@ func (mt *mazTools) mergedOverlay(t *testing.T, dir string, replace map[string]s
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// policyWith writes a policy file holding the repo's policy plus the
+// given fixture packages, which makes them host-resident.
+func (mt *mazTools) policyWith(t *testing.T, dir string, pkgs ...string) string {
+	t.Helper()
+	data, err := os.ReadFile(mt.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pkgs {
+		data = append(data, ("\n" + fixturePkg + p + "\n")...)
+	}
+	path := filepath.Join(dir, "policy.txt")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
