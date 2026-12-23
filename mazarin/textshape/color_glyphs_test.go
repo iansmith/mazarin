@@ -108,8 +108,8 @@ func TestColorGlyphsMatchChrome(t *testing.T) {
 		}
 	}
 
-	// Skia samples in lower precision: a channel may differ by this much.
-	const tolerance = 3
+	// What a channel may differ by, for the rounding of the blend.
+	const tolerance = 1
 	differ := make([]int, len(cases)+1)
 	worst := 0
 	for y := range shot.Bounds().Dy() {
@@ -349,12 +349,12 @@ func TestColorGlyphGroup(t *testing.T) {
 // TestColorGlyphLargerThanTheCache: a glyph too large to keep is drawn where
 // it shows, and is not kept.
 func TestColorGlyphLargerThanTheCache(t *testing.T) {
-	dc, font := newStrikesContext(t, 100, 100, 32)
-	dc.Scale(100, 100) // 3200 pixels square
-	dc.DrawText("B", font, -15.5, 8.5)
+	dc, font := newStrikesContext(t, 120, 120, 32)
+	dc.Scale(100, 100) // 3200 pixels square, its middle at (60, 60)
+	dc.DrawText("B", font, -15.4, 8.6)
 	wantInk(t, dc, dc.im.Rect)
 	wantPixels(t, dc, map[image.Point]color.RGBA{
-		{0, 0}: strikeRed, {99, 0}: strikeGreen, {99, 99}: strikeBlue, {0, 99}: halfBlack,
+		{0, 0}: strikeRed, {119, 0}: strikeGreen, {119, 119}: strikeBlue, {0, 119}: halfBlack,
 	})
 	if got := dc.tl.transformed.bytes; got > 1<<10 {
 		t.Errorf("the cache counts %d bytes for the glyph", got)
@@ -375,6 +375,18 @@ func TestColorGlyphCacheIsBounded(t *testing.T) {
 	if n := len(c.glyphs); n == 0 || c.bytes < n*4*side*side || c.bytes > transformedGlyphCacheBytes {
 		t.Errorf("the cache counts %d bytes for %d glyphs of %d×%d pixels, and may hold %d",
 			c.bytes, n, side, side, transformedGlyphCacheBytes)
+	}
+}
+
+// TestColorGlyphVanishes: a scale of next to nothing leaves nothing.
+func TestColorGlyphVanishes(t *testing.T) {
+	for _, m := range []Matrix{
+		{XX: 1e-5, YY: 1e-5}, {XX: 1, YY: 1e-5}, {XX: 1e-5, YY: 1}, {XX: 1, YX: 1, XY: 1, YY: 1}, {},
+	} {
+		dc, font := newStrikesContext(t, 60, 60, 16)
+		dc.MultiplyMatrix(m.XX, m.YX, m.XY, m.YY, 30, 30)
+		dc.DrawText("AB", font, 0, 0)
+		wantInk(t, dc, image.Rectangle{})
 	}
 }
 

@@ -24,6 +24,8 @@ import (
 //
 // The outlines come from the face the layout shapes with, so this needs
 // nothing from the [GlyphProvider] beyond Face, whichever provider it is.
+// So do the colour bitmaps a font may have in place of outlines
+// (color_glyphs.go).
 
 // glyphMatrix is the 2×2 of a draw matrix, Skia's SkScalerContextRec::fPost2x2:
 // an outline point (x, y) in pixels, y down, maps to (xx·x + xy·y, yx·x + yy·y).
@@ -45,6 +47,15 @@ func newGlyphMatrix(m Matrix) glyphMatrix {
 	return gm
 }
 
+// relaxed returns m with its 2×2 in 1024ths (sk_relax and
+// SkScalerContext::MakeRecAndEffects, src/core/SkScalerContext.cpp:1167-1239
+// @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
+func (m Matrix) relaxed() Matrix {
+	relax := func(v float64) float64 { return math.Floor(v*1024+0.5) / 1024 }
+	m.XX, m.XY, m.YX, m.YY = relax(m.XX), relax(m.XY), relax(m.YX), relax(m.YY)
+	return m
+}
+
 // identityGlyphMatrix leaves the outline as rasterized.
 var identityGlyphMatrix = glyphMatrix{xx: 1, yy: 1}
 
@@ -52,21 +63,30 @@ var identityGlyphMatrix = glyphMatrix{xx: 1, yy: 1}
 func (m glyphMatrix) isAxisAligned() bool { return m.xy == 0 && m.yx == 0 }
 
 // glyphRaster splits the 2×2 of m, for glyphs of the font of, into the
-// pixels per font unit to rasterize at and the matrix left to apply to the
+// pixels per em to rasterize at and the matrix left to apply to the
 // outline. A uniform scale is all font size, with the identity left over:
 // the glyphs are then rasterized by [RenderGlyph] exactly as a provider
-// rasterizes them for a font opened at the scaled size.
-func (of *openedFont) glyphRaster(m Matrix) (scale float32, gm glyphMatrix) {
+// rasterizes them for a font opened at the scaled size. For a font with
+// embedded bitmaps the 2×2 is rounded as Skia rounds it for every font.
+func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
+	if len(of.strikes) > 0 {
+		m = m.relaxed()
+	}
 	gm = newGlyphMatrix(m)
 	if gm.isAxisAligned() && gm.xx == gm.yy && gm.xx > 0 {
-		return float32(float64(of.size)*m.XX) / float32(of.face.Upem()), identityGlyphMatrix
+		return float32(float64(of.size) * m.XX), identityGlyphMatrix
 	}
-	return of.scale(), gm
+	return float32(of.size), gm
 }
 
 // maxGlyphMaskSize is the device text size above which glyphs are filled as
 // paths, ShouldDrawAsPath's memoryLimit.
 const maxGlyphMaskSize = 256
+
+// maxGlyphWidth is the width in pixels from which a glyph is not drawn as a
+// mask, SkGlyph::kMaxGlyphWidth (src/core/SkGlyph.h:573 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b).
+const maxGlyphWidth = 1 << 13
 
 // shouldDrawAsPath mirrors the size test of SkStrikeSpec::ShouldDrawAsPath:
 // the text matrix (the font size times m) may not stretch either axis past
@@ -129,29 +149,60 @@ func (dc *DrawContextImpl) drawTextTransformed(text string, fontID int32, x, y f
 		penX += sg.XAdvance
 		penY += sg.YAdvance
 	}
-	dc.drawGlyphsTransformed(of, m, affine, glyphs, positions, blend)
+	dc.drawGlyphsTransformed(of, m, affine, placedGlyphs{glyphs, positions}, blend)
 	return true
 }
 
-// drawGlyphsTransformed draws glyphs of the font of, their origins at
-// positions in user space, through the draw matrix textMatrix returned.
-func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affine bool, glyphs []uint32, positions []Point, blend glyphBlend) {
-	if !affine || shouldDrawAsPath(of.size, m) {
-		dc.withScratchPath(func() {
-			saved := dc.gs
-			dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
-			dc.gs.fillRule = FillRuleWinding
-			dc.gs.antiAlias = true
-			for i, gid := range glyphs {
-				dc.fillGlyphOutline(of, gid, positions[i].X, positions[i].Y)
-			}
-			dc.gs = saved
-		})
-		return
-	}
+// placedGlyphs is a run of one font's glyphs and their origins in user space.
+type placedGlyphs struct {
+	glyphs    []uint32
+	positions []Point // as long as glyphs
+}
 
-	scale, gm := of.glyphRaster(m)
-	for i, gid := range glyphs {
+// add appends glyph i of from.
+func (r *placedGlyphs) add(from placedGlyphs, i int) {
+	r.glyphs = append(r.glyphs, from.glyphs[i])
+	r.positions = append(r.positions, from.positions[i])
+}
+
+// drawGlyphsTransformed draws glyphs of the font of through the draw matrix
+// textMatrix returned. Each way to draw them leaves the glyphs it cannot draw
+// to the next, as in Skia's drawForBitmapDevice.
+func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affine bool, run placedGlyphs, blend glyphBlend) {
+	if !affine || shouldDrawAsPath(of.size, m) {
+		run = dc.fillGlyphOutlines(of, run)
+	}
+	if affine {
+		run = dc.drawGlyphMasks(of, m, run, blend)
+	}
+	dc.drawColorGlyphImages(of, run)
+}
+
+// fillGlyphOutlines fills the outlines of a run as paths, and returns the
+// glyphs that have a colour bitmap instead.
+func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs) (rest placedGlyphs) {
+	dc.withScratchPath(func() {
+		saved := dc.gs
+		dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
+		dc.gs.fillRule = FillRuleWinding
+		dc.gs.antiAlias = true
+		for i, gid := range run.glyphs {
+			if _, _, ok := of.glyphPNG(gid, float32(of.size)); ok {
+				rest.add(run, i)
+				continue
+			}
+			dc.fillGlyphOutline(of, gid, run.positions[i].X, run.positions[i].Y)
+		}
+		dc.gs = saved
+	})
+	return rest
+}
+
+// drawGlyphMasks draws a run with masks rasterized under the affine m, and
+// returns the glyphs too wide for one.
+func (dc *DrawContextImpl) drawGlyphMasks(of *openedFont, m Matrix, run placedGlyphs, blend glyphBlend) (rest placedGlyphs) {
+	size, gm := of.glyphRaster(m)
+	for i, gid := range run.glyphs {
 		// Masks are rasterized for a pen on the pixel grid. Along the axes
 		// the pen snaps as on the untransformed route (x floored, y
 		// rounded), so text under a scale has the pixels of the same text
@@ -161,21 +212,26 @@ func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affin
 		// (SkGlyphPositionRoundingSpec::HalfAxisSampleFreq,
 		// src/core/SkGlyph.cpp:697-700 @ skia
 		// d19e557ac3175dc4f9e52d86dd1476c4dfe06a3e).
-		dx, dy := m.TransformPoint(positions[i].X, positions[i].Y)
+		dx, dy := m.TransformPoint(run.positions[i].X, run.positions[i].Y)
 		if !isPixelCoord(dx) || !isPixelCoord(dy) {
 			continue
 		}
-		g := dc.tl.transformedGlyph(of.face, scale, gid, gm)
-		if len(g.alpha) == 0 {
-			continue
-		}
-		originX := math.Floor(dx)
+		originX, originY := math.Floor(dx), math.Round(dy)
 		if !gm.isAxisAligned() {
 			originX = math.Round(dx)
 		}
-		dc.compositeGlyphMask(g.alpha, int(g.info.Width), int(g.info.Height),
-			int(originX)+int(g.info.DrMinX), int(math.Round(dy))+int(g.info.DrMinY), blend)
+		g := dc.tl.transformedGlyph(of, size, gid, gm)
+		switch {
+		case g.color != nil && g.color.bounds.Dx() >= maxGlyphWidth:
+			rest.add(run, i)
+		case g.color != nil:
+			dc.compositeColorGlyph(g.color, int(originX), int(originY))
+		case len(g.alpha) != 0:
+			dc.compositeGlyphMask(g.alpha, int(g.info.Width), int(g.info.Height),
+				int(originX)+int(g.info.DrMinX), int(originY)+int(g.info.DrMinY), blend)
+		}
 	}
+	return rest
 }
 
 // fillGlyphOutline fills one glyph's outline, its origin at (x, y) in the
@@ -294,56 +350,71 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 // rasterized from (openedFont.glyphRaster). The face stands for the font,
 // not its fontID, which a provider reuses.
 type transformedGlyphKey struct {
-	face  *goFont.Face
-	scale float32
-	gid   uint32
-	m     glyphMatrix
+	face *goFont.Face
+	size float32
+	gid  uint32
+	m    glyphMatrix
 }
 
-// transformedGlyphCacheBytes bounds the mask bytes transformedGlyphCache
+// transformedGlyph is a glyph as transformedGlyphCache keeps it: a mask, or a
+// bitmap in colour, and then no mask.
+type transformedGlyph struct {
+	tier2Glyph
+	color *colorGlyph
+}
+
+// transformedGlyphCacheBytes bounds the pixel bytes transformedGlyphCache
 // keeps. An animated rotation asks for a new set of masks every frame, so
 // the cache is emptied when full rather than left to grow.
 const transformedGlyphCacheBytes = 8 << 20
 
 // transformedGlyphEntryBytes is what a cached glyph counts for besides its
-// mask: the key, the entry and its share of the map.
+// pixels: the key, the entry and its share of the map.
 const transformedGlyphEntryBytes = 128
 
 // transformedGlyphCache holds the glyph masks rasterized through a matrix,
-// the counterpart of Skia's strike keyed on fPost2x2.
+// the counterpart of Skia's strike keyed on fPost2x2, and all colour glyphs.
 type transformedGlyphCache struct {
 	mu     sync.Mutex
-	glyphs map[transformedGlyphKey]*tier2Glyph
+	glyphs map[transformedGlyphKey]*transformedGlyph
 	bytes  int
 }
 
-// transformedGlyph returns the mask of face's glyph gid at scale pixels per
-// font unit under m, rasterizing it on first use. A glyph with no outline has
-// an empty mask.
-func (tl *HarfBuzzTextLayout) transformedGlyph(face *goFont.Face, scale float32, gid uint32, m glyphMatrix) *tier2Glyph {
+// transformedGlyph returns glyph gid of the font of at size pixels per em
+// under m, rasterizing it on first use. A glyph with neither a colour bitmap
+// nor an outline has an empty mask.
+func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid uint32, m glyphMatrix) *transformedGlyph {
 	c := &tl.transformed
-	key := transformedGlyphKey{face: face, scale: scale, gid: gid, m: m}
+	key := transformedGlyphKey{face: of.face, size: size, gid: gid, m: m}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if g, ok := c.glyphs[key]; ok {
 		return g
 	}
 
-	var info *GlyphInfo
-	var alpha []byte
-	if m == identityGlyphMatrix {
-		info, alpha = RenderGlyph(face, goFont.GID(gid), scale)
+	g := &transformedGlyph{color: of.colorGlyph(gid, size, m)}
+	cost := transformedGlyphEntryBytes
+	if g.color != nil {
+		if n := 4 * g.color.bounds.Dx() * g.color.bounds.Dy(); cost+n <= transformedGlyphCacheBytes {
+			g.color.pixels = g.color.draw(g.color.bounds)
+			cost += n
+		}
 	} else {
-		info, alpha = renderGlyphTransformed(face, goFont.GID(gid), scale, m)
+		var info *GlyphInfo
+		scale := size / float32(of.face.Upem())
+		if m == identityGlyphMatrix {
+			info, g.alpha = RenderGlyph(of.face, goFont.GID(gid), scale)
+		} else {
+			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m)
+		}
+		g.info = *info
+		cost += len(g.alpha)
 	}
-	g := &tier2Glyph{info: *info, alpha: alpha}
-
-	cost := transformedGlyphEntryBytes + len(alpha)
 	if c.bytes+cost > transformedGlyphCacheBytes {
 		c.clear()
 	}
 	if c.glyphs == nil {
-		c.glyphs = make(map[transformedGlyphKey]*tier2Glyph)
+		c.glyphs = make(map[transformedGlyphKey]*transformedGlyph)
 	}
 	c.glyphs[key] = g
 	c.bytes += cost

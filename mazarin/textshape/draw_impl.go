@@ -1540,8 +1540,12 @@ func splitPenX(x float64) (px, frac int32) {
 	return int32(floor), int32(math.Round((x - floor) * 64))
 }
 
-// compositeGlyph draws a placed glyph's mask, moved by (dx, dy) pixels.
+// compositeGlyph draws a placed glyph, moved by (dx, dy) pixels.
 func (dc *DrawContextImpl) compositeGlyph(g PositionedGlyph, dx, dy int32, blend glyphBlend) {
+	if g.color != nil {
+		dc.compositeColorGlyph(g.color, int(dx)+int(g.X), int(dy)+int(g.Y))
+		return
+	}
 	if len(g.Alpha) == 0 {
 		return
 	}
@@ -1688,7 +1692,7 @@ func (dc *DrawContextImpl) DrawGlyphs(fontID int32, glyphs []uint32, positions [
 	glyphs = glyphs[:min(len(glyphs), len(positions))]
 	m, affine := dc.textMatrix()
 	if !affine || !m.isTranslation() {
-		dc.drawGlyphsTransformed(of, m, affine, glyphs, positions, blendDrawText)
+		dc.drawGlyphsTransformed(of, m, affine, placedGlyphs{glyphs, positions}, blendDrawText)
 		return
 	}
 	for i, gid := range glyphs {
@@ -1810,7 +1814,7 @@ func (dc *DrawContextImpl) DrawImageAnchored(im image.Image, x, y int, ax, ay fl
 		// gs.matrix is stale in projective mode (it diverged from the
 		// active homography at promotion) and xdraw.BiLinear.Transform is
 		// affine-only, so the affine paths below cannot be used.
-		dc.drawImageHomography(im, mul3(dc.gs.proj, translate3(ox, oy)))
+		dc.drawImageHomography(im, mul3(dc.gs.proj, translate3(ox, oy)), 255)
 		return
 	}
 
@@ -1824,7 +1828,7 @@ func (dc *DrawContextImpl) DrawImageAnchored(im image.Image, x, y int, ax, ay fl
 	m := dc.gs.matrix.Translate(fx, fy)
 
 	if dc.gs.antiAlias && !imageEdgesOnPixelGrid(m, s) {
-		dc.drawImageHomography(im, affineTo3(m))
+		dc.drawImageHomography(im, affineTo3(m), 255)
 		return
 	}
 
@@ -1844,16 +1848,7 @@ func (dc *DrawContextImpl) DrawImageAnchored(im image.Image, x, y int, ax, ay fl
 		if dc.gs.clipMask != nil {
 			// Per-pixel masked Porter-Duff Over — the rectangular xdraw.Draw
 			// cannot honour a non-rectangular clip.
-			for py := dst.Min.Y; py < dst.Max.Y; py++ {
-				for px := dst.Min.X; px < dst.Max.X; px++ {
-					cov := dc.clipCoverageAt(px, py)
-					if cov == 0 {
-						continue
-					}
-					sr, sg, sb, sa := im.At(sp.X+(px-dst.Min.X), sp.Y+(py-dst.Min.Y)).RGBA()
-					dc.blendOver(px, py, sr, sg, sb, sa, cov)
-				}
-			}
+			dc.blendImage(dst, im, sp, 255)
 			return
 		}
 		xdraw.Draw(dc.im, dst, im, sp, xdraw.Over)
@@ -1866,19 +1861,28 @@ func (dc *DrawContextImpl) DrawImageAnchored(im image.Image, x, y int, ax, ay fl
 		// mask. xdraw.BiLinear.Transform cannot honour a per-pixel clip.
 		scratch := image.NewRGBA(b)
 		xdraw.BiLinear.Transform(scratch, s2d, im, im.Bounds(), xdraw.Over, nil)
-		for py := b.Min.Y; py < b.Max.Y; py++ {
-			for px := b.Min.X; px < b.Max.X; px++ {
-				cov := dc.clipCoverageAt(px, py)
-				if cov == 0 {
-					continue
-				}
-				sc := scratch.RGBAAt(px, py)
-				dc.blendOver(px, py, uint32(sc.R)*0x101, uint32(sc.G)*0x101, uint32(sc.B)*0x101, uint32(sc.A)*0x101, cov)
-			}
-		}
+		dc.blendImage(b, scratch, b.Min, 255)
 		return
 	}
 	xdraw.BiLinear.Transform(dc.im.SubImage(b).(*image.RGBA), s2d, im, im.Bounds(), xdraw.Over, nil)
+}
+
+// blendImage composites im Over the canvas pixels dst at the given alpha and
+// through the clip, its pixel sp at the corner of dst.
+func (dc *DrawContextImpl) blendImage(dst image.Rectangle, im image.Image, sp image.Point, alpha uint8) {
+	from := sp.Sub(dst.Min)
+	at := func(x, y int) (r, g, b, a uint32) { return im.At(x, y).RGBA() }
+	if im, ok := im.(*image.RGBA); ok {
+		at = func(x, y int) (r, g, b, a uint32) { return im.RGBAAt(x, y).RGBA() }
+	}
+	for y := dst.Min.Y; y < dst.Max.Y; y++ {
+		for x := dst.Min.X; x < dst.Max.X; x++ {
+			if cov := mulCoverage(alpha, dc.clipCoverageAt(x, y)); cov != 0 {
+				r, g, b, a := at(x+from.X, y+from.Y)
+				dc.blendOver(x, y, r, g, b, a, cov)
+			}
+		}
+	}
 }
 
 // blendOver composites the 16-bit premultiplied colour (r, g, b, a),
@@ -1916,12 +1920,13 @@ func translate3(x, y int) [9]float64 {
 	return [9]float64{1, 0, float64(x), 0, 1, float64(y), 0, 0, 1}
 }
 
-// drawImageHomography draws im under the 3×3 homography h (image space to
-// device space, row-major). Each device pixel centre in the clip is mapped
-// back through the inverse homography to a source point, which is sampled
-// bilinearly and composited Over — mirroring xdraw.BiLinear.Transform's
-// affine sampler (pixel-centre convention, edge clamping, 16-bit Over blend)
-// so an affine homography renders the same as the affine path.
+// drawImageHomography draws im at the given alpha under the 3×3 homography h
+// (image space to device space, row-major). Each device pixel centre in the
+// clip is mapped back through the inverse homography to a source point, which
+// is sampled bilinearly and composited Over — mirroring
+// xdraw.BiLinear.Transform's affine sampler (pixel-centre convention, edge
+// clamping, 16-bit Over blend) so an affine homography renders the same as the
+// affine path.
 //
 // Edges: without anti-aliasing a pixel is drawn iff its centre maps inside
 // the image (xdraw's rule). With anti-aliasing, and the image wholly in
@@ -1935,7 +1940,7 @@ func translate3(x, y int) [9]float64 {
 // this keeps the W > 0 part of an image that straddles the near-plane,
 // which is what Skia's perspective image draw produces
 // (css-transforms/perspective-split-by-zero-w).
-func (dc *DrawContextImpl) drawImageHomography(im image.Image, h [9]float64) {
+func (dc *DrawContextImpl) drawImageHomography(im image.Image, h [9]float64, alpha uint8) {
 	sr := im.Bounds()
 	if sr.Empty() {
 		return
@@ -2000,7 +2005,7 @@ func (dc *DrawContextImpl) drawImageHomography(im image.Image, h [9]float64) {
 	for py := dr.Min.Y; py < dr.Max.Y; py++ {
 		dy := float64(py) + 0.5
 		for px := dr.Min.X; px < dr.Max.X; px++ {
-			cov := dc.clipCoverageAt(px, py)
+			cov := mulCoverage(alpha, dc.clipCoverageAt(px, py))
 			if quadCov != nil {
 				cov = mulCoverage(cov, quadCov.Pix[(py-dr.Min.Y)*quadCov.Stride+px-dr.Min.X])
 			}
