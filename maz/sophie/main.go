@@ -5,7 +5,8 @@
 // API key, /sophie/ssl/cacert.pem for the trust store, opens a TLS
 // connection through netclient → adapter → tls.Client, posts one
 // Messages API request, asserts "Washington" is in the response. Prints
-// [sophie] PASS or [sophie] FAIL on a single line.
+// [sophie] PASS or [sophie] FAIL on a single line, or [sophie] SKIP when the
+// disk image has no API key file.
 //
 // Future architecture (post-reorg, see MAZ-43): sophie talks to a
 // protocol-claude shepherd via uring instead of owning TLS+HTTPS+JSON
@@ -17,6 +18,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"strings"
+	"syscall"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -89,6 +91,15 @@ func run() error {
 	}
 
 	cfgBytes, err := fc.ReadFile(apiKeyPath)
+	if errno, ok := fsclient.IsErrno(err); ok && errno == -int32(syscall.ENOENT) {
+		// No key file on this disk image: the key is not in the repository,
+		// so a fresh checkout or worktree has none. That is "not configured",
+		// not a failed check, and boot-grade fails a boot on any FAIL line.
+		// Every other error, and a key file that is present but wrong, is
+		// still a FAIL.
+		sys.UartWriteString(tag + "SKIP: no API key file " + apiKeyPath + "\n")
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read %s: %w", apiKeyPath, err)
 	}
