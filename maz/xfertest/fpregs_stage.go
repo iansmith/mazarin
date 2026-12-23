@@ -62,6 +62,10 @@ const (
 	fpDeadline = 30 * time.Second
 )
 
+// fpRaiseArgs holds each signal worker's RaiseArgs, so that they are heap
+// objects (see fpCaseSignal).
+var fpRaiseArgs [fpSignalWorkers]*fpregs.RaiseArgs
+
 // fpResult is one worker's report: "" for no mismatch, plus what it counted.
 type fpResult struct {
 	fail  string
@@ -284,12 +288,15 @@ func fpCaseSignal() bool {
 
 	pid, _, _ := syscall.RawSyscall(syscall.SYS_GETPID, 0, 0, 0)
 	before := fpregs.SignalsHandled()
-	total, ok := fpRun("signal", fpSignalWorkers, 0x40, func(_ int, want *fpregs.Regs) fpResult {
+	total, ok := fpRun("signal", fpSignalWorkers, 0x40, func(w int, want *fpregs.Regs) fpResult {
 		tid, _, _ := syscall.RawSyscall(syscall.SYS_GETTID, 0, 0, 0)
-		// On the heap: the probe gets its address as a number, and a
-		// goroutine stack can move.
+		// The probe gets the address of args as a number, and a goroutine
+		// stack can move, so args must be on the heap. Storing the pointer
+		// in fpRaiseArgs is what puts it there: converting it to uintptr
+		// does not.
 		args := &fpregs.RaiseArgs{PID: uint64(pid), TID: uint64(tid),
 			Sig: uint64(fpregs.TestSignal), Nsec: fpSignalSleepNs}
+		fpRaiseArgs[w] = args
 		var res fpResult
 		start := time.Now()
 		for time.Since(start) < fpSignalFor && fpregs.SignalsHandled()-before < fpSignalWant {
