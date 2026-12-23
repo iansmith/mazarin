@@ -23,7 +23,48 @@
 #define EXC_FRAME_ELR_SPSR   256
 #define EXC_FRAME_FAR_ESR    272
 #define EXC_FRAME_SP_EL0     288
-#define EXC_FRAME_SIZE       320
+// FP/SIMD area (MAZ-226), appended so that no offset above moves: several
+// stores in this file are WORD encodings with those offsets built in. The
+// values are Go constants (goroutine_preempt_arm64.go) so that
+// SaveContextFromFrame and this file cannot disagree.
+#define EXC_FRAME_FPSR       const_excFrameFPSR
+#define EXC_FRAME_FPCR       const_excFrameFPCR
+#define EXC_FRAME_V          const_excFrameV
+#define EXC_FRAME_GPR_SIZE   const_excFrameGPRSize
+#define EXC_FRAME_FP_SIZE    const_excFrameFPSize
+
+// EXC_FRAME_ALLOC and EXC_FRAME_FREE move SP by the whole frame
+// (EXC_FRAME_GPR_SIZE + EXC_FRAME_FP_SIZE = 848 bytes) at every entry and exit.
+//
+// The FP/SIMD part is moved with a WORD-encoded instruction on purpose. The
+// assembler adds every SUB from RSP it sees to this function's frame, and the
+// linker then checks the deepest chain of nosplit calls below it against the
+// 792 bytes a goroutine stack keeps in reserve. That limit does not apply
+// here: this code runs on the 128 KB exception stack (SP_EL1), not on a
+// goroutine stack. With the 528 bytes visible, the link fails ("nosplit stack
+// over 792 byte limit"); hidden, the linker sees the frame it saw before
+// MAZ-226. The exception stack holds over 100 frames of this size.
+#define EXC_FRAME_ALLOC \
+	SUB	$EXC_FRAME_GPR_SIZE, RSP; \
+	WORD	$(0xD10003FF | EXC_FRAME_FP_SIZE<<10)	// sub sp, sp, #EXC_FRAME_FP_SIZE
+
+#define EXC_FRAME_FREE \
+	WORD	$(0x910003FF | EXC_FRAME_FP_SIZE<<10);	/* add sp, sp, #EXC_FRAME_FP_SIZE */ \
+	ADD	$EXC_FRAME_GPR_SIZE, RSP
+
+// FP_SAVE_ON_ENTRY saves the interrupted code's FP/SIMD state into the frame
+// and gives the handler the default FPCR. Used at each of the three entries,
+// after the general registers are saved (R10 is free) and before the first
+// call: the kernel is Go code, and Go code uses these registers for copies
+// and float work. The handler must not run with a rounding mode or a
+// flush-to-zero setting that a user program chose. FP_RESTORE_ON_EXIT is its
+// inverse, used on each of the three frame exits after the last call.
+#define FP_SAVE_ON_ENTRY \
+	FP_SAVE(RSP, EXC_FRAME_FPSR, EXC_FRAME_FPCR, EXC_FRAME_V, R10); \
+	MSR	ZR, FPCR
+
+#define FP_RESTORE_ON_EXIT(tmp) \
+	FP_RESTORE(RSP, EXC_FRAME_FPSR, EXC_FRAME_FPCR, EXC_FRAME_V, tmp)
 
 // ============================================================================
 // EXCEPTION VECTOR TABLE
@@ -274,7 +315,7 @@ sync_entry_sp_ok:
 	// CRITICAL: Save X0-X7 BEFORE any debug output!
 	// These contain syscall arguments and must not be clobbered.
 	// Allocate frame first
-	SUB	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_ALLOC
 
 	// Save X0-X7 IMMEDIATELY (before debug print clobbers them!)
 	STP	(R0, R1), EXC_FRAME_X0(RSP)
@@ -317,6 +358,9 @@ sync_entry_sp_ok:
 	// Save SP_EL0
 	MRS	SP_EL0, R10
 	MOVD	R10, EXC_FRAME_SP_EL0(RSP)
+
+	// Save V0-V31, FPSR, FPCR (MAZ-226)
+	FP_SAVE_ON_ENTRY
 
 	// Extract exception class (EC) from ESR_EL1 (saved in exception frame)
 	// EC is in bits 31:26
@@ -417,7 +461,7 @@ el1_no_sigreturn:
 
 copy_context_to_frame:
 	// Copy ThreadContext to exception frame, then sync_return will restore it
-	// ThreadContext: X[31], SP, ELR, SPSR
+	// ThreadContext: X[31], SP, ELR, SPSR, FPSR, FPCR, V[64]
 	// R21 must point to the ThreadContext to load.
 	// Copy the whole ThreadContext (R21) into the exception frame via the shared
 	// CTX_RESTORE_TO_FRAME macro; sync_return then restores it.
@@ -1379,6 +1423,12 @@ sync_elr0_halt:
 	B	sync_elr0_halt
 sync_elr_nonzero:
 
+	// MAZ-226: restore V0-V31, FPSR, FPCR from the frame. Here because no
+	// call follows (only the guard and the general-register restore), and
+	// before the guard so the guard stays next to the ERET. R12 is free:
+	// the guard overwrites it.
+	FP_RESTORE_ON_EXIT(R12)
+
 	// MAZ-197 pre-ERET resume guard: reject a poisoned (ELR,SPSR) pair
 	// immediately before this ERET — the last instant it is still data.
 	// R10 = ELR_EL1, R11 = SPSR_EL1 (post-adjustment values just written to
@@ -1440,7 +1490,7 @@ sync_elr_nonzero:
 
 
 	// Clean up stack and return
-	ADD	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_FREE
 	ERET
 
 // maz197_bad_resume_halt — MAZ-197: a poisoned (ELR,SPSR) pair was about to
@@ -1564,7 +1614,7 @@ irq_entry_sp_ok:
 	// CRITICAL: Save X0-X7 BEFORE any debug output!
 	// These may contain important values that must not be clobbered.
 	// Allocate frame first
-	SUB	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_ALLOC
 
 	// Save X0-X7 IMMEDIATELY (before debug print clobbers them!)
 	STP	(R0, R1), EXC_FRAME_X0(RSP)
@@ -1607,6 +1657,9 @@ irq_entry_sp_ok:
 	// Save SP_EL0
 	MRS	SP_EL0, R10
 	MOVD	R10, EXC_FRAME_SP_EL0(RSP)
+
+	// Save V0-V31, FPSR, FPCR (MAZ-226)
+	FP_SAVE_ON_ENTRY
 
 	// Read interrupt number from GIC CPU interface
 	// IAR = GICC_BASE + 0x0C
@@ -1765,7 +1818,7 @@ timer_switch_ok:
 	MOVD	R10, ·timerCtxSwitchCount(SB)
 
 	// Context switch happened - copy new ThreadContext to exception frame
-	// ThreadContext layout: X[31]*8=248 bytes, SP(8), ELR(8), SPSR(8) = 272 bytes total
+	// ThreadContext layout: X[31]*8=248 bytes, SP(8), ELR(8), SPSR(8), then FPSR, FPCR, V[64]
 
 	// Copy the new ThreadContext (R21) into the exception frame via the shared macro.
 	// FRAME-RESTORE-BEGIN ctx-to-frame-switch
@@ -2050,6 +2103,12 @@ irq_elr0_halt:
 	B	irq_elr0_halt
 irq_elr_nonzero:
 
+	// MAZ-226: restore V0-V31, FPSR, FPCR from the frame. Here because no
+	// call follows (only the guard and the general-register restore), and
+	// before the guard so the guard stays next to the ERET. R12 is free:
+	// the guard overwrites it.
+	FP_RESTORE_ON_EXIT(R12)
+
 	// MAZ-197 pre-ERET resume guard: reject a poisoned (ELR,SPSR) pair
 	// immediately before this ERET. R10 = ELR_EL1, R11 = SPSR_EL1
 	// (post-adjustment, just written to hardware above); dead scratch
@@ -2100,7 +2159,7 @@ irq_elr_nonzero:
 	LDP	EXC_FRAME_X0+48(RSP), (R6, R7)
 
 	// Clean up stack and return
-	ADD	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_FREE
 	ERET
 
 // ============================================================================
@@ -2114,7 +2173,7 @@ el0_sync_handler:
 	// (ARM64 automatically switches to SP_EL1 for EL1 handlers)
 
 	// Allocate exception frame
-	SUB	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_ALLOC
 
 	// Save X0-X7 (syscall arguments)
 	STP	(R0, R1), EXC_FRAME_X0(RSP)
@@ -2153,6 +2212,9 @@ el0_sync_handler:
 	// Save SP_EL0 (userspace stack pointer)
 	MRS	SP_EL0, R10
 	MOVD	R10, EXC_FRAME_SP_EL0(RSP)
+
+	// Save V0-V31, FPSR, FPCR (MAZ-226)
+	FP_SAVE_ON_ENTRY
 
 	// Extract exception class (EC) from ESR_EL1
 	MOVD	EXC_FRAME_FAR_ESR+8(RSP), R10
@@ -2288,7 +2350,7 @@ el0_no_sigreturn:
 
 el0_copy_context_to_frame:
 	// Copy ThreadContext to exception frame, then el0_return will restore it
-	// ThreadContext: X[31], SP, ELR, SPSR
+	// ThreadContext: X[31], SP, ELR, SPSR, FPSR, FPCR, V[64]
 	// R21 must point to the ThreadContext to load.
 	// Copy the new ThreadContext (R21) into the exception frame via the shared macro.
 	// FRAME-RESTORE-BEGIN ctx-to-frame-el0
@@ -2401,6 +2463,10 @@ skip_g_switch_el0_nsc:
 	MOVD	R0, R20  // R20 = context pointer
 
 	// FRAME-RESTORE-BEGIN ctx-to-regs-eret
+	// MAZ-226: V0-V31, FPSR, FPCR straight from the context. Nothing is
+	// called between here and the ERET.
+	FP_RESTORE(R20, ThreadContext_FPSR, ThreadContext_FPCR, ThreadContext_V, R0)
+
 	// Load ELR_EL1
 	MOVD	ThreadContext_ELR(R20), R0
 	MSR	R0, ELR_EL1
@@ -2477,7 +2543,7 @@ skip_g_switch_el0_nsc:
 	// FRAME-RESTORE-END
 
 	// Deallocate exception frame before ERET
-	ADD	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_FREE
 
 	DSB	$15
 	ISB	$15
@@ -2736,6 +2802,12 @@ el0_elr_ok:
 	MSR	R10, ELR_EL1
 	MSR	R11, SPSR_EL1
 
+	// MAZ-226: restore V0-V31, FPSR, FPCR from the frame. Here because no
+	// call follows (only the guard and the general-register restore), and
+	// before the guard so the guard stays next to the ERET. R12 is free:
+	// the guard overwrites it.
+	FP_RESTORE_ON_EXIT(R12)
+
 	// MAZ-197 pre-ERET resume guard: reject a poisoned (ELR,SPSR) pair
 	// immediately before this ERET. R10 = ELR_EL1, R11 = SPSR_EL1
 	// (post-adjustment, just written to hardware above); dead scratch
@@ -2790,7 +2862,7 @@ el0_elr_ok:
 	LDP	EXC_FRAME_X0+48(RSP), (R6, R7)
 
 	// Clean up stack and return to userspace
-	ADD	$EXC_FRAME_SIZE, RSP
+	EXC_FRAME_FREE
 	ERET
 
 // ============================================================================

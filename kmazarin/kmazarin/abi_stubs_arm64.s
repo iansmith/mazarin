@@ -5,6 +5,7 @@
 // and call the ABIInternal implementations with arguments in registers.
 
 #include "textflag.h"
+#include "frame_dsl_arm64.h"
 
 // SyscallDispatch is called from exceptions_arm64.s
 // Go signature: func SyscallDispatch(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64
@@ -145,11 +146,16 @@ TEXT ·HandleUnhandledExceptionAsm(SB), $0-32
 //
 // If no other thread is ready, returns without yielding.
 //
-// ThreadContext layout:
-//   X[0..30]  offsets 0..240   (31 * 8 = 248 bytes)
-//   SP        offset 248
-//   ELR       offset 256
-//   SPSR      offset 264
+// ThreadContext fields are named through go_asm.h (ThreadContext_X and so
+// on); the two WORD-encoded stores below (X18, X28) rely on X being the first
+// field. The FP/SIMD state moves through FP_SAVE and FP_RESTORE
+// (frame_dsl_arm64.h), as at every other site (MAZ-226). The caller is Go
+// code that made an ordinary call, so it expects no vector register to
+// survive, but it does expect its FPCR back, and the context loaded on the
+// way out may belong to a thread that was preempted in the middle of FP work.
+//
+// Both halves are frameaudit regions. kmazarin/proc's
+// TestFrameauditCoversFPStateAtEverySite audits this file.
 //
 TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	// Check CurrentThread using R0 (caller-saved) to preserve R20 (callee-saved).
@@ -163,8 +169,9 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD	·ThreadContextOffset(SB), R1
 	ADD	R1, R0
 
+	// FRAME-SAVE-BEGIN yield-to-ready
 	// Save original R20 BEFORE clobbering it
-	MOVD	R20, 160(R0)  // ThreadContext offset 160 = X20
+	MOVD	R20, ThreadContext_X+160(R0)  // ThreadContext offset 160 = X20
 
 	// Now use R20 as context pointer
 	MOVD	R0, R20
@@ -175,32 +182,32 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	// NEW thread's context, so stale R0/R1 in THIS thread's context is harmless.
 
 	// Save X0-X27 (offsets 0-216)
-	STP	(R0, R1), 0(R20)
-	STP	(R2, R3), 16(R20)
-	STP	(R4, R5), 32(R20)
-	STP	(R6, R7), 48(R20)
-	STP	(R8, R9), 64(R20)
-	STP	(R10, R11), 80(R20)
-	STP	(R12, R13), 96(R20)
-	STP	(R14, R15), 112(R20)
-	STP	(R16, R17), 128(R20)
+	STP	(R0, R1), ThreadContext_X+0(R20)
+	STP	(R2, R3), ThreadContext_X+16(R20)
+	STP	(R4, R5), ThreadContext_X+32(R20)
+	STP	(R6, R7), ThreadContext_X+48(R20)
+	STP	(R8, R9), ThreadContext_X+64(R20)
+	STP	(R10, R11), ThreadContext_X+80(R20)
+	STP	(R12, R13), ThreadContext_X+96(R20)
+	STP	(R14, R15), ThreadContext_X+112(R20)
+	STP	(R16, R17), ThreadContext_X+128(R20)
 	// X18 (platform register) - can't use R18 in Go asm, encode directly
 	WORD	$0xF9004A92  // STR X18, [X20, #144]  (offset 18*8=144)
 	// X19 - save individually
-	MOVD	R19, 152(R20)
+	MOVD	R19, ThreadContext_X+152(R20)
 	// X20 - already saved at offset 160 above (original value, before clobbering)
 	// X21-X27
-	MOVD	R21, 168(R20)
-	STP	(R22, R23), 176(R20)
-	STP	(R24, R25), 192(R20)
-	STP	(R26, R27), 208(R20)
+	MOVD	R21, ThreadContext_X+168(R20)
+	STP	(R22, R23), ThreadContext_X+176(R20)
+	STP	(R24, R25), ThreadContext_X+192(R20)
+	STP	(R26, R27), ThreadContext_X+208(R20)
 
 	// Save X28 (g register) - can't use R28 in Go asm, use MRS/encode
 	// x28 is the g pointer; we need to read it
 	WORD	$0xF900729C  // STR X28, [X20, #224]  (offset 28*8=224)
 
 	// Save X29 (FP) and X30 (LR)
-	STP	(R29, R30), 232(R20)
+	STP	(R29, R30), ThreadContext_X+232(R20)
 
 	// [MAZ-193] Capture the REAL processor state. This block previously
 	// assumed the caller always runs at EL1t and hardcoded both values:
@@ -233,17 +240,21 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 yield_sp_el0_is_rsp:
 	MOVD	RSP, R0
 yield_sp_saved:
-	MOVD	R0, 248(R20)
+	MOVD	R0, ThreadContext_SP(R20)
 
 	// Save ELR = LR (return address — where to resume when scheduled back)
-	MOVD	R30, 256(R20)
+	MOVD	R30, ThreadContext_ELR(R20)
 
 	// SPSR = real DAIF (bits 9:6 — identical layout in DAIF and SPSR_EL1)
 	// OR the real mode M[3:0]: 4 = EL1t, 5 = EL1h. R1 still holds SPSel.
 	MRS	DAIF, R0
 	ADD	$4, R1, R1
 	ORR	R1, R0, R0
-	MOVD	R0, 264(R20)
+	MOVD	R0, ThreadContext_SPSR(R20)
+
+	// V0-V31, FPSR, FPCR. R0 is free again.
+	FP_SAVE(R20, ThreadContext_FPSR, ThreadContext_FPCR, ThreadContext_V, R0)
+	// FRAME-SAVE-END
 
 	// Save LR in R19 before CALL clobbers it (R30).
 	// Original R19 is already saved to ThreadContext at offset 152 above.
@@ -268,12 +279,17 @@ yield_sp_saved:
 	// R0/R1 reloaded after, and the context base register (R20) last.
 	// ========================================================
 
-	// Load ELR_EL1 (offset 256)
-	MOVD	256(R20), R0
+	// FRAME-RESTORE-BEGIN yield-to-ready
+	// V0-V31, FPSR, FPCR of the thread being resumed. Nothing is called
+	// between here and the ERET.
+	FP_RESTORE(R20, ThreadContext_FPSR, ThreadContext_FPCR, ThreadContext_V, R0)
+
+	// Load ELR_EL1
+	MOVD	ThreadContext_ELR(R20), R0
 	MSR	R0, ELR_EL1
 
-	// Load SPSR_EL1 (offset 264)
-	MOVD	264(R20), R0
+	// Load SPSR_EL1
+	MOVD	ThreadContext_SPSR(R20), R0
 	MSR	R0, SPSR_EL1
 
 	// MAZ-197 pre-ERET resume guard: reject a poisoned (ELR,SPSR) pair
@@ -307,8 +323,8 @@ yield_sp_saved:
 	MOVD	$1, R0
 	MSR	R0, SPSel  // SPSel=1 means use SP_EL1
 
-	// Load SP_EL0 (offset 248)
-	MOVD	248(R20), R0
+	// Load SP_EL0
+	MOVD	ThreadContext_SP(R20), R0
 	MSR	R0, SP_EL0
 
 	// I-cache and TLB invalidation
@@ -320,30 +336,31 @@ yield_sp_saved:
 
 	// Load all GPRs from new thread's ThreadContext
 	// X28 (g register) first using R0 as temp
-	MOVD	224(R20), R0
+	MOVD	ThreadContext_X+224(R20), R0
 	WORD	$0xAA0003FC  // MOV X28, X0
 
 	// Load other GPRs
-	LDP	16(R20), (R2, R3)
-	LDP	32(R20), (R4, R5)
-	LDP	48(R20), (R6, R7)
-	LDP	64(R20), (R8, R9)
-	LDP	80(R20), (R10, R11)
-	LDP	96(R20), (R12, R13)
-	LDP	112(R20), (R14, R15)
-	LDP	128(R20), (R16, R17)
-	MOVD	152(R20), R19
-	MOVD	168(R20), R21
-	LDP	176(R20), (R22, R23)
-	LDP	192(R20), (R24, R25)
-	LDP	208(R20), (R26, R27)
-	LDP	232(R20), (R29, R30)
+	LDP	ThreadContext_X+16(R20), (R2, R3)
+	LDP	ThreadContext_X+32(R20), (R4, R5)
+	LDP	ThreadContext_X+48(R20), (R6, R7)
+	LDP	ThreadContext_X+64(R20), (R8, R9)
+	LDP	ThreadContext_X+80(R20), (R10, R11)
+	LDP	ThreadContext_X+96(R20), (R12, R13)
+	LDP	ThreadContext_X+112(R20), (R14, R15)
+	LDP	ThreadContext_X+128(R20), (R16, R17)
+	MOVD	ThreadContext_X+152(R20), R19
+	MOVD	ThreadContext_X+168(R20), R21
+	LDP	ThreadContext_X+176(R20), (R22, R23)
+	LDP	ThreadContext_X+192(R20), (R24, R25)
+	LDP	ThreadContext_X+208(R20), (R26, R27)
+	LDP	ThreadContext_X+232(R20), (R29, R30)
 
 	// Reload R0, R1 (corrupted by X28 load)
-	LDP	0(R20), (R0, R1)
+	LDP	ThreadContext_X+0(R20), (R0, R1)
 
 	// Load R20 LAST
-	MOVD	160(R20), R20
+	MOVD	ThreadContext_X+160(R20), R20
+	// FRAME-RESTORE-END
 
 	// Barriers and ERET
 	DSB	$15
@@ -444,8 +461,8 @@ yield_restore_return:
 	MOVD	·CurrentThread(SB), R0
 	MOVD	·ThreadContextOffset(SB), R1
 	ADD	R1, R0
-	MOVD	152(R0), R19  // restore original R19
-	MOVD	160(R0), R20  // restore original R20
+	MOVD	ThreadContext_X+152(R0), R19  // restore original R19
+	MOVD	ThreadContext_X+160(R0), R20  // restore original R20
 	RET
 
 yield_no_thread:
@@ -474,4 +491,51 @@ TEXT ·readELR_EL1(SB), NOSPLIT|NOFRAME, $0-8
 TEXT ·inHandlerContextASM(SB), NOSPLIT|NOFRAME, $0-8
 	MRS	SPSel, R0
 	MOVD	R0, ret+0(FP)
+	RET
+
+// ============================================================================
+// FP/SIMD state self-test helpers (MAZ-226; context_marshal_arm64.go)
+// ============================================================================
+// The fpStateArea offsets come from go_asm.h, like the ThreadContext ones.
+
+// func fpStateRoundTrip(src, dst *fpStateArea)
+// Loads the FP/SIMD state from src with FP_RESTORE and stores it to dst with
+// FP_SAVE: the two macros every save and restore site uses. Puts the caller's
+// FPCR and FPSR back. The vector registers are the caller's to lose.
+TEXT ·fpStateRoundTrip(SB), NOSPLIT, $0-16
+	MOVD	src+0(FP), R0
+	MOVD	dst+8(FP), R1
+	MRS	FPCR, R2
+	MRS	FPSR, R3
+	FP_RESTORE(R0, fpStateArea_FPSR, fpStateArea_FPCR, fpStateArea_V, R4)
+	FP_SAVE(R1, fpStateArea_FPSR, fpStateArea_FPCR, fpStateArea_V, R4)
+	MSR	R2, FPCR
+	MSR	R3, FPSR
+	RET
+
+// func fpStateLoadAndPeek(src *fpStateArea, out *[6]uint64)
+// Loads the state from src with FP_RESTORE, then reads six of the registers
+// with instructions that are not part of the macros: V0 low, V1 high, V30
+// low, V31 high, FPSR, FPCR. A round trip cannot tell whether both macros
+// agree on a wrong slot for a register; this can, for the registers it reads.
+TEXT ·fpStateLoadAndPeek(SB), NOSPLIT, $0-16
+	MOVD	src+0(FP), R0
+	MOVD	out+8(FP), R1
+	MRS	FPCR, R2
+	MRS	FPSR, R3
+	FP_RESTORE(R0, fpStateArea_FPSR, fpStateArea_FPCR, fpStateArea_V, R4)
+	VMOV	V0.D[0], R4
+	MOVD	R4, 0(R1)
+	VMOV	V1.D[1], R4
+	MOVD	R4, 8(R1)
+	VMOV	V30.D[0], R4
+	MOVD	R4, 16(R1)
+	VMOV	V31.D[1], R4
+	MOVD	R4, 24(R1)
+	MRS	FPSR, R4
+	MOVD	R4, 32(R1)
+	MRS	FPCR, R4
+	MOVD	R4, 40(R1)
+	MSR	R2, FPCR
+	MSR	R3, FPSR
 	RET

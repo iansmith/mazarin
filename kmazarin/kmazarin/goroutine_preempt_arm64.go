@@ -9,6 +9,20 @@ const (
 	excFrameSPEL0 = 288 // SP_EL0 (interrupted SP)
 	excFrameX29   = 232 // X29 (frame pointer)
 	excFrameX30   = 240 // X30 (link register)
+
+	// FP/SIMD area (MAZ-226), after every field the general-register code
+	// knows. exceptions_arm64.s takes these from go_asm.h (const_*), so
+	// they are defined here only.
+	excFrameFPSR = excFrameGPRSize   // 320: FPSR
+	excFrameFPCR = excFrameFPSR + 8  // 328: FPCR
+	excFrameV    = excFrameFPSR + 16 // 336: V0-V31, 16 bytes each
+
+	excFrameGPRSize = 320                              // everything below the FP/SIMD area
+	excFrameFPSize  = 16 + 32*16                       // FPSR, FPCR, V0-V31
+	excFrameSize    = excFrameGPRSize + excFrameFPSize // 848, a multiple of 16
+
+	// excFrameWords is the frame as 64-bit words.
+	excFrameWords = excFrameSize / 8
 )
 
 // checkKernelGoroutinePreemptInternal checks if the Go runtime wants to

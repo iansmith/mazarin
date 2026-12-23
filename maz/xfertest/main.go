@@ -124,6 +124,11 @@ func runSmokeTests() bool {
 	// Prints its own [chdirtest] PASS/FAIL marker.
 	ok = testChdir() && ok
 
+	// --- MAZ-226 stage: FP/SIMD registers survive preemption, page faults,
+	// system calls and signals. Prints its own [fpregs] PASS/FAIL lines. It
+	// runs early so that a hang in a later stage cannot hide it.
+	ok = testFPRegs() && ok
+
 	ok = testTransferDMAClump(targetSID) && ok
 	ok = testTransferDMAClumpRollback(targetSID) && ok
 	ok = testTransferDMAClumpFlags(targetSID) && ok

@@ -13,6 +13,12 @@ type ThreadContext struct {
 	SP   uint64 // SP_EL0
 	ELR  uint64 // Return address (ELR_EL1)
 	SPSR uint64 // SPSR_EL1. frameaudit:exempt-asm — rides the ELR LDP pair (ELR+8) in CTX_RESTORE_TO_FRAME; checked on the Go save side + boot selftest.
+
+	// FP/SIMD state (MAZ-226). The assembly moves these three fields only
+	// through FP_SAVE and FP_RESTORE (frame_dsl_arm64.h).
+	FPSR uint64     // floating-point status register
+	FPCR uint64     // floating-point control register
+	V    [64]uint64 // V0-V31, two words each, low word first
 }
 
 // GetGRegister returns the g register (x28 on ARM64).
@@ -109,6 +115,12 @@ func (ctx *ThreadContext) SetupForUserspace(entryPoint, stackPtr uint64) {
 	ctx.SP = stackPtr
 	ctx.ELR = entryPoint
 	ctx.SPSR = 0 // EL0t, AArch64, interrupts unmasked
+	// A new program starts with zero vector registers and the default FPCR
+	// and FPSR (both zero), not with what the last owner of this thread
+	// slot left. A clone child takes its parent's instead (doContextSwitchImpl).
+	ctx.FPSR = 0
+	ctx.FPCR = 0
+	ctx.V = [64]uint64{}
 }
 
 // initThread0Context is a no-op on ARM64 (no segment selectors needed).
