@@ -352,6 +352,25 @@ func TestKernelDeathLinesAreCrashLines(t *testing.T) {
 	}
 }
 
+func TestKernelDumpGluedToTextIsACrashLine(t *testing.T) {
+	// The kernel's fatal dumps are written byte by byte with no newline
+	// first, so they can follow a letter or digit of a half-written line.
+	// Such a line must still fail the boot.
+	for _, line := range []string{
+		"console-backpressure fillerFAIL EL=1 FAR=0000000000000008",
+		"progress 42F:0000000000000008@FFFFFFFF80123456",
+		"progress_42KX=0000000000401000",
+	} {
+		if !isCrashLine(line) {
+			t.Errorf("isCrashLine(%q) = false, want true", line)
+		}
+		r := grade([]byte(line+"\n[a] PASS one\n"), []string{"[a] PASS one"})
+		if r.ok() {
+			t.Errorf("grade of %q passed, want a failed boot", line)
+		}
+	}
+}
+
 func TestNonCSIEscapesAreRemovedWhole(t *testing.T) {
 	cases := []struct{ raw, want string }{
 		// ESC ( B selects a character set: one intermediate, one final byte.
