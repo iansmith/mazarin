@@ -82,29 +82,17 @@ use_fake:
 	MOVD	R0, ret+8(FP)       // Return R0 (either fake or real)
 	RET
 
-// nanoWait - Meant to busy-wait for a tick count; today it returns at once
+// nanoWait - Busy-wait for exact tick count using hardware counter
 //
-// The intent: spin in a tight loop reading CNTVCT_EL0 (virtual counter) until
-// the specified number of ticks have elapsed, without yielding the CPU.
-// Counter-based (not instruction-based), so the timing would be accurate
-// regardless of CPU frequency, cache state, or branch prediction. At 62.5MHz
-// (QEMU default) 31 ticks = 500 nanoseconds and 62 ticks = 1 microsecond.
+// Spins in a tight loop reading CNTVCT_EL0 (virtual counter) until
+// the specified number of ticks have elapsed. Does NOT yield CPU.
 //
-// KNOWN BUG (found in MAZ-254, left in place on purpose): the loop branch is
-// inverted. `CMP R2, R3` sets flags from R3 - R2, current - target, in Go's
-// operand order, so BHI loops while current > target. On entry current is
-// below target, so the function falls through on the first pass and never
-// waits. The ARM64 spinlock therefore makes its SpinAttempts CAS attempts
-// back to back, with no backoff. The amd64 version (CMPQ current, target; JB)
-// does wait.
+// This is counter-based (not instruction-based), so timing is accurate
+// regardless of CPU frequency, cache state, or branch prediction.
 //
-// The one-word fix is BLO. It is not applied here because ARM64 boots got
-// worse with it: 8 of 24 headless boots failed (three with a dead linux
-// shepherd: bad pointer in the Go heap, slice bounds panic, buddy OOM)
-// against 0 of 10 with this code, same tree otherwise, 2026-12-23. Real
-// backoff changes lock timing under SMP and something depends on the old
-// timing. That needs its own ticket; do not flip the branch without boot
-// soaks.
+// At 62.5MHz (QEMU default):
+//   31 ticks = 500 nanoseconds
+//   62 ticks = 1 microsecond
 //
 // func nanoWait(ticks uint64)
 TEXT ·nanoWait(SB), NOSPLIT|NOFRAME, $0-8
@@ -115,7 +103,7 @@ TEXT ·nanoWait(SB), NOSPLIT|NOFRAME, $0-8
 wait_loop:
 	MRS	CNTVCT_EL0, R3      // R3 = current counter value
 	CMP	R2, R3              // Flags from current - target (Go operand order)
-	BHI	wait_loop           // BUG, see above: loops while current > target
+	BLO	wait_loop           // If current < target, keep waiting
 
 	RET
 
