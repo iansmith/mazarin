@@ -236,3 +236,81 @@ func TestControlByteDoesNotGlueText(t *testing.T) {
 		t.Fatalf("missing = %q, want none (an escape must not split a word)", r.missing)
 	}
 }
+
+func TestCrashLineFailsEvenWithEveryMarker(t *testing.T) {
+	// A shepherd that panics after the test programs have passed prints no
+	// FAIL line (seen on a real boot: maildb, 2026-12-23).
+	log := goodLog +
+		"panic: string(\"[maildb] FATAL: fti: shepherd exists but is not ready\")\n" +
+		"fatal error: all goroutines are asleep - deadlock!\n" +
+		"[kernel] PANIC in handler\n" +
+		"[fs] FATAL: no root\n"
+	r := grade([]byte(log), twoMarkers)
+	if r.ok() {
+		t.Fatal("log with crash lines graded as passed")
+	}
+	if len(r.missing) != 0 || len(r.failLines) != 0 {
+		t.Fatalf("missing=%q failLines=%q, want none of either", r.missing, r.failLines)
+	}
+	want := []string{
+		`panic: string("[maildb] FATAL: fti: shepherd exists but is not ready")`,
+		"fatal error: all goroutines are asleep - deadlock!",
+		"[kernel] PANIC in handler",
+		"[fs] FATAL: no root",
+	}
+	if !reflect.DeepEqual(r.crashLines, want) {
+		t.Fatalf("crashLines = %q, want %q", r.crashLines, want)
+	}
+}
+
+func TestIsCrashLine(t *testing.T) {
+	for _, line := range []string{
+		"panic: runtime error: index out of range",
+		"fatal error: unexpected signal during runtime execution",
+		"PANIC", "x PANIC: y", "[maildb] FATAL: z", "FATAL",
+	} {
+		if !isCrashLine(line) {
+			t.Errorf("isCrashLine(%q) = false, want true", line)
+		}
+	}
+	for _, line := range []string{
+		"",
+		"the panic: handler is installed", // the runtime prints it at line start
+		"no fatal error: all fine",
+		"panic", "Panic: x", "panicked", "kernel panic handler ready", "fatal", "Fatal: x", "non-fatal",
+		"PANICKED", "FATALITY", "PANIC_COUNT=0", "_FATAL", "FATAL1",
+	} {
+		if isCrashLine(line) {
+			t.Errorf("isCrashLine(%q) = true, want false", line)
+		}
+	}
+}
+
+func TestCrashLineAfterEscapeOrCRIsAtLineStart(t *testing.T) {
+	r := grade([]byte("\x1b[31mpanic: boom\x1b[0m\r\nspinner\rfatal error: stack overflow\n"), twoMarkers)
+	want := []string{"panic: boom", "fatal error: stack overflow"}
+	if !reflect.DeepEqual(r.crashLines, want) {
+		t.Fatalf("crashLines = %q, want %q", r.crashLines, want)
+	}
+}
+
+func TestReportListsCrashLinesApartFromFailLines(t *testing.T) {
+	r := grade([]byte("[a] FAIL: boom\npanic: bang\n[b] PASS done\n"), []string{"[b] PASS done"})
+	var sb strings.Builder
+	r.report(&sb, "serial.log", "markers.txt")
+	out := sb.String()
+	fi, ci := strings.Index(out, "FAIL lines:\n  [a] FAIL: boom\n"), strings.Index(out, "crash lines:\n  panic: bang\n")
+	if fi < 0 || ci < 0 {
+		t.Fatalf("report must list FAIL lines and crash lines under their own headings:\n%s", out)
+	}
+	if !strings.Contains(out, "1 FAIL lines, 1 crash lines") {
+		t.Errorf("summary line lacks both counts:\n%s", out)
+	}
+}
+
+func TestParseMarkersRejectsMarkerThatIsACrashLine(t *testing.T) {
+	// A required marker that is itself a crash line could never grade green.
+	if _, err := parseMarkers([]byte("[x] PANIC expected\n")); err == nil {
+		t.Fatal("marker holding PANIC accepted")
+	}
+}

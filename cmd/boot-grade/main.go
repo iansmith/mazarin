@@ -52,10 +52,14 @@ const maxShownLineLen = 300
 
 // result is the grade of one log.
 type result struct {
-	markers   int      // how many markers were required
-	missing   []string // required markers found on no line, in file order
-	failLines []string // cleaned lines holding the word FAIL, in log order
+	markers    int      // how many markers were required
+	missing    []string // required markers found on no line, in file order
+	failLines  []string // cleaned lines holding the word FAIL, in log order
+	crashLines []string // not graded yet
 }
+
+// isCrashLine is not written yet.
+func isCrashLine(line string) bool { return false }
 
 func (r result) ok() bool { return len(r.missing) == 0 && len(r.failLines) == 0 }
 
