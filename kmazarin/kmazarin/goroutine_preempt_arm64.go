@@ -13,9 +13,9 @@ const (
 	// FP/SIMD area (MAZ-226), after every field the general-register code
 	// knows. exceptions_arm64.s takes these from go_asm.h (const_*), so
 	// they are defined here only.
-	excFrameFPSR = 320 // FPSR
-	excFrameFPCR = 328 // FPCR
-	excFrameV    = 336 // V0-V31, 16 bytes each
+	excFrameFPSR = excFrameGPRSize   // 320: FPSR
+	excFrameFPCR = excFrameFPSR + 8  // 328: FPCR
+	excFrameV    = excFrameFPSR + 16 // 336: V0-V31, 16 bytes each
 
 	excFrameGPRSize = 320                              // everything below the FP/SIMD area
 	excFrameFPSize  = 16 + 32*16                       // FPSR, FPCR, V0-V31

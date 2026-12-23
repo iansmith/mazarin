@@ -461,8 +461,8 @@ yield_restore_return:
 	MOVD	·CurrentThread(SB), R0
 	MOVD	·ThreadContextOffset(SB), R1
 	ADD	R1, R0
-	MOVD	152(R0), R19  // restore original R19
-	MOVD	160(R0), R20  // restore original R20
+	MOVD	ThreadContext_X+152(R0), R19  // restore original R19
+	MOVD	ThreadContext_X+160(R0), R20  // restore original R20
 	RET
 
 yield_no_thread:
@@ -496,7 +496,7 @@ TEXT ·inHandlerContextASM(SB), NOSPLIT|NOFRAME, $0-8
 // ============================================================================
 // FP/SIMD state self-test helpers (MAZ-226; context_marshal_arm64.go)
 // ============================================================================
-// An fpStateArea is FPSR at 0, FPCR at 8, V0-V31 at 16.
+// The fpStateArea offsets come from go_asm.h, like the ThreadContext ones.
 
 // func fpStateRoundTrip(src, dst *fpStateArea)
 // Loads the FP/SIMD state from src with FP_RESTORE and stores it to dst with
@@ -507,8 +507,8 @@ TEXT ·fpStateRoundTrip(SB), NOSPLIT, $0-16
 	MOVD	dst+8(FP), R1
 	MRS	FPCR, R2
 	MRS	FPSR, R3
-	FP_RESTORE(R0, 0, 8, 16, R4)
-	FP_SAVE(R1, 0, 8, 16, R4)
+	FP_RESTORE(R0, fpStateArea_FPSR, fpStateArea_FPCR, fpStateArea_V, R4)
+	FP_SAVE(R1, fpStateArea_FPSR, fpStateArea_FPCR, fpStateArea_V, R4)
 	MSR	R2, FPCR
 	MSR	R3, FPSR
 	RET
@@ -523,7 +523,7 @@ TEXT ·fpStateLoadAndPeek(SB), NOSPLIT, $0-16
 	MOVD	out+8(FP), R1
 	MRS	FPCR, R2
 	MRS	FPSR, R3
-	FP_RESTORE(R0, 0, 8, 16, R4)
+	FP_RESTORE(R0, fpStateArea_FPSR, fpStateArea_FPCR, fpStateArea_V, R4)
 	VMOV	V0.D[0], R4
 	MOVD	R4, 0(R1)
 	VMOV	V1.D[1], R4
