@@ -15,8 +15,8 @@ type OwnExport struct {
 
 // GetOwnExports returns the caller shepherd's exported symbol table,
 // serialized by kernel SysGetOwnExports (see kmazarin/ksyscall/getownexports.go
-// for the wire format). Used by mazdl.RegisterHost on Mazarin to
-// populate the global symbol table for plugin UNDEF resolution.
+// for the wire format). Used by mazdl.RegisterHost on Mazarin to fill
+// the host Handle's exports, which plugin UNDEFs are resolved against.
 //
 // Two-call pattern: first call with a nil buf to learn the size, then
 // again with a sized buf. Any kernel error is surfaced as a non-nil

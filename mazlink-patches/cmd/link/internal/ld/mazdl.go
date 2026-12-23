@@ -400,9 +400,11 @@ func hostPolicyRewritable(k sym.SymKind) bool {
 // does not export is a policy package it never links, and the symbols
 // this function skips below: hashed type helpers, and every name that
 // contains ".func". That filter is meant for closures but also drops
-// ordinary functions such as runtime.funcline1; on Mazarin the kernel
-// serves plugin imports from the host's whole .symtab, so only a host
-// whose exports come from .dynsym (the Linux smoke host) misses them.
+// ordinary functions such as runtime.funcline1. A host whose exports come
+// from .dynsym (the Linux smoke host) never offers those. Mazarin serves
+// plugin imports from the host's whole .symtab, so they are offered there
+// when the host itself reaches them; but they are not deadcode roots, so
+// one that only a plugin calls is dropped.
 // emitABIStamp relies on the same rooting for the stamp symbol.
 func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 	ldr := ctxt.loader
