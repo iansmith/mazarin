@@ -1,33 +1,35 @@
-// Phase 4 smoke-test host.
+// The mazlink smoke test's plugin host: a Linux program that loads
+// plugin.maz with mazdl and checks, while the plugin's code runs, that
+// host and plugin are one Go program with one runtime.
 //
-// The reference-track host (smoke/host/main.go) uses stdlib's plugin
-// package, which relies on cgo + dlopen. This mazdl-track host replaces
-// plugin.Open with mazdl.Open — same plugin binary, same exported
-// symbols, but loaded through the Phase-4 userspace loader against a
-// Phase-3 host dynsym.
+// It is built by the root Taskfile (mazlink-smoke-build-*) with the
+// flags a production host gets, except -tags mazhost; the Taskfile says
+// why. smoke/run-smoke.sh runs it in a container.
 //
-// Build-time requirements:
-//   - mazgo + mazlink (this binary must carry the policy symbols as
-//     GLOBAL DEFAULT FUNC in .dynsym)
-//   - CGO_ENABLED=0, -linkmode=internal, -dlopen-host-exports=<policy>
+// The checks, each of which exits non-zero with a message:
 //
-// Exit criteria (design/MAZARIN-DLOPEN.md §9 Phase 4):
-//   1. h.Sym("Hello")() returns "hello from mazlink plugin".
-//   2. runtime.Stack shows exactly one each of forcegchelper / sysmon /
-//      bgsweep / bgscavenge / runfinq — i.e. plugin runtime was NOT
-//      duplicated.
-//   3. Plugin allocations show up in host runtime.MemStats (single heap).
-//   4. 1000-iteration Stress() runs clean with no panic/SIGILL.
+//  1. Hello, Bump and Stress, called through Handle.Sym, return what
+//     the plugin's source says.
+//  2. Each system goroutine that every Go program starts exists exactly
+//     once, and each lazily started one at most once. A plugin whose
+//     runtime had been started would have its own. See systemDump for
+//     where the list of goroutines comes from.
+//  3. What the plugin allocates shows in the host's MemStats.
+//  4. A second 1000-iteration Stress returns the right string.
 //
-// A successful run prints one "ok" line per criterion; any failure
-// exits non-zero with a diagnostic.
+// MAZSMOKE_INJECT selects one of the smoke test's negative controls for
+// check 2; see ownStack and injectDuplicate.
 package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"mazzy/mazarin/mazdl"
@@ -47,45 +49,126 @@ func funcPtr[T any](addr uintptr) T {
 	return *(*T)(unsafe.Pointer(&fv))
 }
 
-// singletonGoroutines are the runtime-internal goroutines that must
-// appear exactly once in a healthy process. If plugin runtime wasn't
-// stripped (policy miss / linker bug), loading the plugin would cause
-// any of these to show up twice.
-var singletonGoroutines = []string{
+// System goroutines, by entry function. These three are started by
+// every Go program before main.main runs: forcegchelper by an init
+// function of the runtime, the other two by gcenable.
+var exactlyOnce = []string{
 	"runtime.forcegchelper",
-	"runtime.sysmon",
 	"runtime.bgsweep",
 	"runtime.bgscavenge",
-	"runtime.runfinq",
 }
 
-// countGoroutines parses a runtime.Stack dump (all=true) and counts
-// frames whose topmost function is `fn`. runtime.Stack formats each
-// goroutine as:
+// Started on demand, so none is legal; two are not. The finalizer
+// goroutine starts with the first SetFinalizer.
+var atMostOnce = []string{
+	"runtime.runFinalizers",
+	// Not started when GOMAXPROCS is set in the environment.
+	"runtime.updateMaxProcsGoroutine",
+}
+
+// roleEnv marks the child process that systemDump starts.
+const roleEnv = "MAZSMOKE_ROLE"
+
+// systemDump returns the stack traces of all goroutines, system
+// goroutines included, of a process that has loaded the plugin and run
+// its code.
 //
-//	goroutine N [state]:
+// A process cannot list its own system goroutines: runtime.Stack leaves
+// them out whatever GOTRACEBACK says (it forces the traceback level to
+// 1 for its duration), and so do the goroutine profiles. That is why
+// this check counted 0 of everything and passed, for as long as it only
+// asked for "not more than one" (MAZ-258). The runtime does print them
+// when a program dies of a fatal signal. So the host starts itself
+// again as a child that loads the plugin the same way, calls into it,
+// and sends itself SIGQUIT; the dump is the child's stderr. The child
+// runs with GOTRACEBACK=system, the documented setting for "include
+// system goroutines"; as of Go 1.26 a fatal-signal dump has them under
+// any setting.
+func systemDump(plugin string) []byte {
+	exe, err := os.Executable()
+	if err != nil {
+		die("mazlink smoke: os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, plugin)
+	cmd.Env = append(os.Environ(), "GOTRACEBACK=system", roleEnv+"=dump")
+	var dump bytes.Buffer
+	cmd.Stderr = &dump
+	err = cmd.Run()
+	// The runtime exits with status 2 after the dump.
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !bytes.Contains(dump.Bytes(), []byte("SIGQUIT: quit")) {
+		die("mazlink smoke: exit2 FAIL: the child did not end in a SIGQUIT dump (%v); its stderr:\n%s", err, dump.Bytes())
+	}
+	return dump.Bytes()
+}
+
+// ownStack is what the check used to count: runtime.Stack of this
+// process. It is kept as a negative control (MAZSMOKE_INJECT=own-stack):
+// it lists no system goroutine, so the check must fail on it.
+func ownStack() []byte {
+	for size := 1 << 16; ; size *= 2 {
+		buf := make([]byte, size)
+		if n := runtime.Stack(buf, true); n < size {
+			return buf[:n]
+		}
+	}
+}
+
+// dumpAndDie is the child's side of systemDump.
+func dumpAndDie() {
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGQUIT); err != nil {
+		die("mazlink smoke: kill(SIGQUIT): %v", err)
+	}
+	time.Sleep(10 * time.Second)
+	die("mazlink smoke: SIGQUIT did not end the process")
+}
+
+// countGoroutines counts the goroutines in a dump that have fn on
+// their stack. A frame is printed as
+//
 //	pkg.func(args)
 //		file:line +0xoffset
-//	...
 //
-// We count occurrences of a line that starts with `fn + "("`, which
-// identifies the goroutine's entry function on the topmost frame.
+// so it is a line that starts with fn + "(". The functions counted here
+// are goroutine entry points: nothing else calls them.
 func countGoroutines(dump []byte, fn string) int {
-	needle := []byte(fn + "(")
-	var count int
-	for off := 0; ; {
-		i := bytes.Index(dump[off:], needle)
-		if i < 0 {
-			break
+	needle := []byte("\n" + fn + "(")
+	return bytes.Count(dump, needle)
+}
+
+// checkSingletons returns one message per system goroutine that does
+// not exist the right number of times.
+func checkSingletons(dump []byte) []string {
+	var bad []string
+	for _, fn := range exactlyOnce {
+		if got := countGoroutines(dump, fn); got != 1 {
+			bad = append(bad, fmt.Sprintf("%s appears %d times, want exactly 1", fn, got))
 		}
-		// Require the match to be at the start of a line (topmost
-		// frame of a goroutine, not a caller mentioning it).
-		if off+i == 0 || dump[off+i-1] == '\n' {
-			count++
-		}
-		off += i + len(needle)
 	}
-	return count
+	for _, fn := range atMostOnce {
+		if got := countGoroutines(dump, fn); got > 1 {
+			bad = append(bad, fmt.Sprintf("%s appears %d times, want at most 1", fn, got))
+		}
+	}
+	return bad
+}
+
+// injectDuplicate is the negative control for the singleton check. It
+// returns the dump with the record of the forcegchelper goroutine in it
+// twice, which is what the dump of a process with two runtimes running
+// would show. The record is the real one; only its repetition is made
+// up. A real second runtime cannot be produced to test with: mazlink
+// refuses to link an arm64 plugin that carries a runtime, and mazdl
+// refuses to load any plugin linked with another policy than the
+// host's, which run-smoke.sh checks as well.
+func injectDuplicate(dump []byte) []byte {
+	for _, rec := range bytes.Split(dump, []byte("\n\n")) {
+		if bytes.Contains(rec, []byte("\nruntime.forcegchelper(")) {
+			return append(append(append([]byte{}, dump...), "\n\n"...), rec...)
+		}
+	}
+	die("mazlink smoke: MAZSMOKE_INJECT: the dump has no forcegchelper goroutine to duplicate")
+	return nil
 }
 
 // stressBytes is a loose lower bound on the heap churn a 1000-iter
@@ -134,36 +217,37 @@ func main() {
 
 	fmt.Println("mazlink smoke: exit1 ok")
 
+	if os.Getenv(roleEnv) == "dump" {
+		dumpAndDie()
+	}
+
 	// -------- Exit #2: singleton goroutines --------
-	buf := make([]byte, 1<<16)
-	n := runtime.Stack(buf, true)
-	dump := buf[:n]
-	var goroutineFailures int
-	for _, fn := range singletonGoroutines {
-		got := countGoroutines(dump, fn)
-		// sysmon is a special case: it's not a normal goroutine
-		// on its own G, so it won't show up in runtime.Stack. Skip
-		// the count check but keep the name in the list for
-		// documentation.
-		// sysmon runs on an M without a G (runtime.newm(sysmon,
-		// nil, -1)), so it never appears in runtime.Stack. Keep
-		// it in the list for documentation but skip the check.
-		if fn == "runtime.sysmon" {
-			continue
-		}
-		// runfinq is lazy-started on first SetFinalizer, so 0 is
-		// legal. What we're guarding against is duplication: 2+
-		// instances means plugin runtime didn't get stripped.
-		if got > 1 {
-			fmt.Fprintf(os.Stderr, "mazlink smoke: singleton check FAIL: %s appeared %d times (want <=1, 2+ implies duplicated plugin runtime)\n", fn, got)
-			goroutineFailures++
-		}
+	var dump []byte
+	switch inject := os.Getenv("MAZSMOKE_INJECT"); inject {
+	case "":
+		dump = systemDump(path)
+	case "own-stack":
+		fmt.Println("mazlink smoke: MAZSMOKE_INJECT: counting in runtime.Stack of this process, which lists no system goroutine")
+		dump = ownStack()
+	case "dup-sysgoroutine":
+		fmt.Println("mazlink smoke: MAZSMOKE_INJECT: duplicating the forcegchelper goroutine's record in the dump")
+		dump = injectDuplicate(systemDump(path))
+	default:
+		die("mazlink smoke: unknown MAZSMOKE_INJECT=%q", inject)
 	}
-	if goroutineFailures > 0 {
-		os.Stderr.Write(dump)
-		die("mazlink smoke: exit2 FAIL (%d singleton mismatches)", goroutineFailures)
+	if bad := checkSingletons(dump); len(bad) > 0 {
+		for _, msg := range bad {
+			fmt.Fprintf(os.Stderr, "mazlink smoke: singleton check: %s\n", msg)
+		}
+		fmt.Fprintf(os.Stderr, "mazlink smoke: the goroutines in the dump that was counted:\n")
+		for _, line := range bytes.Split(dump, []byte("\n")) {
+			if bytes.HasPrefix(line, []byte("goroutine ")) {
+				fmt.Fprintf(os.Stderr, "    %s\n", line)
+			}
+		}
+		die("mazlink smoke: exit2 FAIL (%d system goroutines miscounted)", len(bad))
 	}
-	fmt.Println("mazlink smoke: exit2 ok")
+	fmt.Printf("mazlink smoke: exit2 ok (%d system goroutines, each exactly once)\n", len(exactlyOnce))
 
 	// -------- Exit #3: plugin allocations in host MemStats --------
 	var m0, m1 runtime.MemStats
