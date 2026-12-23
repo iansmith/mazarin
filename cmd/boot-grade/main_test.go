@@ -1,0 +1,197 @@
+package main
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const goodLog = "[xfertest] start\n" +
+	"[xfertest] PASS TransferDMAClump dstVA=0x7f0000001000\n" +
+	"[xfertest] PASS all checks done\n" +
+	"[forkexectest] PASS all checks done\n"
+
+var twoMarkers = []string{
+	"[xfertest] PASS all checks done",
+	"[forkexectest] PASS all checks done",
+}
+
+func TestGoodLogPasses(t *testing.T) {
+	r := grade([]byte(goodLog), twoMarkers)
+	if !r.ok() {
+		t.Fatalf("good log graded as failed: missing=%q fails=%q", r.missing, r.failLines)
+	}
+}
+
+func TestMissingMarkerFails(t *testing.T) {
+	// A test program that never started prints nothing at all.
+	markers := append([]string{"[sharetest] all stages PASS"}, twoMarkers...)
+	r := grade([]byte(goodLog), markers)
+	if r.ok() {
+		t.Fatal("log without the sharetest marker graded as passed")
+	}
+	if want := []string{"[sharetest] all stages PASS"}; !reflect.DeepEqual(r.missing, want) {
+		t.Fatalf("missing = %q, want %q", r.missing, want)
+	}
+}
+
+func TestTruncatedLogFails(t *testing.T) {
+	// QEMU stopped before the last program finished.
+	cut := goodLog[:strings.Index(goodLog, "[forkexectest]")]
+	r := grade([]byte(cut), twoMarkers)
+	if want := []string{"[forkexectest] PASS all checks done"}; !reflect.DeepEqual(r.missing, want) {
+		t.Fatalf("missing = %q, want %q", r.missing, want)
+	}
+}
+
+func TestFailLineFailsEvenWithEveryMarker(t *testing.T) {
+	// The bug this tool exists for: a stage prints FAIL and the program
+	// still prints its summary marker.
+	log := goodLog + "[pipe2test] FAIL short write: 3/28\n" + "[bwstress] FAIL: read round 12: bad address\n"
+	r := grade([]byte(log), twoMarkers)
+	if r.ok() {
+		t.Fatal("log with FAIL lines graded as passed")
+	}
+	if len(r.missing) != 0 {
+		t.Fatalf("missing = %q, want none", r.missing)
+	}
+	want := []string{
+		"[pipe2test] FAIL short write: 3/28",
+		"[bwstress] FAIL: read round 12: bad address",
+	}
+	if !reflect.DeepEqual(r.failLines, want) {
+		t.Fatalf("failLines = %q, want %q", r.failLines, want)
+	}
+}
+
+func TestOnlyUpperCaseWholeWordFAILCounts(t *testing.T) {
+	// The firmware prints lower-case "failed" on every boot, and FAILED,
+	// FAILURE or a FAIL inside an identifier are not test verdicts.
+	log := goodLog +
+		"Image Start failed: Not Found\n" +
+		"BdsDxe: failed to load Boot0001\n" +
+		"3 checks FAILED\n" +
+		"FAILURE is not an option\n" +
+		"ERR_FAIL_CODE=3 xFAILy FAIL9 _FAIL\n"
+	r := grade([]byte(log), twoMarkers)
+	if !r.ok() {
+		t.Fatalf("graded as failed: missing=%q fails=%q", r.missing, r.failLines)
+	}
+}
+
+func TestFAILWordBoundaries(t *testing.T) {
+	for _, line := range []string{"FAIL", "FAIL: x", "x FAIL", "[t] FAIL(3)", "a-FAIL-b", "FAILED then FAIL"} {
+		if !hasWordFAIL(line) {
+			t.Errorf("hasWordFAIL(%q) = false, want true", line)
+		}
+	}
+	for _, line := range []string{"", "fail", "Fail", "FAILED", "FAILURE", "UNFAIL", "FAIL_", "FAIL1", "_FAIL"} {
+		if hasWordFAIL(line) {
+			t.Errorf("hasWordFAIL(%q) = true, want false", line)
+		}
+	}
+}
+
+func TestRawSerialLog(t *testing.T) {
+	// The run targets' log is what QEMU wrote: CRLF line ends, ANSI escapes
+	// from the firmware, NUL and other binary bytes, invalid UTF-8.
+	raw := "\x1b[2J\x1b[01;01H\x1b[=3h\x1b[0m\x1b[37m\x1b[40mBdsDxe: loading\r\n" +
+		"\x00\x00\xff\xfe garbage \x80\x81\r\n" +
+		"\x1b[1m[xfertest] PASS all checks done\x1b[0m\r\n" +
+		"[forkexectest] \x1b[32mPASS\x1b[0m all checks done\r\n" +
+		"\x1b[31m[pipe2test] FAIL\x1b[0m short\x07 write\xff\r\n"
+	r := grade([]byte(raw), twoMarkers)
+	if len(r.missing) != 0 {
+		t.Fatalf("missing = %q, want none (escapes and CR must not hide a marker)", r.missing)
+	}
+	want := []string{"[pipe2test] FAIL short write"}
+	if !reflect.DeepEqual(r.failLines, want) {
+		t.Fatalf("failLines = %q, want %q (must be printable)", r.failLines, want)
+	}
+}
+
+func TestLongRunOfOneCharacterDoesNotEndGrading(t *testing.T) {
+	// safe-serial-read cuts its output at 50 repeats of one character; a
+	// banner like that must not hide a FAIL or a marker printed after it.
+	log := strings.Repeat("=", 200) + "\n" + goodLog + "[x] FAIL late\n"
+	r := grade([]byte(log), twoMarkers)
+	if len(r.missing) != 0 || len(r.failLines) != 1 {
+		t.Fatalf("missing=%q failLines=%q, want no missing and one FAIL", r.missing, r.failLines)
+	}
+}
+
+func TestLastLineWithoutNewline(t *testing.T) {
+	r := grade([]byte("[a] PASS one\n[b] FAIL two"), []string{"[a] PASS one"})
+	if want := []string{"[b] FAIL two"}; !reflect.DeepEqual(r.failLines, want) {
+		t.Fatalf("failLines = %q, want %q", r.failLines, want)
+	}
+}
+
+func TestMarkerMustBeOnOneLine(t *testing.T) {
+	r := grade([]byte("[a] PASS\nall checks done\n"), []string{"[a] PASS all checks done"})
+	if len(r.missing) != 1 {
+		t.Fatal("a marker split over two lines counted as present")
+	}
+}
+
+func TestEmptyLogFailsWithEveryMarkerMissing(t *testing.T) {
+	r := grade(nil, twoMarkers)
+	if !reflect.DeepEqual(r.missing, twoMarkers) {
+		t.Fatalf("missing = %q, want %q", r.missing, twoMarkers)
+	}
+}
+
+func TestParseMarkers(t *testing.T) {
+	in := "# required on arm64\n" +
+		"\n" +
+		"[xfertest] PASS all checks done\r\n" +
+		"   [sharetest] all stages PASS   \n" +
+		"  # indented comment\n" +
+		"[test-fixture-http] PASS chain A→B→C\n" +
+		"[x] PASS issue #3\n"
+	got, err := parseMarkers([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"[xfertest] PASS all checks done",
+		"[sharetest] all stages PASS",
+		"[test-fixture-http] PASS chain A→B→C",
+		"[x] PASS issue #3",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseMarkers = %q, want %q", got, want)
+	}
+}
+
+func TestParseMarkersRejectsEmptyList(t *testing.T) {
+	// A list with no markers would pass any log that has no FAIL line,
+	// including the log of a machine that never booted.
+	if _, err := parseMarkers([]byte("# nothing\n\n")); err == nil {
+		t.Fatal("empty marker list accepted")
+	}
+}
+
+func TestParseMarkersRejectsMarkerThatIsAFailLine(t *testing.T) {
+	// A required marker containing the word FAIL could never grade green.
+	if _, err := parseMarkers([]byte("[x] FAIL expected\n")); err == nil {
+		t.Fatal("marker containing FAIL accepted")
+	}
+}
+
+func TestReportNamesMissingMarkersAndFailLines(t *testing.T) {
+	r := grade([]byte("[a] FAIL: boom\n"), []string{"[b] PASS done"})
+	var sb strings.Builder
+	r.report(&sb, "serial.log", "markers.txt")
+	out := sb.String()
+	for _, want := range []string{"[b] PASS done", "[a] FAIL: boom", "serial.log", "markers.txt", "boot-grade: FAIL"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q:\n%s", want, out)
+		}
+	}
+	sb.Reset()
+	grade([]byte("[b] PASS done\n"), []string{"[b] PASS done"}).report(&sb, "serial.log", "markers.txt")
+	if !strings.Contains(sb.String(), "boot-grade: PASS") || strings.Contains(sb.String(), "FAIL") {
+		t.Errorf("passing report wrong:\n%s", sb.String())
+	}
+}
