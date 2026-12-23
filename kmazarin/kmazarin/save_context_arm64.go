@@ -14,7 +14,8 @@ var ctxSwitchDiagLR uint64
 var ctxSwitchDiagSPSR uint64
 
 // SaveContextFromFrame saves the current thread's context from an ARM64 exception frame.
-// Frame layout: x0-x27 at [0:27], x28-x30 at [28:30], ELR at [32], SPSR at [33], SP at [36].
+// Frame layout: x0-x27 at [0:27], x28-x30 at [28:30], ELR at [32], SPSR at [33], SP at [36],
+// FPSR at [40], FPCR at [41], V0-V31 at [42:106] (excFrame* in goroutine_preempt_arm64.go).
 //
 // frameaudit:save — must populate every ThreadContext field.
 //
@@ -30,7 +31,7 @@ func SaveContextFromFrame(framePtr uintptr) {
 	if framePtr == 0 {
 		return
 	}
-	frame := (*[40]uint64)(unsafe.Pointer(framePtr))
+	frame := (*[excFrameWords]uint64)(unsafe.Pointer(framePtr))
 
 	for i := 0; i < 28; i++ {
 		t.Context.X[i] = frame[i]
@@ -42,6 +43,9 @@ func SaveContextFromFrame(framePtr uintptr) {
 	t.Context.SP = frame[36]
 	t.Context.ELR = frame[32]
 	t.Context.SPSR = frame[33]
+	t.Context.FPSR = frame[excFrameFPSR/8]
+	t.Context.FPCR = frame[excFrameFPCR/8]
+	t.Context.V = [64]uint64(frame[excFrameV/8:])
 }
 
 // doContextSwitchABI0 is the ABI0 entry point for context switching.

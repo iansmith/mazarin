@@ -40,3 +40,12 @@ func ReadCntvctEl0() uint64
 
 //go:nosplit
 func ReadCntfrqEl0() uint64
+
+// fpStateRoundTrip and fpStateLoadAndPeek are the FP/SIMD self-test helpers
+// (abi_stubs_arm64.s); see runFPStateMacroSelfTest.
+//
+//go:noescape
+func fpStateRoundTrip(src, dst *fpStateArea)
+
+//go:noescape
+func fpStateLoadAndPeek(src *fpStateArea, out *[6]uint64)
