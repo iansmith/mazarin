@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"os"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -524,11 +525,31 @@ const bwTag = "[bwstress] "
 // bwRounds is the number of write+read delegate round-trips per goroutine.
 const bwRounds = 5000
 
+// bwStallLimit is how long the stage waits without either side completing a
+// round before it gives up. It is a limit on NO PROGRESS, not on the whole
+// stage: a loaded machine that is still moving bytes is not failed, and a
+// lost wake (MAZ-279), which stops both sides for good, is.
+const bwStallLimit = 15 * time.Second
+
 // testBlockWakeStress drives thousands of delegate block/wake cycles from
 // two concurrent goroutines. Each pipe write+read is a full delegate
 // round-trip that blocks the calling thread (ThreadBlockedDelegate →
 // wake → save context). Two goroutines ensure two kernel threads
 // exercising concurrent block/wake to stress the publish→save handshake.
+//
+// The two sides depend on each other: when one stops, the other blocks on
+// the pipe (the reader on an empty one, the writer on a full one) and never
+// returns. So the stage does not wait for them unconditionally: it watches
+// the two round counters and fails when neither has moved for bwStallLimit,
+// naming the side that stopped and its round. The stuck goroutines are left
+// behind on their locked threads; the stages after this one still run.
+//
+// What this cannot catch: a stop of the whole Go runtime of this process.
+// The watch below is a goroutine like the two sides and needs a P to run. In
+// the hang MAZ-279 was opened for, sysmon had gone to sleep for good, the P
+// stayed with the reader's blocked read, and no goroutine ran again: this
+// loop would not have run either. The [schedtest] stage before this one
+// tests that cause directly.
 func testBlockWakeStress() bool {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -538,12 +559,17 @@ func testBlockWakeStress() bool {
 	defer r.Close()
 	defer w.Close()
 
+	// Rounds completed by each side, and whether it has returned.
+	var wRound, rRound atomic.Int64
+	var wDone, rDone atomic.Bool
+
 	// Channel to collect goroutine results.
 	done := make(chan bool, 2)
 
 	// Writer goroutine: rapid small writes.
 	go func() {
 		runtime.LockOSThread()
+		defer wDone.Store(true)
 		buf := []byte{0x42}
 		for i := 0; i < bwRounds; i++ {
 			if _, err := w.Write(buf); err != nil {
@@ -551,6 +577,7 @@ func testBlockWakeStress() bool {
 				done <- false
 				return
 			}
+			wRound.Store(int64(i + 1))
 		}
 		done <- true
 	}()
@@ -558,6 +585,7 @@ func testBlockWakeStress() bool {
 	// Reader goroutine: rapid small reads.
 	go func() {
 		runtime.LockOSThread()
+		defer rDone.Store(true)
 		buf := make([]byte, 1)
 		for i := 0; i < bwRounds; i++ {
 			if _, err := r.Read(buf); err != nil {
@@ -565,19 +593,53 @@ func testBlockWakeStress() bool {
 				done <- false
 				return
 			}
+			rRound.Store(int64(i + 1))
 		}
 		done <- true
 	}()
 
-	ok1 := <-done
-	ok2 := <-done
-
-	if !ok1 || !ok2 {
+	ok := true
+	lastW, lastR := int64(0), int64(0)
+	lastMove := time.Now()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for got := 0; got < 2; {
+		select {
+		case res := <-done:
+			ok = res && ok
+			got++
+		case <-tick.C:
+			cw, cr := wRound.Load(), rRound.Load()
+			if cw != lastW || cr != lastR {
+				lastW, lastR = cw, cr
+				lastMove = time.Now()
+				continue
+			}
+			if time.Since(lastMove) < bwStallLimit {
+				continue
+			}
+			sys.UartWriteString(bwTag + "FAIL: no progress for " +
+				sys.Itoa(int64(bwStallLimit/time.Second)) + "s: " +
+				bwSide("writer", &wDone, cw) + ", " + bwSide("reader", &rDone, cr) + "\n")
+			return false
+		}
+	}
+	if !ok {
 		return false
 	}
 
 	sys.UartWriteString(bwTag + "PASS " + sys.Itoa(int64(bwRounds)) + " write+read delegate round-trips\n")
 	return true
+}
+
+// bwSide describes one side of the stalled stage for the FAIL line: whether
+// it returned, and otherwise the round it is stuck in (rounds count from 0,
+// so a side that completed n rounds is stuck in round n).
+func bwSide(name string, finished *atomic.Bool, completed int64) string {
+	if finished.Load() {
+		return name + " finished (" + sys.Itoa(completed) + " rounds)"
+	}
+	return name + " stopped in round " + sys.Itoa(completed) + " of " + sys.Itoa(int64(bwRounds))
 }
 
 // chdirTag is the marker prefix for the MAZ-206 chdir errno stage.
