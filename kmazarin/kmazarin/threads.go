@@ -496,6 +496,13 @@ type Thread struct {
 	// ContextSaved: set to 1 by doContextSwitchImpl after SaveContextFromFrame
 	// completes under schedulerLock; cleared by block paths when they record
 	// resume intent. Wake sites check this before touching the context.
+	//
+	// Rule (MAZ-279): a path may store 0 only if a context save that stores
+	// 1 follows on every way out of it. The SVC block paths qualify: their
+	// callers hand the returned context to the system-call exit, which saves
+	// through doContextSwitchImpl. A path whose context is saved BEFORE it
+	// blocks (SaveThread0AndYield) stores 1.
+	// kmazarin/proc's sched_wake_sites_test.go lists the paths.
 	ContextSaved uint32
 	// PendingWakeKind: what the wake should do when ContextSaved transitions
 	// to 1. 0 = none, 1 = rewind (recv/send/WaitingIO), 2 = set-retval
@@ -1828,9 +1835,29 @@ func SaveThread0AndYield() uint64 {
 		staticDeadlineQueue.Remove(int16(t0.TID))
 		staticDeadlineQueue.Insert(int16(t0.TID), deadline)
 		pluckFromAllQueues(t0.TID)
+		// MAZ-204 handshake, MAZ-279: this thread's context IS saved.
+		// YieldToReadyThread stored every register into the ThreadContext
+		// before it called this function, and no other save follows: the
+		// assembly ERETs to the next thread without going through
+		// doContextSwitchImpl, the only other place that stores 1. So this
+		// path stores 1 itself. It used to store 0, like the SVC block
+		// paths whose save is still to come; the 0 then stayed, and every
+		// wake of the yielding thread (the deadline below, the drain of the
+		// console ring) was recorded as pending and never applied. Thread 0
+		// slept until some thread blocked with nothing else ready, and a
+		// thread 0 parked on the console ring was never woken at all.
+		//
+		// A pending wake still recorded here is stale: it was meant for an
+		// earlier block that ended another way. Applied at a later context
+		// save it would ready the thread in the middle of an unrelated block.
+		//
+		// The handshake is not weakened: publishing the block state with
+		// the context already saved is what the plain-yield branch below
+		// has always done when it marks the thread Ready.
+		atomic.StoreUint32(&t0.ContextSaved, 1)
+		atomic.StoreUint32(&t0.PendingWakeKind, WakeKindNone)
 		if blockState == 0 {
 			t0.State = ThreadSleeping
-			atomic.StoreUint32(&t0.ContextSaved, 0) // MAZ-204
 			sleepingQueue.PushNoDuplicate(t0.TID)
 		} else {
 			// Custom block state (e.g. ThreadBlockedKernelRingPush). The
@@ -1838,7 +1865,6 @@ func SaveThread0AndYield() uint64 {
 			// path (drain hook or deadline expiry) flips state and pushes
 			// it back onto a ready queue.
 			t0.State = blockState
-			atomic.StoreUint32(&t0.ContextSaved, 0) // MAZ-204
 			if blockState == ThreadBlockedKernelRingPush {
 				atomic.StoreInt32(&kernelRingPushBlockerTID, int32(t0.TID))
 				pushBlockerThreadPtr = uintptr(unsafe.Pointer(t0))
