@@ -102,8 +102,8 @@ TEXT ·nanoWait(SB), NOSPLIT|NOFRAME, $0-8
 
 wait_loop:
 	MRS	CNTVCT_EL0, R3      // R3 = current counter value
-	CMP	R2, R3              // Compare target to current
-	BHI	wait_loop           // If target > current, keep waiting
+	CMP	R2, R3              // Flags from current - target (Go operand order)
+	BLO	wait_loop           // If current < target, keep waiting
 
 	RET
 
