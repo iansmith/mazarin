@@ -35,4 +35,9 @@ func Stress(n int) string {
 	return fmt.Sprintf("stressed %d times", n)
 }
 
+// MazarinMain is unused by the smoke hosts (they call Hello, Bump and
+// Stress by name). mazlink refuses a -dlopen-host-packages plugin that
+// does not export it, because mazhost starts every real .maz through it.
+func MazarinMain() {}
+
 func main() {}
