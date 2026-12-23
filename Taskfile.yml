@@ -970,6 +970,9 @@ tasks:
       # address). Run just the pure-logic MonotonicAllocator suite (MAZ-179) so
       # it still gates merges; do not drop the -run filter.
       - '{{.GO}} test -v -run TestMonotonic ./kmazarin/ds/'
+      # mazlink/mazdl contract tests; they need bin/mazlink, so they are their
+      # own task with the tool builds as deps (MAZ-257).
+      - task: mazarin:mazdl-test
 
   clean:
     desc: Remove build artifacts
