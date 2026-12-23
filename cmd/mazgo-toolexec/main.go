@@ -62,7 +62,11 @@ func fileHash(path string) (string, error) {
 // A policy file that cannot be read is an error: an empty hash would be a
 // valid-looking ID that never changes.
 func linkVersionLine(mazlink, policy, argv0 string) (string, error) {
-	out, err := exec.Command(mazlink, "-V=full").Output()
+	// mazlink's own stderr goes to ours: cmd/go prints it with the failure,
+	// and "exit status 2" alone does not say why mazlink would not start.
+	cmd := exec.Command(mazlink, "-V=full")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s -V=full: %v", mazlink, err)
 	}

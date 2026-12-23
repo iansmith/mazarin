@@ -128,6 +128,28 @@ func TestMissingPolicyIsAnError(t *testing.T) {
 	}
 }
 
+// When mazlink cannot answer -V=full, what it printed is the reason; its
+// exit status alone is not.
+func TestMazlinkVersionFailureShowsItsStderr(t *testing.T) {
+	dir := t.TempDir()
+	mazlink := filepath.Join(dir, "mazlink-broken")
+	if err := os.WriteFile(mazlink, []byte("#!/bin/sh\necho 'mazlink: cannot start for a reason' >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policy := writeFile(t, filepath.Join(dir, "policy.txt"), "runtime\n")
+
+	out, errOut, ok := wrapper(t, mazlink, "-policy="+policy, "/goroot/pkg/tool/link", "-V=full")
+	if ok || out != "" {
+		t.Errorf("mazlink -V=full failed: exit ok=%v, stdout %q; want a failure and no version line", ok, out)
+	}
+	if !strings.Contains(errOut, "cannot start for a reason") {
+		t.Errorf("error does not carry what mazlink printed: %q", errOut)
+	}
+	if !strings.Contains(errOut, mazlink) {
+		t.Errorf("error does not name the mazlink that failed: %q", errOut)
+	}
+}
+
 // The policy the wrapper hashes and the policy the linker reads are two
 // arguments of one build. If they name different files the hash is of the
 // wrong file, so the wrapper refuses the link.
