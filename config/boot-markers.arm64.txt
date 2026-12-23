@@ -56,6 +56,8 @@
 [fpregs] PASS syscall
 [fpregs] PASS signal
 [fpregs] PASS all cases
+[schedtest] PASS short sleeps
+[schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=
 [xfertest] PASS TransferDMAClump rollback on MapPageInProcess failure
 [xfertest] PASS TransferDMAClump rollback preserves caller PTE flags

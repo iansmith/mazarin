@@ -129,6 +129,10 @@ func runSmokeTests() bool {
 	// runs early so that a hang in a later stage cannot hide it.
 	ok = testFPRegs() && ok
 
+	// --- MAZ-279 stage: a thread that waits on a deadline is woken. Prints
+	// its own [schedtest] PASS/FAIL lines. Early for the same reason.
+	ok = testSched(targetSID) && ok
+
 	ok = testTransferDMAClump(targetSID) && ok
 	ok = testTransferDMAClumpRollback(targetSID) && ok
 	ok = testTransferDMAClumpFlags(targetSID) && ok
