@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -90,13 +91,7 @@ func (r result) report(w io.Writer, logPath, markersPath string) {
 func grade(log []byte, markers []string) result {
 	r := result{markers: len(markers)}
 	found := make([]bool, len(markers))
-	for len(log) > 0 {
-		var raw []byte
-		if i := bytes.IndexByte(log, '\n'); i >= 0 {
-			raw, log = log[:i], log[i+1:]
-		} else {
-			raw, log = log, nil
-		}
+	for raw := range bytes.SplitSeq(log, []byte("\n")) {
 		line := cleanLine(raw)
 		if line == "" {
 			continue
@@ -174,27 +169,11 @@ func skipEscape(raw []byte, i int) int {
 	return i
 }
 
-// hasWordFAIL reports whether line holds FAIL as a whole word, the way
-// `grep -w FAIL` decides it: not next to a letter, a digit or an underscore.
-func hasWordFAIL(line string) bool {
-	const word = "FAIL"
-	for from := 0; ; {
-		i := strings.Index(line[from:], word)
-		if i < 0 {
-			return false
-		}
-		start := from + i
-		end := start + len(word)
-		if (start == 0 || !isWordByte(line[start-1])) && (end == len(line) || !isWordByte(line[end])) {
-			return true
-		}
-		from = start + 1
-	}
-}
+// failWord matches FAIL as a whole word, the way `grep -w FAIL` decides it:
+// not next to a letter, a digit or an underscore (\b is the ASCII boundary).
+var failWord = regexp.MustCompile(`\bFAIL\b`)
 
-func isWordByte(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
-}
+func hasWordFAIL(line string) bool { return failWord.MatchString(line) }
 
 // parseMarkers reads a markers file: one marker per line, spaces trimmed,
 // blank lines and lines whose first non-space character is '#' ignored.
@@ -216,6 +195,12 @@ func parseMarkers(data []byte) ([]string, error) {
 	return markers, nil
 }
 
+// cannotGrade reports why there is no grade and exits with status 2.
+func cannotGrade(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "boot-grade: cannot grade: "+format+"\n", args...)
+	os.Exit(2)
+}
+
 func main() {
 	if len(os.Args) != 3 {
 		fmt.Fprintf(os.Stderr, "usage: boot-grade <markers-file> <serial-log>\n")
@@ -224,18 +209,15 @@ func main() {
 	markersPath, logPath := os.Args[1], os.Args[2]
 	mdata, err := os.ReadFile(markersPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "boot-grade: cannot grade: %v\n", err)
-		os.Exit(2)
+		cannotGrade("%v", err)
 	}
 	markers, err := parseMarkers(mdata)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "boot-grade: cannot grade: %s: %v\n", markersPath, err)
-		os.Exit(2)
+		cannotGrade("%s: %v", markersPath, err)
 	}
 	log, err := os.ReadFile(logPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "boot-grade: cannot grade: %v\n", err)
-		os.Exit(2)
+		cannotGrade("%v", err)
 	}
 	r := grade(log, markers)
 	r.report(os.Stdout, logPath, markersPath)
