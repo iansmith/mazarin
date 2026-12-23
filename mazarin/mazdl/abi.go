@@ -123,7 +123,9 @@ func checkABI(filename string, relocBase, loLoad, hiLoad uintptr, dynsyms []elf.
 		if s.Name != abiStampSym || s.Section == elf.SHN_UNDEF {
 			continue
 		}
-		if uintptr(s.Value) < loLoad || uintptr(s.Value)+uintptr(s.Size) > hiLoad || s.Size == 0 {
+		// Compare without adding Value and Size, which a corrupt file can
+		// choose so that the sum wraps.
+		if s.Size == 0 || uintptr(s.Value) < loLoad || uintptr(s.Value) > hiLoad || uintptr(s.Size) > hiLoad-uintptr(s.Value) {
 			return errorf("Open", filename, abiStampSym, "the plugin's ABI stamp lies outside its image")
 		}
 		raw := unsafe.Slice((*byte)(unsafe.Pointer(relocBase+uintptr(s.Value))), s.Size)
@@ -144,7 +146,20 @@ func checkABI(filename string, relocBase, loLoad, hiLoad uintptr, dynsyms []elf.
 	if len(plugin.pkgs) == 0 {
 		return errorf("Open", filename, abiStampSym, "the plugin's ABI stamp lists no host package; every plugin uses the host's runtime")
 	}
-	for pkg, fp := range plugin.pkgs {
+	// In sorted order, so that a plugin that differs from the host in
+	// several packages always names the same one. (A hand sort: mazdl is
+	// host-resident, and a new import would join the host's package set.)
+	names := make([]string, 0, len(plugin.pkgs))
+	for pkg := range plugin.pkgs {
+		names = append(names, pkg)
+	}
+	for i := 1; i < len(names); i++ {
+		for j := i; j > 0 && names[j] < names[j-1]; j-- {
+			names[j], names[j-1] = names[j-1], names[j]
+		}
+	}
+	for _, pkg := range names {
+		fp := plugin.pkgs[pkg]
 		hostFP, ok := host.pkgs[pkg]
 		if !ok {
 			return errorf("Open", filename, "", "plugin was built against host package %s, which this host does not carry", pkg)
