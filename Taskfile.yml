@@ -725,6 +725,16 @@ tasks:
         vars:
           TIMEOUT: '{{.TIMEOUT | default "5"}}'
 
+  grade-boot:
+    desc: Grade the serial log of a run that has ended (internal task)
+    internal: true
+    cmds:
+      # Called with MARKERS, LOG_FILE and TIMEOUT.
+      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
+      # not graded. go-sleep itself says which values it waits forever on
+      # (0, 00, 0.0, ...), so this agrees with the caller's sleep.
+      - 'if {{.GO}} tool go-sleep -forever {{.TIMEOUT}}s; then {{.GO}} tool go-echo "Boot not graded: TIMEOUT={{.TIMEOUT}} is an interactive run. Use TIMEOUT=N for a graded boot."; else {{.GO}} tool boot-grade {{.MARKERS}} {{.LOG_FILE}}; fi'
+
   run-arm64:
     desc: "Run ARM64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; the CPU is emulated, so a full grade needs far longer than run-arm64-hvf's 45 s, not measured)"
     deps: [diplomat:esp-arm64, disk-arm64]
@@ -754,10 +764,8 @@ tasks:
       # reports a crash. A run that is too short fails with missing markers.
       # run-arm64-hvf needs TIMEOUT=45 for the full list; this task emulates
       # the CPU and needs longer (not measured).
-      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
-      # not graded. go-sleep itself says which values it waits forever on
-      # (0, 00, 0.0, ...), so this agrees with the sleep above.
-      - 'if {{.GO}} tool go-sleep -forever {{.TIMEOUT}}s; then {{.GO}} tool go-echo "Boot not graded: TIMEOUT={{.TIMEOUT}} is an interactive run. Use TIMEOUT=N for a graded boot."; else {{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}; fi'
+      - task: grade-boot
+        vars: {MARKERS: config/boot-markers.arm64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
   run-arm64-background:
     desc: Start QEMU with ARM64 diplomat in background (internal task)
@@ -808,10 +816,8 @@ tasks:
       # missing from the serial log, a line holds the word FAIL, or a line
       # reports a crash. The full list needs TIMEOUT=45; a shorter run fails
       # with missing markers.
-      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
-      # not graded. go-sleep itself says which values it waits forever on
-      # (0, 00, 0.0, ...), so this agrees with the sleep above.
-      - 'if {{.GO}} tool go-sleep -forever {{.TIMEOUT}}s; then {{.GO}} tool go-echo "Boot not graded: TIMEOUT={{.TIMEOUT}} is an interactive run. Use TIMEOUT=N for a graded boot."; else {{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}; fi'
+      - task: grade-boot
+        vars: {MARKERS: config/boot-markers.arm64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
   run-arm64-hvf-background:
     desc: Start QEMU with ARM64 diplomat + HVF in background (macOS Apple Silicon only)
@@ -881,10 +887,8 @@ tasks:
       # missing from the serial log, a line holds the word FAIL, or a line
       # reports a crash. The full list needs TIMEOUT=100; a shorter run fails
       # with missing markers.
-      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
-      # not graded. go-sleep itself says which values it waits forever on
-      # (0, 00, 0.0, ...), so this agrees with the sleep above.
-      - 'if {{.GO}} tool go-sleep -forever {{.TIMEOUT}}s; then {{.GO}} tool go-echo "Boot not graded: TIMEOUT={{.TIMEOUT}} is an interactive run. Use TIMEOUT=N for a graded boot."; else {{.GO}} tool boot-grade config/boot-markers.amd64.txt {{.LOG_FILE}}; fi'
+      - task: grade-boot
+        vars: {MARKERS: config/boot-markers.amd64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
   run-x86_64-background:
     desc: Start QEMU with diplomat + kmazarin in background (internal task)
