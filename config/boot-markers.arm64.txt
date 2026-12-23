@@ -51,6 +51,11 @@
 # xfertest, in the order its stages run
 [pipe2test] PASS
 [chdirtest] PASS
+[fpregs] PASS preempt
+[fpregs] PASS fault
+[fpregs] PASS syscall
+[fpregs] PASS signal
+[fpregs] PASS all cases
 [xfertest] PASS TransferDMAClump dstVA=
 [xfertest] PASS TransferDMAClump rollback on MapPageInProcess failure
 [xfertest] PASS TransferDMAClump rollback preserves caller PTE flags
