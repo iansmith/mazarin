@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"mazzy/maz/xfertest/fpregs"
 	"mazzy/mazarin/mem"
@@ -36,7 +37,15 @@ const (
 	// System calls each worker makes in the syscall case.
 	fpGetpidCalls = 2000
 	fpYieldCalls  = 500
-	// fpDeadline bounds the whole stage. The cases take about a second.
+	// The signal case: fpSignalWorkers threads send themselves the signal and
+	// sleep fpSignalSleepNs, fpSignalBatch times per Hold call, until the
+	// handler has run fpSignalWant times in all or fpSignalFor has passed.
+	fpSignalWorkers = 2
+	fpSignalWant    = 4 * fpSignalWorkers
+	fpSignalBatch   = 10
+	fpSignalSleepNs = 200_000
+	fpSignalFor     = 8 * time.Second
+	// fpDeadline bounds the whole stage.
 	fpDeadline = 30 * time.Second
 )
 
@@ -62,22 +71,24 @@ func testFPRegs() bool {
 }
 
 func runFPRegs() bool {
+	start := time.Now()
 	ok := fpCasePreempt()
 	ok = fpCaseFault() && ok
 	ok = fpCaseSyscall() && ok
 	ok = fpCaseSignal() && ok
 	if ok {
-		sys.UartWriteString(fpTag + "PASS all cases\n")
+		sys.UartWriteString(fpTag + "PASS all cases ms=" +
+			sys.Itoa(int64(time.Since(start)/time.Millisecond)) + "\n")
 	}
 	return ok
 }
 
-// fpRun starts fpWorkers locked threads, each running body with its own
+// fpRun starts workers locked threads, each running body with its own
 // register pattern, and returns their results. It prints a FAIL line for each
 // worker that saw a mismatch.
-func fpRun(name string, seedBase uint64, body func(worker int, want *fpregs.Regs) fpResult) (total fpResult, ok bool) {
-	results := make(chan fpResult, fpWorkers)
-	for w := 0; w < fpWorkers; w++ {
+func fpRun(name string, workers int, seedBase uint64, body func(worker int, want *fpregs.Regs) fpResult) (total fpResult, ok bool) {
+	results := make(chan fpResult, workers)
+	for w := 0; w < workers; w++ {
 		go func(w int) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
@@ -90,7 +101,7 @@ func fpRun(name string, seedBase uint64, body func(worker int, want *fpregs.Regs
 		}(w)
 	}
 	ok = true
-	for w := 0; w < fpWorkers; w++ {
+	for w := 0; w < workers; w++ {
 		r := <-results
 		total.calls += r.calls
 		total.gaps += r.gaps
@@ -147,7 +158,7 @@ func fpCasePreempt() bool {
 		}
 		goDone <- rounds
 	}()
-	total, ok := fpRun("preempt", 0x10, func(_ int, want *fpregs.Regs) fpResult {
+	total, ok := fpRun("preempt", fpWorkers, 0x10, func(_ int, want *fpregs.Regs) fpResult {
 		return fpSpin(want, fpSpinFor)
 	})
 	stop.Store(true)
@@ -174,7 +185,7 @@ func fpCasePreempt() bool {
 func fpCaseFault() bool {
 	const size = fpFaultPages * 4096
 	var firstNs, againNs atomic.Int64
-	_, ok := fpRun("fault", 0x20, func(_ int, want *fpregs.Regs) fpResult {
+	_, ok := fpRun("fault", fpWorkers, 0x20, func(_ int, want *fpregs.Regs) fpResult {
 		base, err := mem.Mmap(0, size, syscall.PROT_READ|syscall.PROT_WRITE,
 			syscall.MAP_PRIVATE|0x20 /* MAP_ANONYMOUS */)
 		if err != nil {
@@ -210,7 +221,7 @@ func fpCaseFault() bool {
 // registers loaded. getpid returns at once; sched_yield switches to another
 // thread, which here is another worker with other values in the registers.
 func fpCaseSyscall() bool {
-	_, ok := fpRun("syscall", 0x30, func(_ int, want *fpregs.Regs) fpResult {
+	_, ok := fpRun("syscall", fpWorkers, 0x30, func(_ int, want *fpregs.Regs) fpResult {
 		r := fpregs.Hold(want, fpregs.Syscall, fpGetpidCalls, syscall.SYS_GETPID)
 		if r.BadStep != 0 {
 			return fpResult{fail: fpDescribe("getpid", want, &r)}
@@ -229,10 +240,19 @@ func fpCaseSyscall() bool {
 	return true
 }
 
-// fpCaseSignal: every worker spins with its registers loaded while another
-// thread sends it a signal whose handler overwrites every one of those
-// registers. After the handler returns the worker must see its own values.
-// The handler counts its runs; no run means nothing was tested.
+// fpCaseSignal: every worker, with its registers loaded, sends itself a
+// signal and then sleeps for a moment, over and over. The handler overwrites
+// every one of those registers and counts its runs. After each sleep the
+// worker must see its own values, whether or not the handler ran in between.
+// No handler run at all means nothing was tested, and fails.
+//
+// Why the sleep: the kernel delivers a pending signal only when it switches
+// the thread in from the timer path, from thread 0's yield or onto an idle
+// CPU, not when another thread's system call switches it in and not while it
+// keeps running. A thread that spins is, on a busy machine, nearly always
+// switched in by another thread's system call: with two spinning workers and
+// a third thread sending 5288 signals in 8 s, the handler ran 0 times. A
+// thread that sleeps is often picked up by an idle CPU when it wakes.
 func fpCaseSignal() bool {
 	if !fpregs.SignalCase {
 		sys.UartWriteString(fpTag + "SKIP signal: no handler for this architecture\n")
@@ -246,51 +266,36 @@ func fpCaseSignal() bool {
 	defer restore()
 
 	pid, _, _ := syscall.RawSyscall(syscall.SYS_GETPID, 0, 0, 0)
-	var tids [fpWorkers]atomic.Uintptr
-	var stop atomic.Bool
-	sent := make(chan uint64, 1)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		var n uint64
-		for !stop.Load() {
-			for w := range tids {
-				if tid := tids[w].Load(); tid != 0 {
-					if r, _, e := syscall.RawSyscall(syscall.SYS_TGKILL, pid, tid,
-						uintptr(fpregs.TestSignal)); e == 0 && int64(r) == 0 {
-						n++
-					}
-				}
-			}
-			time.Sleep(time.Millisecond)
-		}
-		sent <- n
-	}()
-
 	before := fpregs.SignalsHandled()
-	_, ok := fpRun("signal", 0x40, func(w int, want *fpregs.Regs) fpResult {
+	total, ok := fpRun("signal", fpSignalWorkers, 0x40, func(_ int, want *fpregs.Regs) fpResult {
 		tid, _, _ := syscall.RawSyscall(syscall.SYS_GETTID, 0, 0, 0)
-		tids[w].Store(tid)
-		r := fpSpin(want, fpSpinFor)
-		// No more signals for this thread: it goes back to running Go code.
-		tids[w].Store(0)
-		return r
+		// On the heap: the probe gets its address as a number, and a
+		// goroutine stack can move.
+		args := &fpregs.RaiseArgs{PID: uint64(pid), TID: uint64(tid),
+			Sig: uint64(fpregs.TestSignal), Nsec: fpSignalSleepNs}
+		var res fpResult
+		start := time.Now()
+		for time.Since(start) < fpSignalFor && fpregs.SignalsHandled()-before < fpSignalWant {
+			r := fpregs.Hold(want, fpregs.Raise, fpSignalBatch, uintptr(unsafe.Pointer(args)))
+			res.calls += fpSignalBatch
+			if r.BadStep != 0 {
+				res.fail = fpDescribe("raise", want, &r)
+				break
+			}
+		}
+		runtime.KeepAlive(args)
+		return res
 	})
-	stop.Store(true)
-	nSent := <-sent
-	// A signal sent just before its worker finished may still be pending;
-	// let it be delivered while the handler is still installed.
-	time.Sleep(20 * time.Millisecond)
 	handled := fpregs.SignalsHandled() - before
 	if !ok {
 		return false
 	}
 	if handled == 0 {
-		sys.UartWriteString(fpTag + "FAIL signal: handler never ran (sent=" +
-			sys.Itoa(int64(nSent)) + "), so nothing was tested\n")
+		sys.UartWriteString(fpTag + "FAIL signal: handler never ran (raised=" +
+			sys.Itoa(int64(total.calls)) + "), so nothing was tested\n")
 		return false
 	}
-	sys.UartWriteString(fpTag + "PASS signal workers=" + sys.Itoa(fpWorkers) +
-		" sent=" + sys.Itoa(int64(nSent)) + " handled=" + sys.Itoa(int64(handled)) + "\n")
+	sys.UartWriteString(fpTag + "PASS signal workers=" + sys.Itoa(fpSignalWorkers) +
+		" raised=" + sys.Itoa(int64(total.calls)) + " handled=" + sys.Itoa(int64(handled)) + "\n")
 	return true
 }

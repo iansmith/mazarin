@@ -54,6 +54,8 @@ step:
 	BEQ	fault
 	CMP	$2, R21
 	BEQ	sys
+	CMP	$3, R21
+	BEQ	raise
 	MOVD	R23, R1
 	MRS	CNTVCT_EL0, R2
 spin:
@@ -81,6 +83,18 @@ sys:
 	MOVD	$0, R3
 	MOVD	$0, R4
 	MOVD	$0, R5
+	SVC
+	B	check
+raise:
+	// R23 -> RaiseArgs: pid, tid, sig, then a timespec.
+	MOVD	0(R23), R0
+	MOVD	8(R23), R1
+	MOVD	16(R23), R2
+	MOVD	$131, R8	// tgkill
+	SVC
+	ADD	$24, R23, R0
+	MOVD	$0, R1
+	MOVD	$101, R8	// nanosleep
 	SVC
 check:
 	FSTPQ	(F0, F1), 0(R20)

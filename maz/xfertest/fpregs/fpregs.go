@@ -30,7 +30,18 @@ const (
 	Fault Mode = 1
 	// Syscall makes system call number arg with no arguments.
 	Syscall Mode = 2
+	// Raise sends the calling thread a signal and then sleeps: arg is the
+	// address of a RaiseArgs.
+	Raise Mode = 3
 )
+
+// RaiseArgs is what one Raise step does: tgkill(PID, TID, Sig), then
+// nanosleep of Sec seconds and Nsec nanoseconds. The assembly reads the
+// fields by offset.
+type RaiseArgs struct {
+	PID, TID, Sig uint64
+	Sec, Nsec     int64
+}
 
 // Result is what one Hold call saw.
 type Result struct {

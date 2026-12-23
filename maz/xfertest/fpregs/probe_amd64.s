@@ -49,6 +49,8 @@ step:
 	JEQ	fault
 	CMPQ	BX, $2
 	JEQ	sys
+	CMPQ	BX, $3
+	JEQ	raise
 	MOVQ	arg+32(FP), SI
 	RDTSC
 	SHLQ	$32, DX
@@ -80,6 +82,20 @@ sys:
 	XORQ	DI, DI
 	XORQ	SI, SI
 	XORQ	DX, DX
+	SYSCALL
+	JMP	check
+raise:
+	// arg -> RaiseArgs: pid, tid, sig, then a timespec.
+	MOVQ	arg+32(FP), CX
+	MOVQ	0(CX), DI
+	MOVQ	8(CX), SI
+	MOVQ	16(CX), DX
+	MOVQ	$234, AX	// tgkill
+	SYSCALL
+	MOVQ	arg+32(FP), DI
+	ADDQ	$24, DI
+	XORQ	SI, SI
+	MOVQ	$35, AX	// nanosleep
 	SYSCALL
 check:
 	MOVOU	X0, 0(R13)
