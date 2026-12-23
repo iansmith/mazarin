@@ -212,6 +212,17 @@ vars:
   # smoke test. Production plugin Taskfiles feed this into mazlink via
   # -dlopen-host-packages.
   DLOPEN_HOST_POLICY: mazlink-patches/policy/dlopen-host-packages.txt
+  # How a plugin host and a plugin are linked: mazlink in place of the stock
+  # linker, internal linking, and the policy file. Every host and plugin
+  # task uses one of the two *_LINK_FLAGS and writes none of this itself.
+  # The policy path appears twice on purpose. The linker reads the file;
+  # the wrapper hashes it into the link tool's ID, because cmd/go caches a
+  # link on the -ldflags STRING and would reuse every cached link after an
+  # edit to the file (MAZ-256). The wrapper refuses a link whose two paths
+  # differ.
+  MAZ_TOOLEXEC: '-toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}} -policy={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
+  MAZ_HOST_LINK_FLAGS: '{{.MAZ_TOOLEXEC}} "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
+  MAZ_PLUGIN_LINK_FLAGS: '{{.MAZ_TOOLEXEC}} "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
   # Cross-compiled variants used inside the container smoke test. Docker on
   # Apple Silicon defaults to linux/arm64; linux/amd64 is built for completeness
   # (and for running under `--platform linux/amd64` emulation when needed).

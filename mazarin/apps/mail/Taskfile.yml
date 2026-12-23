@@ -24,8 +24,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.MAIL_MAZ}} ./mazarin/apps/mail
       - '{{.GO}} tool go-echo "mail.maz ready at {{.MAIL_MAZ}}"'
 
@@ -52,7 +51,6 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.MAIL_MAZ_AMD64}} ./mazarin/apps/mail
       - '{{.GO}} tool go-echo "mail.maz (x86_64) ready at {{.MAIL_MAZ_AMD64}}"'

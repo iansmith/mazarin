@@ -30,8 +30,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.PROTOCOL_HTTP_MAZ}} ./maz/protocol-http
       - '{{.GO}} tool go-echo "protocol-http.maz ready at {{.PROTOCOL_HTTP_MAZ}}"'
 
@@ -58,7 +57,6 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.PROTOCOL_HTTP_MAZ_AMD64}} ./maz/protocol-http
       - '{{.GO}} tool go-echo "protocol-http.maz (x86_64) ready at {{.PROTOCOL_HTTP_MAZ_AMD64}}"'

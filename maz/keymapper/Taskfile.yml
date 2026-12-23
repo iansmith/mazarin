@@ -24,8 +24,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.KEYMAPPER_MAZ}} ./maz/keymapper
       - '{{.GO}} tool go-echo "keymapper.maz ready at {{.KEYMAPPER_MAZ}}"'
 
@@ -52,8 +51,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.KEYMAPPER_MAZ_AMD64}} ./maz/keymapper
       - '{{.GO}} tool go-echo "keymapper.maz (x86_64) ready at {{.KEYMAPPER_MAZ_AMD64}}"'
 

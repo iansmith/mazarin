@@ -25,8 +25,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.LINUX_MAZ}} ./maz/linux
       - '{{.GO}} tool go-echo "linux.maz ready at {{.LINUX_MAZ}}"'
 
@@ -54,8 +53,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.LINUX_MAZ_AMD64}} ./maz/linux
       - '{{.GO}} tool go-echo "linux.maz (x86_64) ready at {{.LINUX_MAZ_AMD64}}"'
 
