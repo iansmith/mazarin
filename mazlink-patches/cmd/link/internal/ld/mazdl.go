@@ -310,8 +310,12 @@ func abi0NeedsSuffix(ldr *loader.Loader, name string, wasText map[loader.Sym]boo
 // lacks a package the host's has would link its own copy of that
 // package (for mazdl: a second, empty module table) and not list it.
 //
-// The fingerprint depends on build tags and overlays, so host and
-// plugins must compile the policy packages the same way.
+// A fingerprint depends on build tags, overlays and, for packages
+// outside GOROOT, the absolute path of their sources (export data
+// records file positions; the compiler writes GOROOT files as
+// $GOROOT/... and everything else as an absolute name unless -trimpath
+// is given, which this build does not use). So host and plugins must
+// compile the policy packages the same way, from one tree at one path.
 const (
 	mazdlABIStampSym   = "mazlink.abistamp"
 	mazdlABIStampMagic = "mazlink-abi-2"

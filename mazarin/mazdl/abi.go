@@ -26,6 +26,13 @@ import (
 // stamp with the same fingerprint. The host may carry packages the
 // plugin does not use.
 //
+// A fingerprint is a hash of the package's export data, which records
+// source positions. For a package outside GOROOT those are absolute
+// file names (GOROOT files are recorded as $GOROOT/...), so the same
+// sources built in another directory give another fingerprint for
+// mazdl, mazhost and fsclient. Host and plugins therefore have to be
+// built from one tree at one path; the mismatch error says so.
+//
 // The policy has to match as well as the packages: a plugin linked with
 // a policy that lacks a package the host's has would carry its own copy
 // of that package, with its own state, and would not list it.
@@ -143,7 +150,7 @@ func checkABI(filename string, relocBase, loLoad, hiLoad uintptr, dynsyms []elf.
 			return errorf("Open", filename, "", "plugin was built against host package %s, which this host does not carry", pkg)
 		}
 		if hostFP != fp {
-			return errorf("Open", filename, "", "plugin was built against a different version of host package %s (plugin %s, host %s)", pkg, fp, hostFP)
+			return errorf("Open", filename, "", "plugin was built against a different version of host package %s (plugin %s, host %s); host and plugins must be built from the same sources, in the same tree at the same path, with the same overlay and tags", pkg, fp, hostFP)
 		}
 	}
 	return nil
