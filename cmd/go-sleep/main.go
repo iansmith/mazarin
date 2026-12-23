@@ -52,6 +52,9 @@ func main() {
 	time.Sleep(duration)
 }
 
+// waitsForever is not written yet.
+func waitsForever(s string) (bool, error) { return false, nil }
+
 func parseDuration(s string) (time.Duration, error) {
 	// Bare unit suffix with no number (e.g., "s" from empty TIMEOUT= expansion)
 	// means wait forever (duration 0).
