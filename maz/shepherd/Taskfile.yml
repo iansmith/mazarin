@@ -22,8 +22,7 @@ tasks:
       - |
         CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
-          -overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}} \
-          -tags mazhost \
+          {{.MAZ_ABI_FLAGS}} \
           "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
           -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
           "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
@@ -51,8 +50,7 @@ tasks:
       - |
         CGO_ENABLED=0 GOARCH=amd64 GOOS=linux \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
-          -overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}} \
-          -tags mazhost \
+          {{.MAZ_ABI_FLAGS}} \
           "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
           -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
           "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
