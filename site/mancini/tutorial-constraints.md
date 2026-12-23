@@ -783,6 +783,7 @@ tasks:
     sources:
       - 'maz/demo/**/*'
       - 'mazarin/**/*.go'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.BUILD_DIR}}/demo.elf'
     cmds:
@@ -795,6 +796,11 @@ The critical dependency is `:mancini:compile-constraints` — this runs the
 `compile-constraints` tool on all `.vgo` files (including your new
 `average_y.vgo`) and generates the `.vbc.go` bytecode files before
 compilation.
+
+`{{.BUILD_MODE_STAMP}}` is in `sources` because the command uses
+`{{.GCFLAGS}}`: the file records whether this is a `DEBUG=1` build, so
+switching DEBUG on or off rebuilds the demo. It is written by a task that
+`:check-env` depends on, so keep that dependency.
 
 You also need to:
 

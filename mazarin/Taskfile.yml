@@ -8,8 +8,12 @@ tasks:
   # only on content change, so downstream fingerprints stay stable.
   userspace-overlay:
     run: once
-    desc: Generate runtime overlay JSON for userspace programs
-    deps: [':build-dir']
+    desc: Generate what every userspace build needs - the runtime overlay JSON and the constraint bytecode
+    # Most userspace programs import mazarin/mancini, whose *.vbc.go files are
+    # generated and partly untracked. Every userspace build depends on this
+    # task, so the dependency is here and not in each of them; without it the
+    # first build of a fresh checkout races the generator and fails.
+    deps: [':build-dir', ':mancini:compile-constraints']
     cmds:
       - '{{.GO}} tool gen-overlay -type userspace -patches {{.USERSPACE_OVERLAY_DIR}} -o {{.USERSPACE_OVERLAY_JSON}}'
 

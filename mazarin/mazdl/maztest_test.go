@@ -77,7 +77,7 @@ func (mt *mazTools) run(t *testing.T, dir string, l link) (out string, log strin
 	out = filepath.Join(dir, l.pkg+"-"+l.arch)
 	// Host and plugin compile the host-resident packages the same way
 	// (same overlay, same tags); the ABI stamp check depends on it.
-	args := []string{"build", "-toolexec=" + mt.toolexec + " " + mt.mazlink,
+	args := []string{"build", "-toolexec=" + mt.toolexec + " " + mt.mazlink + " -policy=" + policy,
 		"-overlay=" + overlay, "-tags", "mazhost"}
 	if l.host {
 		args = append(args,

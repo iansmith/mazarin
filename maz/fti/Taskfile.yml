@@ -18,6 +18,7 @@ tasks:
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.FTI_MAZ}}'
     cmds:
@@ -27,8 +28,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.FTI_MAZ}} ./maz/fti
       - '{{.GO}} tool go-echo "fti.maz ready at {{.FTI_MAZ}}"'
 
@@ -49,6 +49,7 @@ tasks:
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.FTI_MAZ_AMD64}}'
     cmds:
@@ -58,7 +59,6 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.FTI_MAZ_AMD64}} ./maz/fti
       - '{{.GO}} tool go-echo "fti.maz (x86_64) ready at {{.FTI_MAZ_AMD64}}"'

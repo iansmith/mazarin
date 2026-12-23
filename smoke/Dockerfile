@@ -1,4 +1,9 @@
-FROM golang:1.26.2-alpine
+# GO_VERSION comes from the mazlink-smoke-image tasks in the root Taskfile:
+# the version of the Go that built the mazlink and mazgo under test. It has
+# no default on purpose, so a bare `docker build smoke` fails instead of
+# building an image whose Go the tools refuse.
+ARG GO_VERSION
+FROM golang:${GO_VERSION}-alpine
 
 # gcc + musl-dev: needed to build the host program, which imports "plugin"
 # (stdlib plugin package uses dlopen via cgo). binutils-gold because Go's

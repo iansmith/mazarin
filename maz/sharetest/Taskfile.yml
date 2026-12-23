@@ -16,6 +16,7 @@ tasks:
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.SHARETEST_MAZ}}'
     cmds:
@@ -25,8 +26,7 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.SHARETEST_MAZ}} ./maz/sharetest
       - '{{.GO}} tool go-echo "sharetest.maz ready at {{.SHARETEST_MAZ}}"'
 
@@ -45,6 +45,7 @@ tasks:
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.SHARETEST_MAZ_AMD64}}'
     cmds:
@@ -54,7 +55,6 @@ tasks:
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
           {{.MAZ_ABI_FLAGS}} \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
           {{.GCFLAGS}} -o {{.SHARETEST_MAZ_AMD64}} ./maz/sharetest
       - '{{.GO}} tool go-echo "sharetest.maz (x86_64) ready at {{.SHARETEST_MAZ_AMD64}}"'
