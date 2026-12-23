@@ -77,11 +77,10 @@ func applySymbolRelocs(base uintptr, rela []byte, syms []elf.Symbol) error {
 		if sym.Section != elf.SHN_UNDEF {
 			symAddr = base + uintptr(sym.Value)
 		} else {
-			addr, ok := resolveImport(sym.Name)
-			if !ok {
+			var ok bool
+			if symAddr, ok = resolveImport(sym.Name); !ok {
 				return errorf("Open", "", sym.Name, "unresolved symbol (reloc type %v at 0x%x)", rt, rOffset)
 			}
-			symAddr = addr
 		}
 		target := base + uintptr(rOffset)
 

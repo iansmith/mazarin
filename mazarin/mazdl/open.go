@@ -272,8 +272,16 @@ func elfSoname(_ *elf.File, filename string) string {
 	return filename
 }
 
+// The permission bitfield that phdrPerms builds and each platform's
+// mprotectSegment decodes.
+const (
+	segPermR uint8 = 1 << 0
+	segPermW uint8 = 1 << 1
+	segPermX uint8 = 1 << 2
+)
+
 // phdrPerms converts an ELF p_flags value (PF_R/PF_W/PF_X bits) into
-// the mmap_linux.go permission bitfield (segPermR/W/X).
+// the segPermR/W/X permission bitfield.
 func phdrPerms(flags elf.ProgFlag) uint8 {
 	var p uint8
 	if flags&elf.PF_R != 0 {

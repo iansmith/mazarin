@@ -22,9 +22,3 @@ func reserveAndMap(totalLen uintptr) (uintptr, error) {
 // mprotectSegment does nothing: the tests read the bound image back and
 // darwin refuses to make an ordinary anonymous mapping executable.
 func mprotectSegment(base, length uintptr, perms uint8) error { return nil }
-
-const (
-	segPermR uint8 = 1 << 0
-	segPermW uint8 = 1 << 1
-	segPermX uint8 = 1 << 2
-)

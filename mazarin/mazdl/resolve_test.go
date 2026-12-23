@@ -13,19 +13,15 @@ func TestImportDoesNotBindAcrossCallingConventions(t *testing.T) {
 	defer modulesMu.Unlock()
 	saved := modules
 	defer func() { modules = saved }()
-	modules = map[string]*Handle{hostSoname: {soname: hostSoname, exports: map[string]uintptr{
+	exports := map[string]uintptr{
 		"pkg.both":           0x1000,
 		"pkg.both.abi0":      0x2000,
 		"pkg.stackonly.abi0": 0x3000,
 		"pkg.regonly":        0x4000,
-	}}}
+	}
+	modules = map[string]*Handle{hostSoname: {soname: hostSoname, exports: exports}}
 
-	for name, want := range map[string]uintptr{
-		"pkg.both":           0x1000,
-		"pkg.both.abi0":      0x2000,
-		"pkg.stackonly.abi0": 0x3000,
-		"pkg.regonly":        0x4000,
-	} {
+	for name, want := range exports {
 		if got, ok := resolveImport(name); !ok || got != want {
 			t.Errorf("resolveImport(%q) = %#x, %v; want %#x", name, got, ok, want)
 		}
