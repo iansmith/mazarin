@@ -243,7 +243,7 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 		if wasText {
 			rewrittenText[i] = true
 			if ldr.SymVersion(i) == sym.SymVerABI0 {
-				if alt := ldr.Lookup(extname, sym.SymVerABIInternal); alt != 0 && (ldr.SymType(alt).IsText() || rewrittenText[alt]) {
+				if abi0NeedsSuffix(ldr, extname, rewrittenText) {
 					extname += ".abi0"
 				}
 			}
@@ -265,6 +265,17 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 	dynlib = append(dynlib, mazdlHostTag)
 	emitABIStamp(ctxt, p)
 	return converted
+}
+
+// abi0NeedsSuffix reports whether the ABI0 text symbol called name is
+// spelled name+".abi0" in a dynamic symbol table: it is exactly when an
+// ABIInternal text symbol of the same name exists. A host's exports and
+// a plugin's imports must be named by this one rule, since mazdl binds
+// by exact name. wasText holds symbols that were text before
+// rewriteHostSymsAsDynimport converted them; a host link passes nil.
+func abi0NeedsSuffix(ldr *loader.Loader, name string, wasText map[loader.Sym]bool) bool {
+	alt := ldr.Lookup(name, sym.SymVerABIInternal)
+	return alt != 0 && (ldr.SymType(alt).IsText() || wasText[alt])
 }
 
 // The ABI stamp.
@@ -420,7 +431,7 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 		// a plugin's imports by the same rule, and mazdl binds by exact
 		// name.
 		if st.IsText() && ldr.SymVersion(i) == sym.SymVerABI0 {
-			if alt := ldr.Lookup(name, sym.SymVerABIInternal); alt != 0 && ldr.SymType(alt).IsText() {
+			if abi0NeedsSuffix(ldr, name, nil) {
 				// Both variants present. Rename this one with the .abi0
 				// suffix so the ABIInternal copy keeps the plain name.
 				ldr.SetSymExtname(i, name+".abi0")
