@@ -17,7 +17,7 @@
 #   QEMU_X86_64=/path/to/qemu-system-x86_64  # QEMU x86_64 for diplomat
 #   OVMF=/path/to/edk2-x86_64-code.fd     # OVMF firmware for diplomat
 #   GOTOOLCHAIN=auto                      # Required
-#   DEBUG=1                               # Optional: disable optimizations
+#   DEBUG=1                               # Optional: debug build of userspace (-N -l)
 
 version: '3'
 
@@ -98,9 +98,26 @@ vars:
   # If the constant changes, check-env will fail with a clear error message.
   KMAZARIN_LOAD_ADDR: "0x45800000"
 
-  # Debug build: disable optimizations and inlining
-  # Usage: DEBUG=1 task kmazarin-arm64
-  GCFLAGS: '{{if eq .DEBUG "1"}}-gcflags=all=-N -l{{end}}'
+  # Debug build: DEBUG=1 turns off optimization and inlining (-N -l) in
+  # userspace. The kernel stays optimized; kmazarin/Taskfile.yml says why.
+  # Usage: DEBUG=1 task all
+  # DEBUG applies to all of userspace, not to one target. -N -l changes what
+  # the compiler exports for the host-resident packages, so a plugin host and
+  # its plugins must be built the same way; mazdl refuses a plugin whose ABI
+  # stamp differs from its host's.
+  #
+  # Each value is ONE quoted argument. Unquoted, "-gcflags=all=-N -l" reaches
+  # the go command as two arguments and it rejects "-l" (MAZ-256).
+  #
+  # GCFLAGS is for full ELFs and plugins. A plugin host has its own value.
+  GCFLAGS: '{{if eq .DEBUG "1"}}"-gcflags=all=-N -l"{{end}}'
+  # A plugin host is compiled with -dynlink. It cannot also take GCFLAGS:
+  # when two -gcflags match a package the go command uses the last one, and
+  # -dynlink would be dropped in debug mode. So the host's flags are one value.
+  MAZ_HOST_COMPILE_FLAGS: '"-gcflags=all=-dynlink{{if eq .DEBUG "1"}} -N -l{{end}}" "-asmflags=all=-dynlink"'
+  # Records whether this is a debug build. Every task that compiles with
+  # GCFLAGS or MAZ_HOST_COMPILE_FLAGS lists it as a source; see build-mode.
+  BUILD_MODE_STAMP: '{{.BUILD_DIR}}/build-mode.txt'
 
   # Output files
   KMAZARIN_ELF: '{{.BUILD_DIR}}/kmazarin.elf'
@@ -212,6 +229,17 @@ vars:
   # smoke test. Production plugin Taskfiles feed this into mazlink via
   # -dlopen-host-packages.
   DLOPEN_HOST_POLICY: mazlink-patches/policy/dlopen-host-packages.txt
+  # How a plugin host and a plugin are linked: mazlink in place of the stock
+  # linker, internal linking, and the policy file. Every host and plugin
+  # task uses one of the two *_LINK_FLAGS and writes none of this itself.
+  # The policy path appears twice on purpose. The linker reads the file;
+  # the wrapper hashes it into the link tool's ID, because cmd/go caches a
+  # link on the -ldflags STRING and would reuse every cached link after an
+  # edit to the file (MAZ-256). The wrapper refuses a link whose two paths
+  # differ.
+  MAZ_TOOLEXEC: '-toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}} -policy={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
+  MAZ_HOST_LINK_FLAGS: '{{.MAZ_TOOLEXEC}} "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
+  MAZ_PLUGIN_LINK_FLAGS: '{{.MAZ_TOOLEXEC}} "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
   # Cross-compiled variants used inside the container smoke test. Docker on
   # Apple Silicon defaults to linux/arm64; linux/amd64 is built for completeness
   # (and for running under `--platform linux/amd64` emulation when needed).
@@ -227,9 +255,25 @@ tasks:
   # Environment and Version Checks
   # ===========================================================================
 
+  # Task fingerprints a task's sources, not its variables. Without this file
+  # `DEBUG=1 task all` after a normal `task all` (or the reverse) finds every
+  # task up to date and builds nothing, or rebuilds only the targets whose
+  # sources happened to change and leaves a tree that mixes the two modes.
+  # Always runs; the tasks that list the file checksum it, so rewriting the
+  # same text rebuilds nothing. check-env depends on it and every build task
+  # depends on check-env, so the file is current before any of them is judged.
+  build-mode:
+    run: once
+    desc: Record the build mode (DEBUG) in build/build-mode.txt
+    deps: [build-dir]
+    cmds:
+      - '{{.GO}} tool go-echo -o {{.BUILD_MODE_STAMP}} "debug={{if eq .DEBUG "1"}}1{{else}}0{{end}}"'
+    silent: true
+
   check-env:
     run: once
     desc: Verify GO, QEMU, GOTOOLCHAIN, and tool versions
+    deps: [build-mode]
     cmds:
       # Check GOTOOLCHAIN
       - '{{.GO}} tool go-env -check GOTOOLCHAIN=auto -msg "GOTOOLCHAIN must be ''auto''. Run: export GOTOOLCHAIN=auto"'
@@ -304,7 +348,9 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
+    # Every task that builds from the mazlink overlay (this one, mazgo-build
+    # and the four linux cross-builds) uses this list through the alias.
+    sources: &mazlink_overlay_sources
       # The overlay JSON only maps stock paths to patch paths, so it does not
       # change when an already-listed patch file's CONTENT changes — fingerprint
       # the patch tree too or edits to existing patches never trigger a rebuild.
@@ -324,8 +370,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZGO_BIN}}'
     cmds:
@@ -353,8 +398,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZLINK_BIN_LINUX_AMD64}}'
     cmds:
@@ -368,8 +412,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZGO_BIN_LINUX_AMD64}}'
     cmds:
@@ -383,8 +426,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZLINK_BIN_LINUX_ARM64}}'
     cmds:
@@ -398,8 +440,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZGO_BIN_LINUX_ARM64}}'
     cmds:
@@ -411,21 +452,30 @@ tasks:
     cmds:
       - '{{.GO}} tool go-rm -f {{.MAZLINK_BIN}} {{.MAZGO_BIN}} {{.MAZLINK_BIN_LINUX_AMD64}} {{.MAZGO_BIN_LINUX_AMD64}} {{.MAZLINK_BIN_LINUX_ARM64}} {{.MAZGO_BIN_LINUX_ARM64}} {{.MAZLINK_OVERLAY_JSON}}'
 
+  # The container's Go must be the Go that built bin/mazlink.linux-* and
+  # bin/mazgo.linux-*: the smoke test runs them against the container's
+  # GOROOT and its compile tool, and they refuse another version. So the
+  # image tag is not written down anywhere; it is the version of the go
+  # command these tasks run, which under GOTOOLCHAIN=auto is go.mod's
+  # toolchain line (or the local Go, if that is newer).
+  #
+  # No sources: the version can change with no file in smoke/ changing.
+  # docker build runs every time and its own layer cache makes that cheap.
   mazlink-smoke-image:
     run: once
-    desc: Build mazlink-smoke Docker image (alpine + go 1.26.2 + gcc) for host arch
-    sources:
-      - smoke/Dockerfile
+    desc: Build mazlink-smoke Docker image (alpine + the go.mod toolchain's Go + gcc) for host arch
+    vars: &smoke_image_vars
+      SMOKE_GO_VERSION:
+        sh: '{{.GO}} env GOVERSION'
     cmds:
-      - docker build -t mazlink-smoke:latest smoke
+      - docker build --build-arg GO_VERSION={{trimPrefix "go" .SMOKE_GO_VERSION}} -t mazlink-smoke:latest smoke
 
   mazlink-smoke-image-amd64:
     run: once
     desc: Build mazlink-smoke Docker image for linux/amd64 (runs under QEMU on arm64 hosts)
-    sources:
-      - smoke/Dockerfile
+    vars: *smoke_image_vars
     cmds:
-      - docker build --platform linux/amd64 -t mazlink-smoke:amd64 smoke
+      - docker build --platform linux/amd64 --build-arg GO_VERSION={{trimPrefix "go" .SMOKE_GO_VERSION}} -t mazlink-smoke:amd64 smoke
 
   # elf-diff binaries — cross-compiled per target arch for the container smoke
   # test. Used to compare plugin.so (stock cgo reference) against plugin.maz
@@ -1000,7 +1050,7 @@ tasks:
     deps: [check-env, 'kmazarin:arm64']
     cmds:
       - '{{.GO}} tool go-echo "Running tests..."'
-      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/'
+      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/ ./cmd/mazgo-toolexec/'
       # Every package under kmazarin/ that has _test.go files, whole: no -run
       # filter. kmazarin/testpkgs fails this task when a package with tests is
       # missing from this line (MAZ-254), so add a new one here. './kmazarin/...'

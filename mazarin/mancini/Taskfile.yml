@@ -10,6 +10,7 @@ tasks:
       - '{{.GO}} build ./mazarin/mancini/...'
 
   compile-constraints:
+    run: once
     desc: Compile .vgo constraint source files to .vbc.go bytecode
     sources:
       - 'mazarin/mancini/*.vgo'

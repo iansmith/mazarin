@@ -23,6 +23,7 @@ tasks:
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.NET_ELF}}'
     cmds:
@@ -31,10 +32,9 @@ tasks:
         CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           {{.MAZ_ABI_FLAGS}} \
-          "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
-          {{.GCFLAGS}} -o {{.NET_ELF}} ./maz/net
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
+          {{.MAZ_HOST_LINK_FLAGS}} \
+          -o {{.NET_ELF}} ./maz/net
       - '{{.GO}} tool go-echo "Net ARM64 built at {{.NET_ELF}}"'
 
   x86_64:
@@ -52,6 +52,7 @@ tasks:
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.NET_AMD64_ELF}}'
     cmds:
@@ -60,8 +61,7 @@ tasks:
         CGO_ENABLED=0 GOARCH=amd64 GOOS=linux \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           {{.MAZ_ABI_FLAGS}} \
-          "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
-          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
-          "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
-          {{.GCFLAGS}} -o {{.NET_AMD64_ELF}} ./maz/net
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
+          {{.MAZ_HOST_LINK_FLAGS}} \
+          -o {{.NET_AMD64_ELF}} ./maz/net
       - '{{.GO}} tool go-echo "Net x86_64 built at {{.NET_AMD64_ELF}}"'

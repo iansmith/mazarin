@@ -22,6 +22,11 @@ tasks:
     cmds:
       - '{{.GO}} tool gen-overlay -type kmazarin-amd64 -patches {{.RUNTIME_PATCHES_DIR}} -o {{.KMAZARIN_AMD64_OVERLAY_JSON}}'
 
+  # The kernel does not take GCFLAGS: DEBUG=1 leaves it optimized. Its
+  # nosplit call chains (exception vectors, syscall entry, page-fault
+  # handlers) are sized for optimized, inlined code. With -N, with -l, or
+  # with both, the linker refuses the kernel on both architectures:
+  # "nosplit stack over 792 byte limit" (MAZ-256).
   arm64:
     desc: Build kmazarin kernel (ARM64)
     run: once
@@ -59,7 +64,7 @@ tasks:
       - '{{.GO}} tool go-echo "Auditing arm64 ThreadContext save/restore consistency (frameaudit)..."'
       - '{{.GO}} tool frameaudit -struct {{.ROOT_DIR}}/kmazarin/kmazarin/thread_context_arm64.go -prefix ThreadContext -go {{.ROOT_DIR}}/kmazarin/kmazarin/save_context_arm64.go -asm {{.ROOT_DIR}}/kmazarin/kmazarin/exceptions_arm64.s -dsl {{.ROOT_DIR}}/kmazarin/kmazarin/frame_dsl_arm64.h -list CTX_RESTORE_TO_FRAME'
       - '{{.GO}} tool go-echo "Building kmazarin kernel (static Go binary at {{.KMAZARIN_LOAD_ADDR}})..."'
-      - 'CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} {{.GO}} build -tags mazhost -overlay={{.ROOT_DIR}}/{{.KMAZARIN_OVERLAY_JSON}} {{.GCFLAGS}} -ldflags="-checklinkname=0 -T {{.KMAZARIN_LOAD_ADDR}}" -o {{.KMAZARIN_ELF}} ./kmazarin/kmazarin'
+      - 'CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} {{.GO}} build -tags mazhost -overlay={{.ROOT_DIR}}/{{.KMAZARIN_OVERLAY_JSON}} -ldflags="-checklinkname=0 -T {{.KMAZARIN_LOAD_ADDR}}" -o {{.KMAZARIN_ELF}} ./kmazarin/kmazarin'
       - '{{.GO}} tool go-echo "Fixing kmazarin ELF for QEMU compatibility..."'
       - '{{.GO}} tool fix-go-elf {{.KMAZARIN_ELF}}'
       - '{{.GO}} tool go-echo "Relocating kmazarin to high memory (0xFFFFFFFF41800000)..."'
@@ -110,7 +115,7 @@ tasks:
       - '{{.GO}} tool go-echo "Auditing amd64 ThreadContext save/restore consistency (frameaudit)..."'
       - '{{.GO}} tool frameaudit -struct {{.ROOT_DIR}}/kmazarin/kmazarin/thread_context_amd64.go -prefix ThreadContext -go {{.ROOT_DIR}}/kmazarin/kmazarin/save_context_amd64.go -asm {{.ROOT_DIR}}/kmazarin/kmazarin/abi_stubs_amd64.s,{{.ROOT_DIR}}/kmazarin/kmazarin/exceptions_amd64.s -dsl {{.ROOT_DIR}}/kmazarin/kmazarin/frame_dsl_amd64.h -list CTX_GPRS'
       - '{{.GO}} tool go-echo "Building kmazarin kernel for x86_64 (static Go binary at {{.KMAZARIN_LOAD_ADDR}})..."'
-      - 'CGO_ENABLED=0 GOARCH=amd64 GOOS=linux {{.GO}} build -tags mazhost -overlay={{.ROOT_DIR}}/{{.KMAZARIN_AMD64_OVERLAY_JSON}} {{.GCFLAGS}} -ldflags="-checklinkname=0 -T {{.KMAZARIN_LOAD_ADDR}}" -o {{.KMAZARIN_AMD64_ELF}} ./kmazarin/kmazarin'
+      - 'CGO_ENABLED=0 GOARCH=amd64 GOOS=linux {{.GO}} build -tags mazhost -overlay={{.ROOT_DIR}}/{{.KMAZARIN_AMD64_OVERLAY_JSON}} -ldflags="-checklinkname=0 -T {{.KMAZARIN_LOAD_ADDR}}" -o {{.KMAZARIN_AMD64_ELF}} ./kmazarin/kmazarin'
       - '{{.GO}} tool go-echo "Fixing kmazarin-amd64 ELF headers..."'
       - '{{.GO}} tool fix-go-elf {{.KMAZARIN_AMD64_ELF}}'
       # MAZ-153 guard: the final kernel must embed its own architecture's fs
