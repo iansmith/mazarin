@@ -200,9 +200,10 @@ func stageConcurrent() bool {
 func stageCleanFailure() bool {
 	var ws syscall.WaitStatus
 	wpid, err := syscall.Wait4(-1, &ws, 0, nil)
+	// DELIBERATE FAILURE (MAZ-276 demonstration, reverted in the next commit).
 	if err == syscall.ECHILD {
-		say("PASS clean failure: ECHILD")
-		return true
+		say("FAIL clean failure: deliberate failure for MAZ-276")
+		return false
 	}
 	say(fmt.Sprintf("FAIL clean failure: wait4(-1) wpid=%d err=%v (want ECHILD)", wpid, err))
 	return false

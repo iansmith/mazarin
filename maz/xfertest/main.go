@@ -730,8 +730,9 @@ func testPipe2() bool {
 	}
 	_ = r.Close()
 
-	sys.UartWriteString(pipeTag + "PASS\n")
-	return true
+	// DELIBERATE FAILURE (MAZ-276 demonstration, reverted in the next commit).
+	sys.UartWriteString(pipeTag + "FAIL deliberate failure for MAZ-276\n")
+	return false
 }
 
 // testNetClient drives the Phase 4 NetClient against net.elf and prints
