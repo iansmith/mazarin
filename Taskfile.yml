@@ -315,7 +315,9 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
+    # Every task that builds from the mazlink overlay (this one, mazgo-build
+    # and the four linux cross-builds) uses this list through the alias.
+    sources: &mazlink_overlay_sources
       # The overlay JSON only maps stock paths to patch paths, so it does not
       # change when an already-listed patch file's CONTENT changes — fingerprint
       # the patch tree too or edits to existing patches never trigger a rebuild.
@@ -335,8 +337,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZGO_BIN}}'
     cmds:
@@ -364,8 +365,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZLINK_BIN_LINUX_AMD64}}'
     cmds:
@@ -379,8 +379,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZGO_BIN_LINUX_AMD64}}'
     cmds:
@@ -394,8 +393,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZLINK_BIN_LINUX_ARM64}}'
     cmds:
@@ -409,8 +407,7 @@ tasks:
     method: timestamp
     env:
       GOEXPERIMENT: ''
-    sources:
-      - '{{.MAZLINK_OVERLAY_JSON}}'
+    sources: *mazlink_overlay_sources
     generates:
       - '{{.MAZGO_BIN_LINUX_ARM64}}'
     cmds:
