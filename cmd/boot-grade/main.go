@@ -22,9 +22,11 @@
 //     not count (the firmware prints it on every boot), nor do FAILED or
 //     FAILURE.
 //
-// The log may be the raw file QEMU wrote (-serial file:...): ANSI escapes,
-// carriage returns, control bytes and invalid UTF-8 are removed before lines
-// are compared or printed. Unlike safe-serial-read, the whole file is read.
+// The log may be the raw file QEMU wrote (-serial file:...). Before lines are
+// compared or printed, ANSI escapes and invalid UTF-8 are removed, a carriage
+// return ends a line like a newline does, and any other control byte becomes
+// a space (so the text on its two sides stays two words). Unlike
+// safe-serial-read, the whole file is read.
 //
 // Exit status: 0 the boot passed, 1 it failed, 2 the tool could not grade
 // (bad arguments, unreadable file, bad markers file).
@@ -91,7 +93,10 @@ func (r result) report(w io.Writer, logPath, markersPath string) {
 func grade(log []byte, markers []string) result {
 	r := result{markers: len(markers)}
 	found := make([]bool, len(markers))
-	for raw := range bytes.SplitSeq(log, []byte("\n")) {
+	// A bare CR ends a line like LF does: a progress display rewrites its
+	// line that way, and what follows the CR is new text. CRLF then gives an
+	// empty line, which is skipped.
+	for raw := range bytes.FieldsFuncSeq(log, func(c rune) bool { return c == '\n' || c == '\r' }) {
 		line := cleanLine(raw)
 		if line == "" {
 			continue
@@ -113,9 +118,10 @@ func grade(log []byte, markers []string) result {
 	return r
 }
 
-// cleanLine turns one raw serial line into printable text: ANSI escape
-// sequences, control bytes (including the CR of CRLF) and invalid UTF-8 are
-// dropped, and spaces at either end are trimmed.
+// cleanLine turns one raw serial line into printable text. ANSI escape
+// sequences and invalid UTF-8 are dropped. Every other control byte becomes
+// a space, never nothing: dropping it would glue the text on its two sides
+// into one word. Spaces at either end are trimmed.
 func cleanLine(raw []byte) string {
 	var sb strings.Builder
 	for i := 0; i < len(raw); {
@@ -124,12 +130,8 @@ func cleanLine(raw []byte) string {
 			i = skipEscape(raw, i)
 			continue
 		}
-		if c == '\t' {
-			sb.WriteByte(' ')
-			i++
-			continue
-		}
 		if c < 0x20 || c == 0x7f {
+			sb.WriteByte(' ')
 			i++
 			continue
 		}
