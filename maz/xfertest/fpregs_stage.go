@@ -234,8 +234,9 @@ func fpCaseFault() bool {
 }
 
 // fpCaseSyscall: every worker makes system calls from the assembly with its
-// registers loaded. getpid returns at once; sched_yield switches to another
-// thread, which here is another worker with other values in the registers.
+// registers loaded. getpid returns at once; sched_yield lets the kernel switch
+// to another thread: a runtime thread of this process or a thread of another
+// process, not another worker in the probe (see the limits above).
 func fpCaseSyscall() bool {
 	_, ok := fpRun("syscall", fpWorkers, 0x30, func(_ int, want *fpregs.Regs) fpResult {
 		r := fpregs.Hold(want, fpregs.Syscall, fpGetpidCalls, syscall.SYS_GETPID)
