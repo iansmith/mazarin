@@ -134,27 +134,30 @@ func fpSpin(want *fpregs.Regs, d time.Duration) fpResult {
 	return res
 }
 
-// fpSink keeps the plain-Go worker's results alive.
-var fpSink [][]float64
-
 // fpCasePreempt: every worker spins with its registers loaded while one more
-// goroutine does ordinary Go work (allocation, copying, float arithmetic).
-// That work uses the same registers in Go code and keeps the collector busy,
-// and the collector signals the spinning threads (SIGURG) to stop them.
+// goroutine does float arithmetic and copies in ordinary Go code, which uses
+// the same registers on another thread.
+//
+// That goroutine allocates nothing and gives up the processor every round.
+// An earlier version made two fresh 32 KB slices a round and relied on the Go
+// scheduler to take the processor away from it. In 4 of 20 boots on a busy
+// host it kept running long after the workers were done (up to 361228 rounds
+// and 24 s against the usual 60000 and 0.3 s), and in 2 of those the process
+// grew to 1.6 GB and the kernel ran out of pages.
 func fpCasePreempt() bool {
 	var stop atomic.Bool
 	goDone := make(chan uint64, 1)
 	go func() {
 		var rounds uint64
+		s := make([]float64, 4096)
+		t := make([]float64, len(s))
 		for !stop.Load() {
-			s := make([]float64, 4096)
 			for i := range s {
-				s[i] = float64(i) * 1.0000001
+				s[i] = float64(i)*1.0000001 + t[i]
 			}
-			t := make([]float64, len(s))
 			copy(t, s)
-			fpSink = append(fpSink[:0], t)
 			rounds++
+			runtime.Gosched()
 		}
 		goDone <- rounds
 	}()
