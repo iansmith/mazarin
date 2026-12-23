@@ -397,7 +397,7 @@ constraints and draw.
 > insets), then constructs an `image.RGBA` over that shared memory
 > and a `DrawContext` for it before drawing. The draw loop renders
 > into that backing store, and `SendBlit` tells rachel "frame ready,
-> please composite." See `maz/clocks/main.go` for the canonical
+> please composite." See `mazarin/apps/slides/main.go` for the canonical
 > reference. The constraint mechanics shown above are exactly the same
 > in either case — only the framebuffer plumbing differs.
 
@@ -771,7 +771,7 @@ system sleeps until the next poke.
 > and boot sequence.  If you are using mancini in another context,
 > adapt the build steps accordingly.
 
-Create `maz/demo/Taskfile.yml` by copying from clocks:
+Create `maz/demo/Taskfile.yml`:
 
 ```yaml
 version: '3'

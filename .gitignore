@@ -69,7 +69,6 @@ fonts/
 /rachel
 /handletest
 /linux
-/clocks
 /clocktest
 
 # Userspace priest binaries (built by task)
@@ -99,11 +98,9 @@ fonts/
 /fs
 /stdio
 /keymapper
-/calc
 /linux-ui
 /maildb
 /mail-ui
-/versai
 /fti
 /mail
 

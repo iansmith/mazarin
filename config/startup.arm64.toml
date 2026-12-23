@@ -6,18 +6,6 @@
 #name = "sievetest"
 #path = "/sievetest.elf"
 
-#[[shepherd]]
-#name = "versai"
-#path = "/versai.maz"
-
-#[[shepherd]]
-#name = "clocks"
-#path = "/clocks.maz"
-
-#[[shepherd]]
-#name = "calc"
-#path = "/calc.maz"
-
 [[shepherd]]
 name = "fti"
 path = "/fti.maz"
