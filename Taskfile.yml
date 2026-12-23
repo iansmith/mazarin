@@ -451,21 +451,30 @@ tasks:
     cmds:
       - '{{.GO}} tool go-rm -f {{.MAZLINK_BIN}} {{.MAZGO_BIN}} {{.MAZLINK_BIN_LINUX_AMD64}} {{.MAZGO_BIN_LINUX_AMD64}} {{.MAZLINK_BIN_LINUX_ARM64}} {{.MAZGO_BIN_LINUX_ARM64}} {{.MAZLINK_OVERLAY_JSON}}'
 
+  # The container's Go must be the Go that built bin/mazlink.linux-* and
+  # bin/mazgo.linux-*: the smoke test runs them against the container's
+  # GOROOT and its compile tool, and they refuse another version. So the
+  # image tag is not written down anywhere; it is the version of the go
+  # command these tasks run, which under GOTOOLCHAIN=auto is go.mod's
+  # toolchain line (or the local Go, if that is newer).
+  #
+  # No sources: the version can change with no file in smoke/ changing.
+  # docker build runs every time and its own layer cache makes that cheap.
   mazlink-smoke-image:
     run: once
-    desc: Build mazlink-smoke Docker image (alpine + go 1.26.2 + gcc) for host arch
-    sources:
-      - smoke/Dockerfile
+    desc: Build mazlink-smoke Docker image (alpine + the go.mod toolchain's Go + gcc) for host arch
+    vars: &smoke_image_vars
+      SMOKE_GO_VERSION:
+        sh: '{{.GO}} env GOVERSION'
     cmds:
-      - docker build -t mazlink-smoke:latest smoke
+      - docker build --build-arg GO_VERSION={{trimPrefix "go" .SMOKE_GO_VERSION}} -t mazlink-smoke:latest smoke
 
   mazlink-smoke-image-amd64:
     run: once
     desc: Build mazlink-smoke Docker image for linux/amd64 (runs under QEMU on arm64 hosts)
-    sources:
-      - smoke/Dockerfile
+    vars: *smoke_image_vars
     cmds:
-      - docker build --platform linux/amd64 -t mazlink-smoke:amd64 smoke
+      - docker build --platform linux/amd64 --build-arg GO_VERSION={{trimPrefix "go" .SMOKE_GO_VERSION}} -t mazlink-smoke:amd64 smoke
 
   # elf-diff binaries — cross-compiled per target arch for the container smoke
   # test. Used to compare plugin.so (stock cgo reference) against plugin.maz
