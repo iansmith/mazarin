@@ -53,3 +53,19 @@ func TestUnsupportedDynamicRelocIsRefusedAtLink(t *testing.T) {
 		})
 	}
 }
+
+// arm64 only: an initial-exec TLS access in a plugin needs a load-time
+// TLS relocation (R_AARCH64_TLS_TPREL64) that mazdl does not apply, so
+// the plugin could link but never load. It must not link.
+func TestPluginTLSInitialExecIsRefusedAtLink(t *testing.T) {
+	mt := tools(t)
+	dir := t.TempDir()
+	shared := "-asmflags=" + fixturePkg + "tlsie=-shared"
+	out, log, err := mt.run(t, dir, link{arch: "arm64", pkg: "tlsie", extra: []string{shared}})
+	if err == nil {
+		t.Fatalf("a plugin with an R_ARM64_TLS_IE relocation linked (%s); want mazlink to refuse it", out)
+	}
+	if !strings.Contains(log, "R_ARM64_TLS_IE") {
+		t.Fatalf("link failed, but not because of R_ARM64_TLS_IE:\n%s", log)
+	}
+}
