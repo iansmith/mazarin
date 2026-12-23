@@ -20,7 +20,13 @@
 //     stopped before it finished; or
 //   - any line holds the upper-case whole word FAIL. Lower-case "failed" does
 //     not count (the firmware prints it on every boot), nor do FAILED or
-//     FAILURE.
+//     FAILURE; or
+//   - any line reports a crash: it starts with the Go runtime's `panic: ` or
+//     `fatal error: `, or holds the upper-case whole word PANIC or FATAL (the
+//     kernel and the shepherds print those). A program can crash after its
+//     checks have passed and print no FAIL line.
+//
+// The verdict lists missing markers, FAIL lines and crash lines separately.
 //
 // The log may be the raw file QEMU wrote (-serial file:...). Before lines are
 // compared or printed, ANSI escapes and invalid UTF-8 are removed, a carriage
@@ -43,11 +49,12 @@ import (
 	"unicode/utf8"
 )
 
-// maxShownFailLines bounds what a boot stuck printing FAIL in a loop can
-// write to the terminal. The count printed is always the full count.
-const maxShownFailLines = 40
+// maxShownLines bounds what a boot stuck printing FAIL (or a panic) in a loop
+// can write to the terminal, per list. The count printed is always the full
+// count.
+const maxShownLines = 40
 
-// maxShownLineLen bounds one printed FAIL line.
+// maxShownLineLen bounds one printed line.
 const maxShownLineLen = 300
 
 // result is the grade of one log.
@@ -55,41 +62,48 @@ type result struct {
 	markers    int      // how many markers were required
 	missing    []string // required markers found on no line, in file order
 	failLines  []string // cleaned lines holding the word FAIL, in log order
-	crashLines []string // not graded yet
+	crashLines []string // cleaned lines that report a crash, in log order
 }
 
-// isCrashLine is not written yet.
-func isCrashLine(line string) bool { return false }
-
-func (r result) ok() bool { return len(r.missing) == 0 && len(r.failLines) == 0 }
+func (r result) ok() bool {
+	return len(r.missing) == 0 && len(r.failLines) == 0 && len(r.crashLines) == 0
+}
 
 // report writes the verdict: one summary line, then what was wrong.
 func (r result) report(w io.Writer, logPath, markersPath string) {
 	if r.ok() {
-		fmt.Fprintf(w, "boot-grade: PASS %s: all %d markers of %s present, no failing line\n",
+		fmt.Fprintf(w, "boot-grade: PASS %s: all %d markers of %s present, no failing line and no crash line\n",
 			logPath, r.markers, markersPath)
 		return
 	}
-	fmt.Fprintf(w, "boot-grade: FAIL %s: %d of %d markers of %s missing, %d FAIL lines\n",
-		logPath, len(r.missing), r.markers, markersPath, len(r.failLines))
+	fmt.Fprintf(w, "boot-grade: FAIL %s: %d of %d markers of %s missing, %d FAIL lines, %d crash lines\n",
+		logPath, len(r.missing), r.markers, markersPath, len(r.failLines), len(r.crashLines))
 	if len(r.missing) > 0 {
 		fmt.Fprintf(w, "missing markers (the program did not start, did not finish, or the boot was stopped too early):\n")
 		for _, m := range r.missing {
 			fmt.Fprintf(w, "  %s\n", m)
 		}
 	}
-	if len(r.failLines) > 0 {
-		fmt.Fprintf(w, "FAIL lines:\n")
-		for i, l := range r.failLines {
-			if i == maxShownFailLines {
-				fmt.Fprintf(w, "  ... and %d more\n", len(r.failLines)-i)
-				break
-			}
-			if len(l) > maxShownLineLen {
-				l = strings.ToValidUTF8(l[:maxShownLineLen], "") + "..."
-			}
-			fmt.Fprintf(w, "  %s\n", l)
+	showLines(w, "FAIL lines:", r.failLines)
+	showLines(w, "crash lines:", r.crashLines)
+}
+
+// showLines prints a heading and the lines under it, bounded in number and
+// in length; nothing when there are no lines.
+func showLines(w io.Writer, heading string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "%s\n", heading)
+	for i, l := range lines {
+		if i == maxShownLines {
+			fmt.Fprintf(w, "  ... and %d more\n", len(lines)-i)
+			break
 		}
+		if len(l) > maxShownLineLen {
+			l = strings.ToValidUTF8(l[:maxShownLineLen], "") + "..."
+		}
+		fmt.Fprintf(w, "  %s\n", l)
 	}
 }
 
@@ -112,6 +126,9 @@ func grade(log []byte, markers []string) result {
 		}
 		if hasWordFAIL(line) {
 			r.failLines = append(r.failLines, line)
+		}
+		if isCrashLine(line) {
+			r.crashLines = append(r.crashLines, line)
 		}
 	}
 	for i, m := range markers {
@@ -181,6 +198,17 @@ var failWord = regexp.MustCompile(`\bFAIL\b`)
 
 func hasWordFAIL(line string) bool { return failWord.MatchString(line) }
 
+// crashLine matches a line that reports a crash:
+//   - the Go runtime's `panic: ` or `fatal error: ` at the start of the line,
+//     which is where the runtime prints them; or
+//   - the upper-case whole word PANIC or FATAL anywhere, which is how the
+//     kernel and the shepherds announce one (`[maildb] FATAL: ...`).
+//
+// Lower-case "panic" or "fatal" elsewhere in a line is not a crash.
+var crashLine = regexp.MustCompile(`^panic: |^fatal error: |\bPANIC\b|\bFATAL\b`)
+
+func isCrashLine(line string) bool { return crashLine.MatchString(line) }
+
 // parseMarkers reads a markers file: one marker per line, spaces trimmed,
 // blank lines and lines whose first non-space character is '#' ignored.
 func parseMarkers(data []byte) ([]string, error) {
@@ -192,6 +220,9 @@ func parseMarkers(data []byte) ([]string, error) {
 		}
 		if hasWordFAIL(l) {
 			return nil, fmt.Errorf("line %d: marker %q holds the word FAIL, so no log could pass", n+1, l)
+		}
+		if isCrashLine(l) {
+			return nil, fmt.Errorf("line %d: marker %q is a crash line, so no log could pass", n+1, l)
 		}
 		markers = append(markers, l)
 	}

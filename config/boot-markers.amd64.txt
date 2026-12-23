@@ -2,7 +2,9 @@
 #
 # Read by `go tool boot-grade config/boot-markers.amd64.txt <serial-log>`,
 # which the run-x86_64 task calls last. The boot fails when a marker below is
-# on no line of the log, or when any line holds the upper-case word FAIL.
+# on no line of the log, when any line holds the upper-case word FAIL, or
+# when any line reports a crash (it starts with `panic: ` or `fatal error: `,
+# or holds the upper-case word PANIC or FATAL).
 #
 # Format: one marker per line; blank lines and lines starting with '#' are
 # ignored. A marker is plain text that must appear inside one log line.
