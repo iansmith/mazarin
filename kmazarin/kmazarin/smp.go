@@ -13,29 +13,18 @@ import (
 	"sync/atomic"
 )
 
-// smpBringUpEnabled gates the call to StartSecondaryCPUs in KernelMain.
+// smpBringUpEnabled gates the call to StartSecondaryCPUs in simpleMain.
 //
-// It is false because a secondary CPU cannot do anything useful yet, and on
-// neither architecture can it even be woken:
-//
-//   - ARM64: PSCI CPU_ON starts the CPU with the MMU off, so it needs a
-//     physical entry address and entry code that turns the MMU on before it
-//     touches a kernel virtual address. That code is not written; see
-//     arm64SecondaryEntryReady in smp_arm64.go.
-//   - amd64: Diplomat neither parks the application processors nor publishes
-//     a mailbox, so there is nothing to wake; see smp_amd64.go.
-//   - Both: a secondary has no Go g or m, no timer and no scheduler loop, so
-//     secondaryCPUEntry marks the CPU online and parks it with interrupts
-//     masked. Kernel state that is still one-per-machine rather than
-//     one-per-CPU is listed in MAZ-142.
-//
-// Turning this on today changes nothing at boot except the "[SMP]" lines that
-// say which of the above stopped it.
+// It is false because neither architecture can wake a secondary CPU yet
+// (arm64SecondaryEntryReady in smp_arm64.go and platformSMPAvailable in
+// smp_amd64.go say why), and a woken CPU would only mark itself online and
+// park: it has no Go g or m, no timer and no scheduler loop. Kernel state
+// that is still one per machine rather than one per CPU is listed in MAZ-142.
 const smpBringUpEnabled = false
 
-// secondaryOnlineTimeoutMs is how long StartSecondaryCPUs waits for one woken
-// CPU to mark itself online. The entry path is a few dozen instructions, so
-// this is generous even under emulation.
+// secondaryOnlineTimeoutMs is how long StartSecondaryCPUs waits, after the
+// last wake call, for the woken CPUs to mark themselves online. The entry
+// path is a few dozen instructions, so this is generous even under emulation.
 const secondaryOnlineTimeoutMs = 100
 
 // Assembly function declarations (per-architecture)
@@ -62,8 +51,8 @@ func StartSecondaryCPUs() int {
 	}
 
 	// Ask before allocating: with no way to wake a CPU the stacks are wasted.
+	// The platform prints its own reason.
 	if !platformSMPAvailable() {
-		print("[SMP] No way to wake secondary CPUs; staying on one CPU\n")
 		return 0
 	}
 
@@ -87,8 +76,6 @@ func StartSecondaryCPUs() int {
 		print(uint64String(cpuID))
 		print("... ")
 
-		// Wake via platform-specific mechanism
-		// context_id = cpuID (passed to entry point)
 		result := platformWakeCPU(cpuID, entryPoint, cpuID)
 
 		if result == 0 {
@@ -101,19 +88,18 @@ func StartSecondaryCPUs() int {
 		}
 	}
 
-	// Wait for each woken CPU to mark itself online. A CPU whose wake call
-	// failed is not waited for.
+	// The CPUs were all woken above and start in parallel, so they share one
+	// deadline. A CPU whose wake call failed is not waited for.
 	timeoutTicks := uint64(ktimer.Frequency()) * secondaryOnlineTimeoutMs / 1000
+	start := ktimer.ReadCounter()
 	secondariesOnline := 0
 	for cpuID := uint64(1); cpuID < cpuCount; cpuID++ {
 		if !woken[cpuID] {
 			continue
 		}
-		start := ktimer.ReadCounter()
-		for atomic.LoadUint32(&perCPUData[cpuID].Online) == 0 &&
-			ktimer.ReadCounter()-start < timeoutTicks {
+		for !IsCPUOnline(cpuID) && ktimer.ReadCounter()-start < timeoutTicks {
 		}
-		if atomic.LoadUint32(&perCPUData[cpuID].Online) != 0 {
+		if IsCPUOnline(cpuID) {
 			secondariesOnline++
 		} else {
 			print("[SMP] CPU ")

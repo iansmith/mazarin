@@ -87,10 +87,7 @@ func queryCPUCount() uint64 {
 		return 1
 	}
 
-	// GetNumberOfProcessors is the first member of EFI_MP_SERVICES_PROTOCOL
-	// (offset 0). The protocol has no revision field in front of it; offset 8
-	// is GetProcessorInfo.
-	funcPtr := *(*uintptr)(unsafe.Pointer(mpProtocol))
+	funcPtr := (*EFI_MP_SERVICES_PROTOCOL)(unsafe.Pointer(mpProtocol)).GetNumberOfProcessors
 
 	var numProcs, numEnabled uint64
 	status = uefiCallMPGetNumberOfProcessors(

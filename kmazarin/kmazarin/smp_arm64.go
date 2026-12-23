@@ -10,8 +10,6 @@
 
 package main
 
-import "sync/atomic"
-
 // PSCI error codes
 const (
 	PsciSuccess       = 0
@@ -48,9 +46,6 @@ const (
 // Set this to true when that exists and WakeCPU passes its physical address.
 const arm64SecondaryEntryReady = false
 
-// Track which CPUs have been started
-var cpuStarted [MaxCPUs]uint32
-
 // Assembly functions implemented in psci_arm64.s
 func psciCpuOnAsm(targetMpidr, entryPoint, contextId uint64) int64
 func psciVersionAsm() int64
@@ -74,8 +69,8 @@ func GetPsciVersion() (major, minor uint16) {
 //
 // Parameters:
 //   - cpuID: The CPU ID to wake (1 to MaxCPUs-1, CPU 0 is already running)
-//   - entryPoint: The address where the CPU should start executing. PSCI
-//     treats it as physical; see arm64SecondaryEntryReady.
+//   - entryPoint: The address where the CPU should start executing
+//     (physical; see arm64SecondaryEntryReady)
 //   - contextId: Value passed to the entry point in X0. secondaryCPUEntry
 //     ignores it and reads its CPU ID from MPIDR_EL1.
 //
@@ -92,11 +87,6 @@ func WakeCPU(cpuID uint64, entryPoint uintptr, contextId uint64) int64 {
 		return PsciInvalidParams
 	}
 
-	// Check if already started
-	if atomic.LoadUint32(&cpuStarted[cpuID]) != 0 {
-		return PsciAlreadyOn
-	}
-
 	// Construct MPIDR for the target CPU.
 	// This assumes CPU n has MPIDR Aff0 = n and Aff1..Aff3 = 0, which holds
 	// on QEMU virt with GICv2 (at most 8 CPUs, fewer than MaxCPUs). Real
@@ -104,11 +94,8 @@ func WakeCPU(cpuID uint64, entryPoint uintptr, contextId uint64) int64 {
 	// MPIDR values would have to come from the device tree or ACPI MADT.
 	targetMpidr := cpuID
 
-	result := psciCpuOnAsm(targetMpidr, uint64(entryPoint), contextId)
-	if result == PsciSuccess {
-		atomic.StoreUint32(&cpuStarted[cpuID], 1)
-	}
-	return result
+	// PSCI itself answers ALREADY_ON for a CPU that is running.
+	return psciCpuOnAsm(targetMpidr, uint64(entryPoint), contextId)
 }
 
 // GetCPUPowerState returns the power state of a CPU.
@@ -166,6 +153,7 @@ func platformSMPAvailable() bool {
 	}
 	major, minor := GetPsciVersion()
 	if major == 0 && minor == 0 {
+		print("[SMP] ARM64: PSCI not available\n")
 		return false
 	}
 	print("[SMP] PSCI version: ")

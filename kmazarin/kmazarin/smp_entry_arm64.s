@@ -2,28 +2,16 @@
 
 // smp_entry_arm64.s - Secondary CPU entry point for SMP boot
 //
-// STATUS: nothing can reach this code yet. PSCI CPU_ON starts a CPU with the
-// MMU off at a physical address; this code is linked at a kernel virtual
-// address and uses kernel virtual addresses from its first instructions. The
-// trampoline that turns the MMU on and then branches here is not written, and
-// platformSMPAvailable refuses to wake anything until it is (see
-// arm64SecondaryEntryReady in smp_arm64.go).
+// Nothing can reach this code yet: see arm64SecondaryEntryReady in
+// smp_arm64.go. It assumes it is entered at EL1 with the kernel's page tables
+// live.
 //
-// Once entered at EL1 with the kernel's page tables live, each secondary CPU:
-// 1. Reads its CPU ID from MPIDR_EL1 and checks it against MaxCPUs
-// 2. Sets up stacks (SP_EL1 and SP_EL0) from per-CPU data
-// 3. Enables FPU
-// 4. Installs exception vectors
-// 5. Disables alignment checking
-// 6. Initializes its banked GIC CPU Interface (GICC) registers
-// 7. Marks itself as online
-// 8. Parks in WFI with interrupts masked
-//
-// It parks rather than taking work because it has no Go g or m: R28 is not a
-// g, and the exception handlers call Go code that needs one. Before IRQs may
-// be unmasked here this CPU needs a g0 and m bound to its g0 stack, its own
-// timer PPI enabled and programmed, and interrupts routed to it in the GIC
-// distributor.
+// The CPU sets itself up, marks itself online and parks in WFI with
+// interrupts masked. It parks rather than taking work because it has no Go g
+// or m: R28 is not a g, and the exception handlers call Go code that needs
+// one. Before IRQs may be unmasked here this CPU needs a g0 and m bound to its
+// g0 stack, its own timer PPI enabled and programmed, and interrupts routed to
+// it in the GIC distributor.
 
 #include "go_asm.h"
 #include "textflag.h"
@@ -151,9 +139,8 @@ secondary_park:
 	B	secondary_park
 
 // ============================================================================
-// getSecondaryCPUEntryAddr returns the address of secondaryCPUEntry.
-// This is the link (virtual) address. PSCI CPU_ON needs a physical one, which
-// is one of the things the missing trampoline has to supply.
+// getSecondaryCPUEntryAddr returns the link (virtual) address of
+// secondaryCPUEntry.
 // ============================================================================
 // func getSecondaryCPUEntryAddr() uintptr
 TEXT ·getSecondaryCPUEntryAddr(SB), NOSPLIT|NOFRAME, $0-8

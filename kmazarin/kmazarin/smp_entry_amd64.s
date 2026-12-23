@@ -3,10 +3,8 @@
 
 // secondaryCPUEntry is the entry point for secondary CPUs on x86_64.
 //
-// STATUS: nothing can reach this code yet. It expects a CPU already in 64-bit
-// long mode on the kernel's page tables, which is the state an application
-// processor would be in if Diplomat parked it on an AP mailbox. Diplomat does
-// not do that, and platformWakeCPU has no wake to perform (see smp_amd64.go).
+// Nothing can reach this code yet: see smp_amd64.go. It expects a CPU already
+// in 64-bit long mode on the kernel's page tables.
 //
 // Steps:
 // 1. Read APIC ID (CPUID leaf 1, EBX[31:24]) -> CPU ID, checked against MaxCPUs
@@ -67,8 +65,7 @@ secondary_park:
     HLT
     JMP     secondary_park
 
-// getSecondaryCPUEntryAddr returns the address of secondaryCPUEntry
-// for use with the AP mailbox wake mechanism.
+// getSecondaryCPUEntryAddr returns the address of secondaryCPUEntry.
 //
 // func getSecondaryCPUEntryAddr() uintptr
 TEXT ·getSecondaryCPUEntryAddr(SB), NOSPLIT|NOFRAME, $0-8

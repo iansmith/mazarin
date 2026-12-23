@@ -790,8 +790,7 @@ func simpleMain() {
 	// Start kernel time accounting for performance measurements
 	kirq.StartKernelTimeAccounting()
 
-	// Secondary CPUs stay off: smpBringUpEnabled is false, and smp.go says
-	// what has to exist before it can be true.
+	// Secondary CPUs: see smpBringUpEnabled in smp.go.
 	if smpBringUpEnabled {
 		StartSecondaryCPUs()
 	}

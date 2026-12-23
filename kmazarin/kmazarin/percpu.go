@@ -189,8 +189,8 @@ func AllocSecondaryCPUStacks(cpuCount uint64) bool {
 
 	for cpuID := uint64(1); cpuID < cpuCount; cpuID++ {
 		cpu := &perCPUData[cpuID]
-		if cpu.G0StackTop != 0 && cpu.ExceptionStackTop != 0 {
-			continue
+		if cpu.G0StackTop != 0 {
+			continue // both stacks are set together, below
 		}
 
 		g0StackPA := allocStack(PerCPUG0StackSize)
@@ -210,19 +210,10 @@ func AllocSecondaryCPUStacks(cpuCount uint64) bool {
 	return true
 }
 
-// stackOrder returns the buddy order of the smallest block that holds size bytes.
-func stackOrder(size uintptr) int {
-	order := 0
-	for (uintptr(kmem.PageSize) << uint(order)) < size {
-		order++
-	}
-	return order
-}
-
 // allocStack allocates one physically contiguous, zeroed kernel stack of size
 // bytes from the buddy allocator. Returns its physical address, or 0 on failure.
 func allocStack(size uintptr) uintptr {
-	pa := kmem.BuddyAllocTyped(stackOrder(size), kmem.PageKernelStack, 0)
+	pa := kmem.BuddyAllocTyped(kmem.OrderForSize(uint64(size)), kmem.PageKernelStack, 0)
 	if pa == 0 {
 		return 0
 	}
@@ -236,7 +227,7 @@ func allocStack(size uintptr) uintptr {
 // A zero address is ignored.
 func freeStack(pa, size uintptr) {
 	if pa != 0 {
-		kmem.BuddyFreeTyped(pa, stackOrder(size), kmem.PageKernelStack)
+		kmem.BuddyFreeTyped(pa, kmem.OrderForSize(uint64(size)), kmem.PageKernelStack)
 	}
 }
 
