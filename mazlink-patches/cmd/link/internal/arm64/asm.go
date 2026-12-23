@@ -590,39 +590,18 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		return true
 
 	case objabi.R_ARM64_TLS_IE:
-		// mazlink: plugin + internal linker handling for TLS initial-exec.
-		// Stock archreloc log.Fatal's here ("cannot handle R_ARM64_TLS_IE
-		// when linking internally") because the executable/PIE path
-		// optimizes TLS_IE → TLS_LE, which isn't possible for a shared
-		// object whose TP offset is assigned by the dynamic linker. We
-		// replicate what the external linker would do: allocate a GOT slot
-		// for the TLS symbol with a R_AARCH64_TLS_TPREL64 dynamic reloc
-		// (dynamic linker fills it with the symbol's TP-relative offset at
-		// load time), then rewrite the ADRP+LDR pair into an R_ARM64_GOT
-		// pair that loads the offset from that slot.
-		if target.IsExternal() {
-			// External linker will do this relocation.
+		// mazlink: an initial-exec TLS access in a plugin is a link error.
+		// A shared object cannot turn TLS_IE into TLS_LE (its TP offset is
+		// not known at link time), so the only correct output is a GOT
+		// slot with an R_AARCH64_TLS_TPREL64 dynamic relocation, and mazdl
+		// (mazarin/mazdl/reloc_arm64.go) does not apply TLS relocations.
+		// Go code never needs one on arm64 (g lives in a register); only
+		// assembly that reads runtime.tls_g would. Stock archreloc would
+		// also stop here, but with a log.Fatal that does not say why.
+		if target.IsElf() && target.IsPlugin() && target.IsInternal() {
+			ldr.Errorf(s, "mazlink: R_ARM64_TLS_IE against %s: a plugin cannot use initial-exec TLS (mazdl applies no TLS relocations)", ldr.SymName(targ))
 			return true
 		}
-		if !target.IsElf() || !target.IsPlugin() {
-			return false // let archreloc handle (it will log.Fatal)
-		}
-		if r.Add() != 0 {
-			ldr.Errorf(s, "R_ARM64_TLS_IE with non-zero addend (%v)", r.Add())
-		}
-		ld.AddGotSym(target, ldr, syms, targ, uint32(elf.R_AARCH64_TLS_TPREL64))
-		rOff := r.Off()
-		su := ldr.MakeSymbolUpdater(s)
-		su.SetRelocType(rIdx, objabi.R_ARM64_GOT)
-		su.SetRelocSiz(rIdx, 4)
-		su.SetRelocSym(rIdx, syms.GOT)
-		su.SetRelocAdd(rIdx, int64(ldr.SymGot(targ)))
-		r2, _ := su.AddRel(objabi.R_ARM64_GOT)
-		r2.SetSiz(4)
-		r2.SetOff(rOff + 4)
-		r2.SetSym(syms.GOT)
-		r2.SetAdd(int64(ldr.SymGot(targ)))
-		return true
 	}
 	return false
 }
