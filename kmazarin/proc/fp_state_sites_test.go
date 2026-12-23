@@ -275,8 +275,9 @@ func runFrameaudit(root string, asm ...string) (string, error) {
 }
 
 // TestFrameauditCoversFPStateAtEverySite runs the frameaudit gate over both
-// ARM64 assembly files that move a ThreadContext. The kernel build runs it
-// over exceptions_arm64.s only; YieldToReadyThread is in abi_stubs_arm64.s.
+// ARM64 assembly files that move a ThreadContext, as the kernel build does,
+// and checks what the build does not: that every region that must exist is
+// marked, and that a region with a missing field fails.
 func TestFrameauditCoversFPStateAtEverySite(t *testing.T) {
 	root := repoRootFromPackageDir(t)
 	exc := filepath.Join(root, fpAuditExc)
