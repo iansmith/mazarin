@@ -314,3 +314,71 @@ func TestParseMarkersRejectsMarkerThatIsACrashLine(t *testing.T) {
 		t.Fatal("marker holding PANIC accepted")
 	}
 }
+
+func TestKernelDeathLinesAreCrashLines(t *testing.T) {
+	// What the kernel itself prints when a shepherd or the machine dies:
+	//   [KILLED] shepherd PID=...   PrintProcessDeathDiag, signal.go
+	//   E:xx EL=n                   unknown exception, exceptions_arm64.s
+	//   F:<addr>@<rip>, KX=<rip>    unhandled page fault, exceptions_amd64.s
+	// The exception dumps are written byte by byte with no newline first,
+	// so they can follow other text on the same line.
+	crash := []string{
+		"[KILLED] shepherd PID=12 SIGSEGV(11) PC=0x0000000000401000",
+		"E:00 EL=1",
+		"[status] uptime=3E:3C EL=1",
+		"E:2F EL=0",
+		"F:0000000000000008@FFFFFFFF80123456CS=08",
+		"!F:0000000000000008@FFFFFFFF80123456",
+		"KX=0000000000401000 CR2=0000000000401000",
+	}
+	for _, line := range crash {
+		if !isCrashLine(line) {
+			t.Errorf("isCrashLine(%q) = false, want true", line)
+		}
+	}
+	for _, line := range []string{
+		"KILLED", "[killed] shepherd", "shepherd PID=12",
+		"E:0 EL=1", "E:zz EL=1", "E:00 EL=", "E:00 EL=x", "e:00 el=1",
+		"F:8@12", "PDF:0000@", "KX=1", "INDEX=0000000000401000",
+		"goroutine 16 [running]:", // debug.Stack() on a good boot ([localRect] NEGATIVE)
+	} {
+		if isCrashLine(line) {
+			t.Errorf("isCrashLine(%q) = true, want false", line)
+		}
+	}
+	r := grade([]byte(goodLog+strings.Join(crash, "\n")+"\n"), twoMarkers)
+	if !reflect.DeepEqual(r.crashLines, crash) || len(r.failLines) != 0 {
+		t.Fatalf("crashLines=%q failLines=%q, want the %d crash lines and no FAIL line", r.crashLines, r.failLines, len(crash))
+	}
+}
+
+func TestNonCSIEscapesAreRemovedWhole(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		// ESC ( B selects a character set: one intermediate, one final byte.
+		{"\x1b(BFAIL: charset", "FAIL: charset"},
+		{"[x] \x1b(0FAIL\x1b(B now", "[x] FAIL now"},
+		// Two intermediates.
+		{"\x1b $@FAIL: two", "FAIL: two"},
+		// ESC and one final byte, no intermediate (ESC c, ESC 7, ESC =).
+		{"\x1bcFAIL: reset", "FAIL: reset"},
+		{"\x1b7FAIL\x1b8: saved", "FAIL: saved"},
+		// OSC ends at BEL or at ST (ESC \): the window title is not log text.
+		{"\x1b]0;title\x07FAIL: bel", "FAIL: bel"},
+		{"\x1b]0;title\x1b\\FAIL: st", "FAIL: st"},
+		// An OSC with no end on its line is not an OSC: only ESC ] goes, so
+		// one stray byte pair cannot hide the rest of the line.
+		{"\x1b]FAIL: open", "FAIL: open"},
+		// CSI as before.
+		{"\x1b[1;31mFAIL\x1b[0m: csi", "FAIL: csi"},
+	}
+	for _, c := range cases {
+		if got := cleanLine([]byte(c.raw)); got != c.want {
+			t.Errorf("cleanLine(%q) = %q, want %q", c.raw, got, c.want)
+		}
+	}
+	// Text inside an OSC is not graded.
+	r := grade([]byte("\x1b]0;FAIL in a title\x07[a] PASS one\n"), []string{"[a] PASS one"})
+	if !r.ok() {
+		t.Fatalf("missing=%q failLines=%q, want a pass", r.missing, r.failLines)
+	}
+}
