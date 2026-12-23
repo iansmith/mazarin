@@ -10,8 +10,12 @@
 // the fork lock), which a .maz's MazarinMain entry skips. The child it spawns
 // is /forkexecchild.elf (also a full ELF).
 //
-// PASS/FAIL lines go to the UART (fd 1) tagged [forkexectest]; the boot smoke
-// greps the serial log for them. The four stages map to the four DoD items:
+// PASS/FAIL lines go to the UART (fd 1) tagged [forkexectest], ending with one
+// `[forkexectest] PASS all checks done` or `[forkexectest] FAIL checks failed`
+// line. `go tool boot-grade` reads the serial log: it requires the PASS lines
+// listed in config/boot-markers.<arch>.txt and fails the boot on any FAIL line
+// (the run-arm64 and run-x86_64 tasks call it). The four stages map to the
+// four DoD items:
 //
 //	Stage 1 (DoD 1): single child exits 42; wait4 recovers pid + status 42.
 //	Stage 2 (DoD 2): in-child intent — redirected stdout + changed cwd visible
@@ -62,13 +66,13 @@ func main() {
 	ok = stageCleanFailure() && ok
 
 	if ok {
-		say("all checks done")
+		say("PASS all checks done")
 	} else {
-		say("checks failed; staying alive")
+		say("FAIL checks failed; staying alive")
 	}
 	// Stay alive: a test shepherd that exits while the kernel is mid-cleanup of
 	// its reaped children risks yanking shared mappings (cf. xfertest's
-	// keep-alive rationale). The boot smoke has its PASS/FAIL lines by now.
+	// keep-alive rationale). boot-grade has its PASS/FAIL lines by now.
 	// A bare select{} would trip the runtime's "all goroutines asleep" deadlock
 	// detector (this is goroutine 1 with no others), so sleep in a loop instead.
 	for {

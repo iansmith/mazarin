@@ -831,9 +831,11 @@ export QEMU=/opt/homebrew/Cellar/qemu/10.2.0/bin/qemu-system-aarch64
 $GO tool task
 
 # Run under QEMU + HVF (macOS Apple Silicon — the path that gets
-# tested every day). Drop `-hvf` for software-emulated ARM64, or
-# use `run-x86_64` instead.
-$GO tool task run-arm64-hvf TIMEOUT=30
+# tested every day) until you close the window. Drop `-hvf` for
+# software-emulated ARM64, or use `run-x86_64` instead. A run with
+# a timeout (TIMEOUT=45, say) also grades the boot tests and exits
+# non-zero if they fail; see the quickstart.
+$GO tool task run-arm64-hvf TIMEOUT=0
 ```
 
 ## Step 6: Observe the Output

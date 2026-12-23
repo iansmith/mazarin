@@ -14,7 +14,10 @@
 //	[sharetest] PASS multi-share isolation
 //	[sharetest] all stages PASS
 //
-// Any failure prints `[sharetest] FAIL ...`.
+// Any failure prints `[sharetest] FAIL ...`, and the last line is then
+// `[sharetest] FAIL one or more stages failed`. `go tool boot-grade` requires
+// the PASS lines (config/boot-markers.arm64.txt) and fails the boot on any
+// FAIL line.
 package main
 
 import (
@@ -85,7 +88,7 @@ func MazarinMain() {
 	if all {
 		sys.UartWriteString(tag + "all stages PASS\n")
 	} else {
-		sys.UartWriteString(tag + "one or more stages FAILED\n")
+		sys.UartWriteString(tag + "FAIL one or more stages failed\n")
 	}
 	select {}
 }

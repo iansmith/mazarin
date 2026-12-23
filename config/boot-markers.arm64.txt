@@ -1,0 +1,85 @@
+# boot-markers.arm64.txt — what a good ARM64 boot prints on the serial console.
+#
+# Read by `go tool boot-grade config/boot-markers.arm64.txt <serial-log>`,
+# which the run-arm64 and run-arm64-hvf tasks call last. The boot fails when
+# a marker below is on no line of the log, when any line holds the
+# upper-case word FAIL, or when any line reports a crash (it starts with
+# `panic: ` or `fatal error: `, holds the upper-case word PANIC or FATAL, or
+# is one of the kernel's death reports such as `[KILLED] shepherd PID=` or
+# `E:xx EL=n`; the full list is at the top of cmd/boot-grade/main.go).
+#
+# Format: one marker per line; blank lines and lines starting with '#' are
+# ignored. A marker is plain text that must appear inside one log line, so a
+# line that ends in a number that changes (an address, a port) is listed up
+# to that number.
+#
+# Keep this list in step with config/startup.arm64.toml and with the PASS
+# lines the programs print. Each program ends with one summary line; the
+# per-stage lines are listed too, so that a stage that is removed or skipped
+# is noticed.
+#
+# How long to boot: under HVF, `[xfertest] PASS all checks done` is the last
+# marker and came 10 to 14 s after the kernel took over (measured 2026-12-23,
+# on a busy host). The bootloader before that took 8 to 14 s at the lowest
+# load seen, so TIMEOUT=45 leaves room. On a host busy with other work the
+# bootloader alone took over 30 s; give such a run 75 s or more.
+#
+# Not listed: sophie. Its one check calls the paid Anthropic API with a key
+# that is not in the repository; it prints SKIP when there is no key. When it
+# does run, its FAIL line fails the boot like any other.
+
+# transfertest (server) + transferprobe (client): mazarin/transfer Mode 1
+[transferprobe] PASS Reserve+Write+Commit
+[transfertest] PASS Mode 1 round-trip
+
+# sharetest + shareprobe + test-fixture-http: mazarin/transfer Mode 2
+[sharetest] PASS basic share
+[sharetest] PASS sub-range share
+[sharetest] PASS bidirectional write
+[sharetest] PASS multi-share isolation
+[sharetest] PASS chain share
+[sharetest] all stages PASS
+[test-fixture-http] PASS chain
+
+# forkexectest: fork + exec + wait4
+[forkexectest] PASS single child
+[forkexectest] PASS in-child intent
+[forkexectest] PASS concurrent
+[forkexectest] PASS clean failure
+[forkexectest] PASS all checks done
+
+# xfertest, in the order its stages run
+[pipe2test] PASS
+[chdirtest] PASS
+[xfertest] PASS TransferDMAClump dstVA=
+[xfertest] PASS TransferDMAClump rollback on MapPageInProcess failure
+[xfertest] PASS TransferDMAClump rollback preserves caller PTE flags
+[xfertest] PASS ShareNetPageWithClient clientVA=
+[xfertest] PASS NetIPCConnect
+[xfertest] PASS NetIPCBindUDP
+[xfertest] PASS NetIPCSendDgram
+[xfertest] PASS NetIPCRecvDgram
+[xfertest] PASS NetIPCUDPEcho
+[xfertest] PASS NetIPCClose connID=
+[xfertest] PASS NetIPCBindTCP connID=
+[xfertest] PASS NetIPCListen
+[xfertest] PASS NetIPCClose listener
+[xfertest] PASS NetIPCTCPConnect
+[xfertest] PASS NetIPCStreamSend
+[xfertest] PASS NetIPCStreamRx connID=
+[xfertest] PASS NetIPCStreamShutdown
+[xfertest] PASS NetIPCStreamRx EOF
+[xfertest] PASS NetIPCClose stream
+[xfertest] PASS NetIPCBindTCP+Listen self
+[xfertest] PASS NetIPCAccept
+[xfertest] PASS NetIPC TCP self-accept teardown
+# These two reach example.com through QEMU's user network: they need the
+# host to be online.
+[xfertest] PASS realTcpExample
+[xfertest] PASS httpsExample
+[xfertest] PASS TransferPages rollback on MapPageInProcess failure
+[xfertest] PASS TransferPages multi-chunk rollback
+[xfertest] PASS TransferPages rollback preserves caller PTE flags
+[bwstress] PASS
+[constest] PASS survived console backpressure
+[xfertest] PASS all checks done
