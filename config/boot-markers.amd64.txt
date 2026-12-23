@@ -14,11 +14,18 @@
 # Keep this list in step with config/startup.amd64.toml. Only forkexectest is
 # listed, because it is the only test program on the x86_64 disk image:
 # xfertest, transfertest and sharetest are not bundled there (MAZ-277). Add
-# their markers from boot-markers.arm64.txt when they are.
+# their markers from boot-markers.arm64.txt when they are, except
+# `[constest] PASS survived console backpressure`: that stage is arm64-only
+# and xfertest prints `[constest] SKIP` on amd64.
+#
+# As of 2026-12-23 an amd64 boot grades as failed: forkexectest's three
+# fork/exec stages print `FAIL ... fork/exec /forkexecchild.elf: function not
+# implemented` (ENOSYS on amd64, tracked as MAZ-157). The list below is what
+# a good boot must print, so it stays as it is until that is fixed.
 #
 # How long to boot: under TCG forkexectest printed its last line about 7 s
 # after the kernel took over, 36 s after QEMU started (measured 2026-12-23).
-# TIMEOUT=100 leaves room.
+# TIMEOUT=100 leaves room for a real grade (a failing one today, see above).
 #
 # Not listed: sophie, for the reason given in boot-markers.arm64.txt.
 

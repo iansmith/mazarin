@@ -726,7 +726,7 @@ tasks:
           TIMEOUT: '{{.TIMEOUT | default "5"}}'
 
   run-arm64:
-    desc: "Run ARM64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; TIMEOUT=45 for a full grade)"
+    desc: "Run ARM64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; the CPU is emulated, so a full grade needs far longer than run-arm64-hvf's 45 s, not measured)"
     deps: [diplomat:esp-arm64, disk-arm64]
     vars:
       TIMEOUT: '{{.TIMEOUT | default "5"}}'
@@ -859,7 +859,7 @@ tasks:
       - '{{.GO}} tool go-echo "=================================================================="'
 
   run-x86_64:
-    desc: "Run x86_64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; TIMEOUT=100 for a full grade)"
+    desc: "Run x86_64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; TIMEOUT=100 for a full grade, which fails today: fork/exec is ENOSYS on amd64, MAZ-157)"
     deps: [diplomat:esp-x86_64-kmazarin, disk-x86_64]
     vars:
       TIMEOUT: '{{.TIMEOUT | default "5"}}'

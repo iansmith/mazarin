@@ -129,6 +129,10 @@ in `config/boot-markers.<arch>.txt` is missing. The default 5 seconds is
 too short for the boot tests to finish, so a 5-second run always
 grades as failed; use `TIMEOUT=45` with `run-arm64-hvf` (more on a
 busy host) and `TIMEOUT=100` with `run-x86_64` for a real grade.
+`run-arm64` emulates the CPU and needs far longer than 45 seconds; how
+long has not been measured. On x86_64 the real grade is a failing one
+today: forkexectest's fork/exec stages fail there with "function not
+implemented" (MAZ-157).
 A `TIMEOUT=0` run is not graded: it ends when you stop it, not when the
 tests are done, and the task says so in its last line.
 
