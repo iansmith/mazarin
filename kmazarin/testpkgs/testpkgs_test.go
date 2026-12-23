@@ -25,7 +25,8 @@ const kernelRoot = "kmazarin"
 // testTaskPatterns returns the kmazarin package patterns that the `test` task
 // of a root Taskfile passes to `go test`, without the leading "./" and any
 // trailing "/". filtered holds the patterns of a `go test` command that also
-// carries -run: such a command runs part of a package, so it does not count.
+// carries -run or -skip: such a command runs part of a package, so it does not
+// count.
 func testTaskPatterns(taskfile string) (run, filtered []string) {
 	inTest := false
 	for _, line := range strings.Split(taskfile, "\n") {
@@ -39,14 +40,15 @@ func testTaskPatterns(taskfile string) (run, filtered []string) {
 			continue
 		}
 		fields := strings.Fields(strings.NewReplacer("'", " ", `"`, " ").Replace(line))
-		isGoTest, hasRun := false, false
+		isGoTest, partial := false, false
 		var pats []string
 		for i, f := range fields {
 			switch {
 			case f == "test" && i > 0 && strings.HasSuffix(fields[i-1], "}}"):
 				isGoTest = true
-			case f == "-run" || strings.HasPrefix(f, "-run="):
-				hasRun = true
+			case f == "-run" || strings.HasPrefix(f, "-run="),
+				f == "-skip" || strings.HasPrefix(f, "-skip="):
+				partial = true
 			case strings.HasPrefix(f, "./"+kernelRoot+"/"):
 				pats = append(pats, strings.TrimSuffix(strings.TrimPrefix(f, "./"), "/"))
 			}
@@ -54,7 +56,7 @@ func testTaskPatterns(taskfile string) (run, filtered []string) {
 		if !isGoTest {
 			continue
 		}
-		if hasRun {
+		if partial {
 			filtered = append(filtered, pats...)
 		} else {
 			run = append(run, pats...)
@@ -133,7 +135,7 @@ func TestTaskRunsEveryKernelTestPackage(t *testing.T) {
 	}
 
 	for _, p := range filtered {
-		t.Errorf("the `test` task runs ./%s with -run, so only part of the package runs: run the whole package", p)
+		t.Errorf("the `test` task runs ./%s with -run or -skip, so only part of the package runs: run the whole package", p)
 	}
 	missing, stale := compare(run, dirs)
 	for _, dir := range missing {
@@ -160,6 +162,7 @@ tasks:
       # - '{{.GO}} test -v ./kmazarin/commented/'
       - '{{.GO}} test -v ./shared/... ./kmazarin/proc/... ./kmazarin/gone/'
       - '{{.GO}} test -v -run TestMonotonic ./kmazarin/ds/'
+      - '{{.GO}} test -v -skip=TestSlow ./kmazarin/util/'
 
   clean:
     cmds:
@@ -169,8 +172,8 @@ tasks:
 	if got, want := strings.Join(run, " "), "kmazarin/proc/... kmazarin/gone"; got != want {
 		t.Errorf("patterns the task runs = %q, want %q", got, want)
 	}
-	if got, want := strings.Join(filtered, " "), "kmazarin/ds"; got != want {
-		t.Errorf("patterns cut down by -run = %q, want %q", got, want)
+	if got, want := strings.Join(filtered, " "), "kmazarin/ds kmazarin/util"; got != want {
+		t.Errorf("patterns cut down by -run or -skip = %q, want %q", got, want)
 	}
 
 	dirs := []string{"kmazarin/ds", "kmazarin/proc", "kmazarin/proc/sub", "kmazarin/util"}

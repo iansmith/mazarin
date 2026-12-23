@@ -3,6 +3,7 @@
 package ds
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -37,13 +38,15 @@ func TestSpinlockBasic(t *testing.T) {
 	s.Unlock()
 }
 
-// TestSpinlockConcurrent tests multiple goroutines contending for the lock
-// Note: Minimal contention test because spinlock has 2μs timeout (kernel-appropriate)
+// TestSpinlockConcurrent tests mutual exclusion with goroutines contending for
+// the lock. It retries tryAcquire instead of calling Lock: Lock gives up after
+// a few milliseconds and halts the kernel, and a host can deschedule the
+// goroutine that holds the lock for longer than that.
 func TestSpinlockConcurrent(t *testing.T) {
 	var s Spinlock
 	var counter int64
-	const numGoroutines = 2 // Minimal contention for 2μs timeout
-	const increments = 50   // Minimal iterations to reduce contention
+	const numGoroutines = 2
+	const increments = 50
 
 	var wg sync.WaitGroup
 	wg.Add(numGoroutines)
@@ -52,8 +55,9 @@ func TestSpinlockConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < increments; j++ {
-				s.Lock()
-				// Critical section - keep it very short
+				for !s.tryAcquire() {
+					runtime.Gosched()
+				}
 				counter++
 				s.Unlock()
 			}

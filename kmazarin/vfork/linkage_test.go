@@ -1,14 +1,11 @@
 package vfork_test
 
-// MAZ-130 Phase 0 — red tests for vforkParentLinkageLock being wired into
-// all four table operations: Record, BackfillTransientID, Lookup, and Clear.
+// MAZ-130 — vfork.Lock guards every table operation: Record,
+// BackfillTransientID, Lookup, Clear and ClearByParent.
 //
 // Strategy: pre-acquire Lock (simulating a concurrent holder), then call the
-// operation in a goroutine. Before the fix the operations ignore Lock and
-// complete immediately; after the fix each one CAS-spins until we release.
-//
-// All four tests FAIL today (RED state) because Lock is declared but never
-// used — all operations access Table lock-free.
+// operation in a goroutine. An operation that ignores Lock completes at once
+// and fails its test; one that takes it CAS-spins until we release.
 
 import (
 	"runtime"
@@ -41,10 +38,15 @@ func releaseLock() {
 }
 
 // assertBlocks verifies fn does NOT complete within window while Lock is held,
-// then releases the lock and asserts fn completes promptly.
+// then releases the lock and asserts fn completes. The second wait is long
+// because it only has to tell "slow host" from "never".
 func assertBlocks(t *testing.T, name string, fn func()) {
 	t.Helper()
-	runtime.GOMAXPROCS(2) // spinning goroutine and unlocker must run concurrently
+	// The spinning goroutine and the unlocker must run concurrently.
+	if prev := runtime.GOMAXPROCS(0); prev < 2 {
+		runtime.GOMAXPROCS(2)
+		defer runtime.GOMAXPROCS(prev)
+	}
 
 	done := make(chan struct{}, 1)
 	go func() {
@@ -65,7 +67,7 @@ func assertBlocks(t *testing.T, name string, fn func()) {
 	select {
 	case <-done:
 		// Correct: completed after lock release.
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Errorf("%s did not complete after vfork.Lock was released", name)
 	}
 }

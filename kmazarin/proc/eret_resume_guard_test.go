@@ -127,7 +127,8 @@ var (
 	// and one `TEXT <symbol>(SB) <file>` line at the start of each function.
 	// An encoding it cannot decode prints `?` and no GNU part.
 	instrLineRe = regexp.MustCompile(`^\s+\S+\s+0x([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+(.*)$`)
-	labelLineRe = regexp.MustCompile(`^TEXT\s+(\S+)\(SB\)`)
+	// The symbol of a generic instantiation can contain spaces.
+	labelLineRe = regexp.MustCompile(`^TEXT\s+(.+)\(SB\)`)
 	// ADRP's target prints relative to the instruction's own page
 	// (`adrp x27, .+0x5b9000`), as a 64-bit two's-complement hex number.
 	adrpRe = regexp.MustCompile(`^(x[0-9]+|sp)\s*,\s*\.\+0x([0-9a-fA-F]+)`)

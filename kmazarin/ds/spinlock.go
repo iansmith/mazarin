@@ -87,7 +87,7 @@ func (s *Spinlock) Init(casFunc func(addr *uint32, old, new uint32) uint64, wait
 //
 // Makes SpinAttempts attempts, waiting SpinBackoffTicks (500ns) between them.
 // If the lock is still held after the last one (about 2.5ms), calls
-// spinlockDeadHandler, which prints the lock's address and halts.
+// spinlockDeadHandler, which reports it on the UART and halts.
 //
 //go:nosplit
 func (s *Spinlock) Lock() {
