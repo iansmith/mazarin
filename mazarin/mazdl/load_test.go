@@ -138,3 +138,61 @@ func TestPluginBuiltAgainstChangedHostPackageIsRefusedAtLoad(t *testing.T) {
 		t.Fatalf("with no stamp in the host, loading a plugin gave %v; want a \"no ABI stamp\" error", err)
 	}
 }
+
+// Two plugins that export the same symbol name both load, and each
+// handle resolves the name to its own copy. A plugin's exports are for
+// Handle.Sym only: they must not become visible to the imports of a
+// plugin loaded later, or what a plugin binds to would depend on what
+// happened to be loaded before it.
+func TestTwoPluginsExportingTheSameNameEachResolveTheirOwn(t *testing.T) {
+	mt := tools(t)
+	arch := runtime.GOARCH
+	dir := t.TempDir()
+	host := mt.mustLink(t, dir, link{arch: arch, pkg: "host", host: true})
+	registerFixtureHost(t, host)
+
+	const shared = fixturePkg + "dupshared.Marker"
+	load := func(pkg string) (*Handle, uintptr, uintptr) {
+		path := mt.mustLink(t, dir, link{arch: arch, pkg: pkg})
+		h, err := bindFile(t, path)
+		if err != nil {
+			t.Fatalf("loading %s: %v", pkg, err)
+		}
+		modulesMu.Lock()
+		publishExports(h)
+		modules[h.soname] = h
+		modulesMu.Unlock()
+		marker, err := h.Sym(shared)
+		if err != nil {
+			t.Fatalf("%s: %v", pkg, err)
+		}
+		entry, err := h.Sym("MazarinMain")
+		if err != nil {
+			t.Fatalf("%s: %v", pkg, err)
+		}
+		return h, marker, entry
+	}
+	ha, markerA, entryA := load("dupa")
+	hb, markerB, entryB := load("dupb")
+
+	if markerA == markerB || entryA == entryB {
+		t.Fatalf("both plugins resolved to the same address: Marker %#x/%#x, MazarinMain %#x/%#x", markerA, markerB, entryA, entryB)
+	}
+	// Each address lies in its own plugin's image: the copy at the
+	// address is the initializer {1, 2, 3, 4} relocated into place.
+	for _, c := range []struct {
+		h      *Handle
+		marker uintptr
+	}{{ha, markerA}, {hb, markerB}} {
+		if got := *(*[4]uint64)(unsafe.Pointer(c.marker)); got != [4]uint64{1, 2, 3, 4} {
+			t.Fatalf("%s: Marker reads %v", c.h.soname, got)
+		}
+	}
+
+	modulesMu.Lock()
+	_, visible := resolveGlobal(shared)
+	modulesMu.Unlock()
+	if visible {
+		t.Fatalf("%s, exported by a plugin, resolves as an import for later plugins", shared)
+	}
+}
