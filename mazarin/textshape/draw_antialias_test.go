@@ -262,13 +262,19 @@ func TestClipLegacyIsNonAntiAliasIntersect(t *testing.T) {
 	}
 }
 
+// whiteSquare returns an opaque white image.
+func whiteSquare(side int) *image.RGBA {
+	im := image.NewRGBA(image.Rect(0, 0, side, side))
+	for i := range im.Pix {
+		im.Pix[i] = 255
+	}
+	return im
+}
+
 // TestDrawImageAntiAliasRotated: an opaque image drawn under a rotation gets
 // coverage-weighted edges with AA and centre-sampled (0/255) edges without.
 func TestDrawImageAntiAliasRotated(t *testing.T) {
-	src := image.NewRGBA(image.Rect(0, 0, 10, 10))
-	for i := range src.Pix {
-		src.Pix[i] = 255
-	}
+	src := whiteSquare(10)
 	draw := func(aa bool) *DrawContextImpl {
 		dc := NewDrawContext(30, 30, nil)
 		dc.SetAntiAlias(aa)

@@ -407,31 +407,87 @@ func TestColorGlyphPerspective(t *testing.T) {
 	})
 }
 
+// whitePNG returns a white square as a PNG.
+func whitePNG(t *testing.T, side int) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, whiteSquare(side)); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+// newOutlineStrikesContext returns a context with Ahem open at 10 pixels per
+// em, whose 'X' has its outline, a square em, and the given strikes. The text
+// colour is black.
+func newOutlineStrikesContext(t *testing.T, w, h int, strikes ...sbixStrike) (*DrawContextImpl, int32) {
+	t.Helper()
+	dc := newTextTestContext(t, w, h)
+	gid := glyphX(t, dc, openTestFont(t, dc, testFontAhem, 10))
+	if err := dc.RegisterBuffer("strikes", 0, addSbixStrikes(t, dc.tl, gid, strikes...)); err != nil {
+		t.Fatal(err)
+	}
+	return dc, openTestFont(t, dc, "strikes", 10)
+}
+
 // TestColorGlyphBeatsOutline: a glyph with both a colour bitmap and an outline
 // is drawn from the bitmap.
 func TestColorGlyphBeatsOutline(t *testing.T) {
-	tile := image.NewRGBA(image.Rect(0, 0, 10, 10))
-	for i := range tile.Pix {
-		tile.Pix[i] = 255
-	}
-	var bitmap bytes.Buffer
-	if err := png.Encode(&bitmap, tile); err != nil {
-		t.Fatal(err)
-	}
 	for _, scale := range []int{1, 2, 30} {
-		dc := newTextTestContext(t, 100, 100)
-		plain := openTestFont(t, dc, testFontAhem, 10)
-		gid := glyphX(t, dc, plain)
-		if err := dc.RegisterBuffer("strike", 0, addSbixStrike(t, dc.tl, gid, "png ", bitmap.Bytes())); err != nil {
-			t.Fatal(err)
-		}
-		font := openTestFont(t, dc, "strike", 10)
+		dc, font := newOutlineStrikesContext(t, 100, 100,
+			sbixStrike{ppem: 10, graphicType: "png ", data: whitePNG(t, 10)})
 		dc.Scale(float64(scale), float64(scale))
 		dc.DrawText("X", font, 0, 9)
-		if got, want := dc.im.RGBAAt(3*scale, 3*scale), (color.RGBA{255, 255, 255, 255}); got != want {
-			t.Errorf("scale %d: the glyph is %v, want the bitmap's %v", scale, got, want)
-		}
+		wantPixels(t, dc, map[image.Point]color.RGBA{{3 * scale, 3 * scale}: {255, 255, 255, 255}})
 	}
+}
+
+// TestColorGlyphStrikeOfLargeText: Skia asks for the outlines of text too
+// large for masks, or in perspective, at 64 pixels per em, and so takes a glyph
+// for a bitmap one by the strike for that size.
+func TestColorGlyphStrikeOfLargeText(t *testing.T) {
+	white, black := color.RGBA{255, 255, 255, 255}, color.RGBA{A: 255}
+	with := func(ppem uint16) sbixStrike {
+		return sbixStrike{ppem: ppem, graphicType: "png ", data: whitePNG(t, int(ppem))}
+	}
+	without := func(ppem uint16) sbixStrike { return sbixStrike{ppem: ppem} }
+	perspective := func(dc *DrawContextImpl) { dc.MultiplyProjectiveMatrix(4, 0, 0, 0, 4, 0, 0.001, 0, 1) }
+	scale := func(s float64) func(*DrawContextImpl) {
+		return func(dc *DrawContextImpl) { dc.Scale(s, s) }
+	}
+	for _, tc := range []struct {
+		name      string
+		strikes   []sbixStrike
+		transform func(*DrawContextImpl)
+		want      color.RGBA
+	}{
+		{"perspective, not in the strike for 64", []sbixStrike{with(16), without(32)}, perspective, black},
+		{"perspective, in the strikes for 64 and the size drawn", []sbixStrike{with(32), with(16)}, perspective, white},
+		{"scaled, not in the strike for 64", []sbixStrike{with(16), without(32)}, scale(40), black},
+		{"scaled, in the strike for 64 but not in that for the text's own size",
+			[]sbixStrike{with(32), without(16)}, scale(40), white},
+		{"scaled, in the strike for 64 but not in that for the size on screen",
+			[]sbixStrike{with(64), without(128)}, scale(40), black},
+		{"scaled past what a mask can be", []sbixStrike{with(64), without(128)}, scale(1e7), black},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dc, font := newOutlineStrikesContext(t, 60, 60, tc.strikes...)
+			tc.transform(dc)
+			dc.DrawText("X", font, -1, 7)
+			wantPixels(t, dc, map[image.Point]color.RGBA{{10, 10}: tc.want})
+		})
+	}
+}
+
+// TestColorGlyphHuge: a scale at which the size of the glyph's box in bytes
+// passes 64 bits.
+func TestColorGlyphHuge(t *testing.T) {
+	dc, font := newOutlineStrikesContext(t, 20, 20,
+		sbixStrike{ppem: 10, origin: [2]int16{-5, -5}, graphicType: "png ", data: whitePNG(t, 10)})
+	dc.Scale(2e8, 2e8)
+	dc.DrawText("X", font, 0, 0)
+	wantInk(t, dc, dc.im.Rect)
+	wantPixels(t, dc, map[image.Point]color.RGBA{{10, 10}: {255, 255, 255, 255}})
 }
 
 // TestGlyphBoundsOfColorGlyph: the bounds are the box of the bitmap as it is
@@ -456,5 +512,18 @@ func TestGlyphBoundsOfColorGlyph(t *testing.T) {
 		if got := tl.GlyphBounds(id, gid); got != tc.want {
 			t.Errorf("%s %q at %dpx: bounds %+v, want %+v", tc.font, tc.text, tc.size, got, tc.want)
 		}
+	}
+}
+
+// TestLayoutTextLeavesOutBadBitmaps: a bitmap that does not decode is no ink.
+func TestLayoutTextLeavesOutBadBitmaps(t *testing.T) {
+	tl := NewTextLayout(fontDir(t))
+	id := openLayoutFont(t, tl, OpenFontRequest{Family: testdataFont(t, testFontStrikes), Size: 16}).FontID
+	run, err := tl.LayoutText(ShapingParams{Text: "EAE", FontID: id, Script: ScriptLatin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Glyphs) != 1 || run.Glyphs[0].X != 16 {
+		t.Errorf("glyphs %+v, want 'A' alone, at 16", run.Glyphs)
 	}
 }

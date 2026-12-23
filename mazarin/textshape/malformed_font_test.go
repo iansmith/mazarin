@@ -135,9 +135,18 @@ func TestHasFeatureIndexOutOfRange(t *testing.T) {
 	}
 }
 
-// addSbixStrike returns Ahem with a strike of 10 pixels per em that holds data,
-// a bitmap of the kind sbix calls graphicType, for the glyph gid alone.
-func addSbixStrike(t *testing.T, tl *HarfBuzzTextLayout, gid uint32, graphicType string, data []byte) []byte {
+// sbixStrike is a strike of an sbix table. Its bitmap's bottom left corner is
+// at origin from the glyph's, y up; without data the strike has no bitmap.
+type sbixStrike struct {
+	ppem        uint16
+	origin      [2]int16
+	graphicType string // what sbix calls the kind of bitmap
+	data        []byte
+}
+
+// addSbixStrikes returns Ahem with an sbix table of the given strikes, which
+// hold bitmaps for the glyph gid alone.
+func addSbixStrikes(t *testing.T, tl *HarfBuzzTextLayout, gid uint32, strikes ...sbixStrike) []byte {
 	t.Helper()
 	ahem := tl.provider.(*DirectGlyphProvider).resolveFamily(testFontAhem, 0)
 	rawMaxp, err := loadFont(t, ahem).RawTable(ot.MustNewTag("maxp"))
@@ -151,17 +160,25 @@ func addSbixStrike(t *testing.T, tl *HarfBuzzTextLayout, gid uint32, graphicType
 	numGlyphs := int(maxp.NumGlyphs)
 
 	return editTable(t, ahem, "sbix", func([]byte) []byte {
-		glyph := be(t, int16(1), int16(1), []byte(graphicType), data)
-		first := uint32(4 + 4*(numGlyphs+1)) // after ppem, ppi and the offsets
-		offsets := make([]uint32, numGlyphs+1)
-		for i := range offsets {
-			offsets[i] = first
-			if i > int(gid) {
-				offsets[i] += uint32(len(glyph))
+		first := uint32(4 + 4*(numGlyphs+1)) // after a strike's ppem, ppi and offsets
+		var strikeOffsets []uint32
+		var body []byte
+		for _, s := range strikes {
+			strikeOffsets = append(strikeOffsets, uint32(8+4*len(strikes)+len(body))) // after the header
+			var glyph []byte
+			if len(s.data) > 0 {
+				glyph = be(t, s.origin, []byte(s.graphicType), s.data)
 			}
+			offsets := make([]uint32, numGlyphs+1)
+			for i := range offsets {
+				offsets[i] = first
+				if i > int(gid) {
+					offsets[i] += uint32(len(glyph))
+				}
+			}
+			body = append(body, be(t, s.ppem, uint16(72), offsets, glyph)...)
 		}
-		const header = 12 // version, flags, strike count and one offset
-		return be(t, uint16(1), uint16(1), uint32(1), uint32(header), uint16(10), uint16(72), offsets, glyph)
+		return be(t, uint16(1), uint16(1), uint32(len(strikes)), strikeOffsets, body)
 	})
 }
 
@@ -177,7 +194,8 @@ func TestGlyphBoundsIgnoresUndrawnBitmaps(t *testing.T) {
 	if err := tiff.Encode(&bitmap, image.NewGray(image.Rect(0, 0, 3, 5)), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := tl.RegisterBuffer("strike", 0, addSbixStrike(t, tl, gid, "tiff", bitmap.Bytes())); err != nil {
+	if err := tl.RegisterBuffer("strike", 0, addSbixStrikes(t, tl, gid,
+		sbixStrike{ppem: 10, graphicType: "tiff", data: bitmap.Bytes()})); err != nil {
 		t.Fatal(err)
 	}
 	id := openLayoutFont(t, tl, OpenFontRequest{Family: "strike", Size: 80}).FontID
