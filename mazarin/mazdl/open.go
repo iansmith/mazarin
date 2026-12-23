@@ -62,6 +62,24 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 	modulesMu.Lock()
 	defer modulesMu.Unlock()
 
+	h, err := bindELF(filename, f)
+	if err != nil {
+		return nil, err
+	}
+	if err := runModuleInit(filename, h); err != nil {
+		return nil, err
+	}
+	publishExports(h)
+	modules[h.soname] = h
+	return h, nil
+}
+
+// bindELF is the half of Open that only moves data: it maps the
+// plugin's segments, applies every relocation, tightens page
+// permissions and collects the plugin's DEFINED exports. It runs none
+// of the plugin's code, which is what lets the host tests drive it on a
+// machine that cannot execute a Mazarin plugin. Caller holds modulesMu.
+func bindELF(filename string, f *elf.File) (*Handle, error) {
 	if _, ok := modules[hostSoname]; !ok {
 		return nil, errorf("Open", filename, "", "RegisterHost must be called before Open")
 	}
@@ -183,26 +201,15 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 		}
 	}
 
-	// Step 8a: DT_INIT_ARRAY. We find it by section name (".init_array")
-	// because debug/elf doesn't expose DT_INIT_ARRAY via its public API;
-	// ET_DYN Go plugins always emit a .init_array section at the same
-	// location, so name-based lookup is reliable here. The only entry
-	// Go emits in .init_array is the addmoduledata wrapper — which
-	// registers the plugin's firstmoduledata with the host runtime but
-	// does NOT run any Go-level init funcs.
+	// Step 8a input: the raw .init_array bytes. We find the section by
+	// name because debug/elf doesn't expose DT_INIT_ARRAY via its public
+	// API; ET_DYN Go plugins always emit a .init_array section at the
+	// same location, so name-based lookup is reliable here.
 	if ia, err := sectionBytes(f, ".init_array"); err == nil && len(ia) > 0 {
-		runInitArray(relocBase, ia)
+		h.initArray = ia
 	}
 
-	// Step 8b: run the plugin's package-init chain. plugin_lastmoduleinit
-	// walks the moduledata chain for the newest entry (the one we just
-	// registered) and returns its initTasks; runtime.doInit runs them.
-	// Mirrors the two-step sequence in src/plugin/plugin_dlopen.go.
-	if err := runPluginInitTasks(filename); err != nil {
-		return nil, err
-	}
-
-	// Step 9: publish DEFINED exports.
+	// Collect DEFINED exports for Handle.Sym.
 	for _, s := range dynsyms {
 		if s.Section == elf.SHN_UNDEF {
 			continue
@@ -214,8 +221,35 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 		if t != elf.STT_FUNC && t != elf.STT_OBJECT {
 			continue
 		}
-		addr := relocBase + uintptr(s.Value)
-		h.exports[s.Name] = addr
+		h.exports[s.Name] = relocBase + uintptr(s.Value)
+	}
+
+	return h, nil
+}
+
+// runModuleInit is the half of Open that runs the plugin's code: the
+// DT_INIT_ARRAY entries, then the package-init chain. Caller holds
+// modulesMu.
+func runModuleInit(filename string, h *Handle) error {
+	// Step 8a: DT_INIT_ARRAY. The only entry Go emits in .init_array is
+	// the addmoduledata wrapper — which registers the plugin's
+	// firstmoduledata with the host runtime but does NOT run any
+	// Go-level init funcs.
+	if len(h.initArray) > 0 {
+		runInitArray(h.base, h.initArray)
+	}
+
+	// Step 8b: run the plugin's package-init chain. plugin_lastmoduleinit
+	// walks the moduledata chain for the newest entry (the one we just
+	// registered) and returns its initTasks; runtime.doInit runs them.
+	// Mirrors the two-step sequence in src/plugin/plugin_dlopen.go.
+	return runPluginInitTasks(filename)
+}
+
+// publishExports is step 9: add the plugin's DEFINED exports to
+// globalSyms. Caller holds modulesMu.
+func publishExports(h *Handle) {
+	for name, addr := range h.exports {
 		// Duplicate-name handling: the plugin's dynsym includes its own
 		// copies of compiler-generated type descriptors (type:uint8,
 		// type:int, itabs, etc.) that the host has already published from
@@ -223,16 +257,11 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 		// those symbols resolves intra-module (see applySymbolRelocs) so
 		// we don't need to overwrite globalSyms. Skipping the duplicate
 		// keeps the host as the canonical owner and prevents a later
-		// plugin from binding against this plugin's type copies. h.Sym
-		// still works because we've already written h.exports above.
-		if _, dup := globalSyms[s.Name]; !dup {
-			globalSyms[s.Name] = symEntry{addr: addr, module: h}
+		// plugin from binding against this plugin's type copies.
+		if _, dup := globalSyms[name]; !dup {
+			globalSyms[name] = symEntry{addr: addr, module: h}
 		}
 	}
-
-	modules[h.soname] = h
-
-	return h, nil
 }
 
 // sectionBytes returns the raw bytes of a named section, or an empty

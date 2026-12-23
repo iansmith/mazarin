@@ -30,6 +30,10 @@ type Handle struct {
 	// munmap them. Unused in MVP (Close is a no-op) but recorded for
 	// future cleanup.
 	segments []segment
+
+	// initArray is the raw content of the plugin's .init_array section,
+	// kept between the bind and run halves of Open.
+	initArray []byte
 }
 
 type segment struct {
