@@ -20,4 +20,6 @@ tasks:
     desc: Run the mazlink/mazdl host tests (links fixtures with bin/mazlink)
     deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', 'userspace-overlay']
     cmds:
-      - '{{.GO}} test -v ./mazarin/mazdl/'
+      # -count=1: the tests run bin/mazgo and bin/mazlink, which go test's
+      # result cache does not see. A cached pass would hide a changed linker.
+      - '{{.GO}} test -count=1 -v ./mazarin/mazdl/'
