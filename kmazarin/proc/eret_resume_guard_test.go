@@ -443,7 +443,7 @@ func TestEretSitesGuardedByVectorBlobBounds(t *testing.T) {
 
 	for _, p := range []string{objdump, nmBin, elf} {
 		if _, err := os.Stat(p); err != nil {
-			t.Skipf("MAZ-197: prebuilt path %s not present (%v) — run `$GO tool task` to build ARM64 kmazarin.elf first, then re-run this test", p, err)
+			t.Fatalf("MAZ-197: prebuilt path %s not present (%v) — the guard cannot run. A guard that skips checks nothing, so this is a failure (MAZ-254)", p, err)
 		}
 	}
 
