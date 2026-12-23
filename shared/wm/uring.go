@@ -60,7 +60,7 @@ const AnimationAlways int64 = 2366841600_000_000_000 // time.Date(2045,1,1,0,0,0
 // how to position its window. PlacementDefault (zero) uses the wall algorithm.
 const (
 	PlacementDefault    int32 = 0 // wall-tiled from left edge
-	PlacementRightFull  int32 = 1 // right-anchored, full screen height (versai)
+	PlacementRightFull  int32 = 1 // right-anchored, full screen height
 )
 
 // AppStart is sent by a shepherd to rachel when it starts up.

@@ -13,7 +13,10 @@
 // we may be violating some assumption the ABI0 wrapper makes (stack alignment,
 // nosplit chain, g pointer, etc.).
 //
-// See CLAUDE.md "Go ARM64 ABI - Assembly to Go Calls" for the tail-call pattern.
+// The tail-call pattern used here: an exported TEXT stub that JMPs to the
+// unexported Go implementation. The stub adds no frame, so the .abi0 wrapper
+// Go generates for the implementation reads the arguments from the stack
+// offsets the assembly caller wrote them to.
 
 #include "textflag.h"
 

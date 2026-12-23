@@ -9,7 +9,7 @@
 // that load .maz modules — currently rachel and linux — build with
 // -tags mazhost.
 //
-// Shepherds that do not load .maz modules (clocks, fs, fontsvc, etc.)
+// Shepherds that do not load .maz modules (fs, fontsvc, etc.)
 // do not import this package and do not need the tag. Plain host builds
 // (go build ./mazarin/...) skip these files entirely, avoiding undefined
 // symbol errors.

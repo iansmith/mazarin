@@ -6,10 +6,6 @@
 #name = "sievetest"
 #path = "/sievetest.elf"
 
-#[[shepherd]]
-#name = "clocks"
-#path = "/clocks.maz"
-
 [[shepherd]]
 name = "fti"
 path = "/fti.maz"

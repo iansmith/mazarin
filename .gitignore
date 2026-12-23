@@ -69,7 +69,6 @@ fonts/
 /rachel
 /handletest
 /linux
-/clocks
 /clocktest
 
 # Userspace priest binaries (built by task)
@@ -99,11 +98,9 @@ fonts/
 /fs
 /stdio
 /keymapper
-/calc
 /linux-ui
 /maildb
 /mail-ui
-/versai
 /fti
 /mail
 
@@ -135,9 +132,15 @@ CLAUDE.md
 # Claude Code state (worktrees, settings, session files) is per-machine.
 .claude/
 
-# Talk deck source images; the copies the slides app embeds live in
-# mazarin/apps/slides/slides/.
+# Talk deck source images.
 vibe-coded-os/
+
+# Slide images for the slides app are local only. The README in that
+# directory stays tracked: main.go embeds the directory, and the build
+# fails if it is missing or has nothing to embed.
+/mazarin/apps/slides/slides/*.jpeg
+/mazarin/apps/slides/slides/*.jpg
+/mazarin/apps/slides/slides/*.png
 
 # macOS Finder metadata.
 .DS_Store

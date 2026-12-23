@@ -87,8 +87,7 @@ func queryCPUCount() uint64 {
 		return 1
 	}
 
-	// GetNumberOfProcessors is at offset 8 in EFI_MP_SERVICES_PROTOCOL
-	funcPtr := *(*uintptr)(unsafe.Pointer(mpProtocol + 8))
+	funcPtr := (*EFI_MP_SERVICES_PROTOCOL)(unsafe.Pointer(mpProtocol)).GetNumberOfProcessors
 
 	var numProcs, numEnabled uint64
 	status = uefiCallMPGetNumberOfProcessors(
@@ -102,10 +101,12 @@ func queryCPUCount() uint64 {
 		return 1
 	}
 
-	if numProcs == 0 {
+	// NumberOfProcessors also counts processors the firmware has disabled,
+	// which can never be started. Hand the kernel the enabled ones.
+	if numEnabled == 0 {
 		return 1
 	}
-	return numProcs
+	return numEnabled
 }
 
 // EFI_MEMORY_DESCRIPTOR for x86_64 (40 bytes with default descriptor size)

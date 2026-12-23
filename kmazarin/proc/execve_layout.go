@@ -5,7 +5,7 @@
 // the caller's envp OVERLAID with the mandatory mazzy runtime env, and the
 // mandatory entry WINS on a key conflict. This is the one necessary deviation
 // from pure Linux execve (GODEBUG=gccheckmark=1 et al. are non-negotiable
-// runtime invariants; see CLAUDE.md). It is pure (a function over its inputs)
+// runtime invariants). It is pure (a function over its inputs)
 // so it is unit-testable under `task test` (kmazarin/proc is in the test set;
 // kmazarin/ksyscall is not), and it runs on the worker thread / SVC entry
 // (growable stack, not an IRQ-off path) so slice allocation is fine.

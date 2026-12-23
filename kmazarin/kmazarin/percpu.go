@@ -168,73 +168,67 @@ func InitPerCPU() {
 	perCPUInitialized = true
 }
 
-// AllocSecondaryCPUStacks allocates stacks for secondary CPUs (1 to cpuCount-1).
-// Must be called after the memory allocator is initialized.
-// Returns true if all stacks were allocated successfully.
+// AllocSecondaryCPUStacks gives each secondary CPU (1 to cpuCount-1) a g0
+// stack and an exception stack and records them in perCPUData, which is where
+// secondaryCPUEntry reads them. A CPU that already has stacks is skipped, so
+// calling this twice allocates nothing the second time.
+//
+// Must be called after the buddy allocator is initialized, and before any
+// secondary CPU is woken.
+//
+// Returns false if an allocation failed. CPUs handled before the failure keep
+// their stacks (they are recorded, so nothing is lost); the CPU that failed
+// gets neither stack.
 func AllocSecondaryCPUStacks(cpuCount uint64) bool {
 	if cpuCount > MaxCPUs {
 		cpuCount = MaxCPUs
 	}
 
-	// Calculate VA offset for converting PA to VA
+	// Stacks are reached through the kernel's linear map (VA = PA + offset).
 	kernelVAOffset := platformKernelVAOffset()
 
 	for cpuID := uint64(1); cpuID < cpuCount; cpuID++ {
-		// Allocate g0 stack (64KB = 16 pages)
-		g0StackPages := PerCPUG0StackSize / 0x1000
-		g0StackPA := allocContiguousPages(g0StackPages)
-		if g0StackPA == 0 {
-			return false
+		cpu := &perCPUData[cpuID]
+		if cpu.G0StackTop != 0 {
+			continue // both stacks are set together, below
 		}
-		perCPUData[cpuID].G0StackBottom = uint64(g0StackPA) + kernelVAOffset
-		perCPUData[cpuID].G0StackTop = perCPUData[cpuID].G0StackBottom + PerCPUG0StackSize
 
-		// Allocate exception stack (128KB = 32 pages)
-		excStackPages := PerCPUExceptionStackSize / 0x1000
-		excStackPA := allocContiguousPages(excStackPages)
-		if excStackPA == 0 {
+		g0StackPA := allocStack(PerCPUG0StackSize)
+		excStackPA := allocStack(PerCPUExceptionStackSize)
+		if g0StackPA == 0 || excStackPA == 0 {
+			freeStack(g0StackPA, PerCPUG0StackSize)
+			freeStack(excStackPA, PerCPUExceptionStackSize)
 			return false
 		}
-		perCPUData[cpuID].ExceptionStackBottom = uint64(excStackPA) + kernelVAOffset
-		perCPUData[cpuID].ExceptionStackTop = perCPUData[cpuID].ExceptionStackBottom + PerCPUExceptionStackSize
+
+		cpu.G0StackBottom = uint64(g0StackPA) + kernelVAOffset
+		cpu.G0StackTop = cpu.G0StackBottom + PerCPUG0StackSize
+		cpu.ExceptionStackBottom = uint64(excStackPA) + kernelVAOffset
+		cpu.ExceptionStackTop = cpu.ExceptionStackBottom + PerCPUExceptionStackSize
 	}
 
 	return true
 }
 
-// allocContiguousPages allocates multiple contiguous physical pages.
-// Returns the base physical address or 0 on failure.
-//
-//go:nosplit
-func allocContiguousPages(numPages int) uintptr {
-	// Allocate pages one by one and verify they're contiguous
-	// This is a simple approach; could be optimized with a buddy allocator
-	if numPages <= 0 {
+// allocStack allocates one physically contiguous, zeroed kernel stack of size
+// bytes from the buddy allocator. Returns its physical address, or 0 on failure.
+func allocStack(size uintptr) uintptr {
+	pa := kmem.BuddyAllocTyped(kmem.OrderForSize(uint64(size)), kmem.PageKernelStack, 0)
+	if pa == 0 {
 		return 0
 	}
-
-	basePA := kmem.AllocKernelFrame()
-	if basePA == 0 {
-		return 0
+	for off := uintptr(0); off < size; off += uintptr(kmem.PageSize) {
+		kmem.ZeroFrame(pa + off)
 	}
-	kmem.ZeroFrame(basePA)
+	return pa
+}
 
-	for i := 1; i < numPages; i++ {
-		nextPA := kmem.AllocKernelFrame()
-		if nextPA == 0 {
-			// Failed to allocate - we can't easily return the already allocated pages
-			return 0
-		}
-		kmem.ZeroFrame(nextPA)
-		expectedPA := basePA + uintptr(i*0x1000)
-		if nextPA != expectedPA {
-			// Pages are not contiguous - for now, continue anyway
-			// The buddy allocator should provide contiguous pages typically
-			// In a real system, we'd want to retry or use a different strategy
-		}
+// freeStack returns a stack from allocStack to the buddy allocator.
+// A zero address is ignored.
+func freeStack(pa, size uintptr) {
+	if pa != 0 {
+		kmem.BuddyFreeTyped(pa, kmem.OrderForSize(uint64(size)), kmem.PageKernelStack)
 	}
-
-	return basePA
 }
 
 // GetCPUID returns the current CPU's ID (0 to MaxCPUs-1).

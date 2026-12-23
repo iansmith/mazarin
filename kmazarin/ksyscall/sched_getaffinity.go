@@ -8,14 +8,15 @@ import (
 	_ "unsafe" // for go:linkname
 )
 
-// getCPUCount returns the number of CPUs configured
+// getCPUCount returns the number of CPUs that are online
 //
-//go:linkname getCPUCount main.GetCPUCount
+//go:linkname getCPUCount main.GetOnlineCPUCount
 func getCPUCount() uint64
 
 // SyscallSchedGetaffinity implements the sched_getaffinity(2) syscall
 // The Go runtime uses this to detect available CPUs
-// Reports the actual number of configured CPUs for SMP support
+// Reports the CPUs that are online, which is CPU 0 alone until secondary
+// CPUs are brought up
 //
 //go:nosplit
 func SyscallSchedGetaffinity(pid, cpusetsize, mask, _, _, _ uint64) int64 {

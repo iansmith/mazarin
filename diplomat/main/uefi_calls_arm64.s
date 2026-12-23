@@ -12,6 +12,7 @@
 //   - Callee-saved: X19-X28, SP
 //   - Caller-saved: X0-X18, X29 (FP), X30 (LR)
 
+#include "go_asm.h"
 #include "textflag.h"
 
 // ueficall_OutputString calls UEFI ConOut->OutputString
@@ -152,8 +153,7 @@ TEXT ·uefiMPGetNumberOfProcessors(SB), NOSPLIT, $0-32
 	MOVD	numProcs+8(FP), R1	// NumProcessors (out)
 	MOVD	numEnabled+16(FP), R2	// NumEnabledProcessors (out)
 
-	// GetNumberOfProcessors is at offset 8 in the protocol
-	MOVD	8(R0), R3
+	MOVD	EFI_MP_SERVICES_PROTOCOL_GetNumberOfProcessors(R0), R3
 	CALL	(R3)
 
 	MOVD	R0, ret+24(FP)

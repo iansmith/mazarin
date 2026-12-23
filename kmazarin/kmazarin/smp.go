@@ -1,15 +1,31 @@
 // Package main provides SMP (Symmetric Multi-Processing) boot support.
 //
 // This file coordinates the boot sequence for secondary CPUs:
-// 1. Allocate per-CPU stacks
-// 2. Wake each secondary CPU via platform-specific mechanism
-// 3. Wait for each CPU to signal it's online
+// 1. Check that the platform has a way to wake them
+// 2. Allocate per-CPU stacks
+// 3. Wake each secondary CPU via the platform-specific mechanism
+// 4. Wait for each woken CPU to mark itself online
 
 package main
 
 import (
+	"mazzy/kmazarin/ktimer"
 	"sync/atomic"
 )
+
+// smpBringUpEnabled gates the call to StartSecondaryCPUs in simpleMain.
+//
+// It is false because neither architecture can wake a secondary CPU yet
+// (arm64SecondaryEntryReady in smp_arm64.go and platformSMPAvailable in
+// smp_amd64.go say why), and a woken CPU would only mark itself online and
+// park: it has no Go g or m, no timer and no scheduler loop. Kernel state
+// that is still one per machine rather than one per CPU is listed in MAZ-142.
+const smpBringUpEnabled = false
+
+// secondaryOnlineTimeoutMs is how long StartSecondaryCPUs waits, after the
+// last wake call, for the woken CPUs to mark themselves online. The entry
+// path is a few dozen instructions, so this is generous even under emulation.
+const secondaryOnlineTimeoutMs = 100
 
 // Assembly function declarations (per-architecture)
 func secondaryCPUEntry()
@@ -20,8 +36,9 @@ func getSecondaryCPUEntryAddr() uintptr
 // - Per-CPU data structures are initialized (InitPerCPU)
 // - Memory allocator is ready (for stack allocation)
 // - Exception vectors are set up
+// - The platform timer is initialized (ktimer.Init), for the online timeout
 //
-// Returns the number of CPUs successfully started.
+// Returns the number of secondary CPUs that came online.
 func StartSecondaryCPUs() int {
 	cpuCount := GetCPUCount()
 	if cpuCount <= 1 {
@@ -33,7 +50,14 @@ func StartSecondaryCPUs() int {
 		cpuCount = MaxCPUs
 	}
 
-	// Allocate stacks for secondary CPUs
+	// Ask before allocating: with no way to wake a CPU the stacks are wasted.
+	// The platform prints its own reason.
+	if !platformSMPAvailable() {
+		return 0
+	}
+
+	// The stacks must be recorded in perCPUData before any CPU is woken:
+	// secondaryCPUEntry reads them and parks for good if they are missing.
 	if !AllocSecondaryCPUStacks(cpuCount) {
 		print("[SMP] Failed to allocate secondary CPU stacks\n")
 		return 0
@@ -45,27 +69,18 @@ func StartSecondaryCPUs() int {
 	printHex64(uint64(entryPoint))
 	print("\n")
 
-	// Check if SMP wake mechanism is available
-	if !platformSMPAvailable() {
-		print("[SMP] Platform SMP wake mechanism not available\n")
-		return 0
-	}
-
-	successCount := 0
-
 	// Wake each secondary CPU
+	var woken [MaxCPUs]bool
 	for cpuID := uint64(1); cpuID < cpuCount; cpuID++ {
 		print("[SMP] Waking CPU ")
 		print(uint64String(cpuID))
 		print("... ")
 
-		// Wake via platform-specific mechanism
-		// context_id = cpuID (passed to entry point)
 		result := platformWakeCPU(cpuID, entryPoint, cpuID)
 
 		if result == 0 {
 			print("OK\n")
-			successCount++
+			woken[cpuID] = true
 		} else {
 			print("FAILED (")
 			print(platformWakeErrorString(result))
@@ -73,46 +88,43 @@ func StartSecondaryCPUs() int {
 		}
 	}
 
-	// Wait for CPUs to come online (with timeout)
-	print("[SMP] Waiting for CPUs to initialize...\n")
+	// The CPUs were all woken above and start in parallel, so they share one
+	// deadline. A CPU whose wake call failed is not waited for.
+	timeoutTicks := uint64(ktimer.Frequency()) * secondaryOnlineTimeoutMs / 1000
+	start := ktimer.ReadCounter()
 	for cpuID := uint64(1); cpuID < cpuCount; cpuID++ {
-		// Simple polling with timeout
-		timeout := 1000000 // Arbitrary count
-		for timeout > 0 {
-			if atomic.LoadUint32(&perCPUData[cpuID].Online) != 0 {
-				break
-			}
-			timeout--
+		if !woken[cpuID] {
+			continue
 		}
-
-		if timeout == 0 {
+		for !IsCPUOnline(cpuID) && ktimer.ReadCounter()-start < timeoutTicks {
+		}
+		if !IsCPUOnline(cpuID) {
 			print("[SMP] CPU ")
 			print(uint64String(cpuID))
-			print(" timeout waiting for online\n")
+			print(" did not come online\n")
 		}
 	}
 
-	// Print summary
-	onlineCount := 0
-	for cpuID := uint64(0); cpuID < cpuCount; cpuID++ {
-		if atomic.LoadUint32(&perCPUData[cpuID].Online) != 0 {
-			onlineCount++
-		}
-	}
+	// Count from the Online flags, not from this call's wakes, so a CPU that
+	// was already running is counted. CPU 0 is always online.
+	online := GetOnlineCPUCount()
 	print("[SMP] ")
-	print(uint64String(uint64(onlineCount)))
+	print(uint64String(online))
 	print(" of ")
 	print(uint64String(cpuCount))
 	print(" CPUs online\n")
 
-	return successCount
+	return int(online) - 1
 }
 
-// GetOnlineCPUCount returns the number of CPUs currently online.
+// GetOnlineCPUCount returns the number of CPUs currently online. The affinity
+// syscalls report this to userspace (linkname from ksyscall), not the count
+// the firmware gave, so a Go runtime sizes itself for CPUs that exist to run
+// it.
 //
 //go:nosplit
-func GetOnlineCPUCount() int {
-	count := 0
+func GetOnlineCPUCount() uint64 {
+	count := uint64(0)
 	for i := 0; i < MaxCPUs; i++ {
 		if atomic.LoadUint32(&perCPUData[i].Online) != 0 {
 			count++

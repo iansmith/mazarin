@@ -243,7 +243,7 @@ func (w *WebInteractor) renderCache(width int) {
 	elapsed := time.Since(t0)
 
 	if err != nil || img == nil {
-		fmt.Printf("[versai:timing] WebInteractor.render: %v failed=%v (width=%d, %d bytes html)\n",
+		fmt.Printf("[web:timing] WebInteractor.render: %v failed=%v (width=%d, %d bytes html)\n",
 			elapsed, err, width, len(w.html))
 		w.ContentHeight.Set(0)
 		return
@@ -251,6 +251,6 @@ func (w *WebInteractor) renderCache(width int) {
 	w.cachedImage = img
 	contentH := int64(img.Bounds().Dy())
 	w.ContentHeight.Set(contentH)
-	fmt.Printf("[versai:timing] WebInteractor.render: %v (%dx%d cached, %d bytes html)\n",
+	fmt.Printf("[web:timing] WebInteractor.render: %v (%dx%d cached, %d bytes html)\n",
 		elapsed, img.Bounds().Dx(), img.Bounds().Dy(), len(w.html))
 }
