@@ -375,7 +375,7 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 		name := ldr.SymName(i)
 		// Don't export hashed anonymous-type descriptors. Plugins keep their
 		// own local `type:.<hash>` copies (see rewriteHostSymsAsDynimport),
-		// so these would go unused in globalSyms and only inflate dynsym.
+		// so these would go unused by mazdl and only inflate dynsym.
 		// Note we do still export *named* types like `type:runtime.mspan` —
 		// only the mangled `type:.<b64hash>` form is skipped.
 		if strings.HasPrefix(name, "type:.") {

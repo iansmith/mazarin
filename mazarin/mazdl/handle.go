@@ -113,28 +113,23 @@ func Funcval[T any](addr uintptr) T {
 	return *(*T)(unsafe.Pointer(&fv))
 }
 
-// modulesMu guards both modules and globalSyms. Open is fully serialized
-// under this mutex; Sym takes it briefly for the map lookup.
+// modulesMu guards modules. Open is fully serialized under this mutex;
+// Sym takes it briefly for the map lookup.
 var modulesMu sync.Mutex
 
 // modules maps SONAME → Handle for every module currently loaded,
 // including the host itself (keyed "mazarin-host"). Populated by
 // RegisterHost and Open.
+//
+// There is no cross-module symbol table. A plugin imports only symbols
+// of the host-resident packages, and those come from the host: the
+// host Handle's exports are the whole import namespace. A plugin's own
+// exports serve Handle.Sym and nothing else, so two plugins may define
+// the same name (every plugin carries its own type:string, for one)
+// without either seeing the other's.
 var modules = map[string]*Handle{}
 
-// globalSyms is the flat, cross-module symbol table used only during
-// Open's UNDEF resolution pass. It is keyed by symbol name; each entry
-// records the defining module and the resolved absolute address.
-// Publishing to this map is the final step of Open, after relocations
-// have completed.
-var globalSyms = map[string]symEntry{}
-
-type symEntry struct {
-	addr   uintptr
-	module *Handle
-}
-
-// resolveGlobal looks up an UND symbol name in the global table, trying
+// resolveImport looks up an UND symbol name in the host's exports, trying
 // both the plain name and the ".abi0"-suffixed variant in either
 // direction. Background:
 //
@@ -161,19 +156,20 @@ type symEntry struct {
 // to emit duplicate aliases. See
 // mazlink-patches/cmd/link/internal/ld/mazdl.go for the matching
 // emission logic.
-func resolveGlobal(name string) (symEntry, bool) {
-	if e, ok := globalSyms[name]; ok {
-		return e, true
+func resolveImport(name string) (uintptr, bool) {
+	host := modules[hostSoname].exports
+	if addr, ok := host[name]; ok {
+		return addr, true
 	}
-	if e, ok := globalSyms[name+".abi0"]; ok {
-		return e, true
+	if addr, ok := host[name+".abi0"]; ok {
+		return addr, true
 	}
 	if stripped, found := strings.CutSuffix(name, ".abi0"); found {
-		if e, ok := globalSyms[stripped]; ok {
-			return e, true
+		if addr, ok := host[stripped]; ok {
+			return addr, true
 		}
 	}
-	return symEntry{}, false
+	return 0, false
 }
 
 // hostSoname is the sentinel DT_NEEDED token stamped into every plugin by

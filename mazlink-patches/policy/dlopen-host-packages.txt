@@ -39,7 +39,7 @@ internal/goexperiment
 # ---------------------------------------------------------------------
 # mazdl / mazhost — the one-generic-shepherd must own all plugin loading.
 #
-# Rationale: mazdl carries package state (modules, globalSyms, modulesMu)
+# Rationale: mazdl carries package state (modules, modulesMu)
 # that tracks every loaded .maz in the process. If each plugin carried
 # its own copy of mazdl, plugin-side calls to mazhost.LoadMazBootstrap
 # would populate a *different* module table than the one the shepherd

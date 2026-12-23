@@ -60,15 +60,10 @@ func registerFixtureHost(t *testing.T, path string) *Handle {
 	modulesMu.Lock()
 	defer modulesMu.Unlock()
 	modules = map[string]*Handle{hostSoname: h}
-	globalSyms = map[string]symEntry{}
-	for name, addr := range h.exports {
-		globalSyms[name] = symEntry{addr: addr, module: h}
-	}
 	t.Cleanup(func() {
 		modulesMu.Lock()
 		defer modulesMu.Unlock()
 		modules = map[string]*Handle{}
-		globalSyms = map[string]symEntry{}
 	})
 	return h
 }
@@ -159,7 +154,6 @@ func TestTwoPluginsExportingTheSameNameEachResolveTheirOwn(t *testing.T) {
 			t.Fatalf("loading %s: %v", pkg, err)
 		}
 		modulesMu.Lock()
-		publishExports(h)
 		modules[h.soname] = h
 		modulesMu.Unlock()
 		marker, err := h.Sym(shared)
@@ -190,7 +184,7 @@ func TestTwoPluginsExportingTheSameNameEachResolveTheirOwn(t *testing.T) {
 	}
 
 	modulesMu.Lock()
-	_, visible := resolveGlobal(shared)
+	_, visible := resolveImport(shared)
 	modulesMu.Unlock()
 	if visible {
 		t.Fatalf("%s, exported by a plugin, resolves as an import for later plugins", shared)

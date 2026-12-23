@@ -17,7 +17,7 @@ import (
 //
 // Other reloc types in .rela.dyn (GLOB_DAT, 64-bit against named syms)
 // are skipped here and handled in applySymbolRelocs, which needs the
-// resolved globalSyms table.
+// host's exports.
 func applyRelative(base uintptr, rela []byte) error {
 	for off := 0; off+24 <= len(rela); off += 24 {
 		rOffset := binary.LittleEndian.Uint64(rela[off:])
@@ -36,7 +36,7 @@ func applyRelative(base uintptr, rela []byte) error {
 }
 
 // applySymbolRelocs walks .rela.dyn and .rela.plt and resolves every
-// non-RELATIVE entry by looking up its symbol name in globalSyms.
+// non-RELATIVE entry by looking up its symbol name in the host's exports.
 // Supported types:
 //   - R_X86_64_GLOB_DAT    : *(base + r_offset) = symaddr + addend
 //   - R_X86_64_JMP_SLOT    : *(base + r_offset) = symaddr
@@ -71,17 +71,17 @@ func applySymbolRelocs(base uintptr, rela []byte, syms []elf.Symbol) error {
 		//     against its own data symbols (e.g. internal/strconv
 		//     lookup tables) because the compiler threads the reference
 		//     through an indirection regardless of who defines it.
-		//  2. Otherwise (SHN_UNDEF) look the name up in globalSyms —
-		//     this is where host-resident policy symbols land.
+		//  2. Otherwise (SHN_UNDEF) look the name up in the host's
+		//     exports — this is where host-resident policy symbols land.
 		var symAddr uintptr
 		if sym.Section != elf.SHN_UNDEF {
 			symAddr = base + uintptr(sym.Value)
 		} else {
-			e, ok := resolveGlobal(sym.Name)
+			addr, ok := resolveImport(sym.Name)
 			if !ok {
 				return errorf("Open", "", sym.Name, "unresolved symbol (reloc type %v at 0x%x)", rt, rOffset)
 			}
-			symAddr = e.addr
+			symAddr = addr
 		}
 		target := base + uintptr(rOffset)
 

@@ -9,8 +9,8 @@ import (
 // Open loads the .maz plugin at filename into the current address space
 // and returns a Handle through which the caller can reach the plugin's
 // exported symbols. Open is fully serialized — two concurrent loads
-// block each other — because globalSyms publication must be atomic with
-// respect to another load's UNDEF resolution.
+// block each other — because the module table and the runtime's module
+// list are shared by every load.
 //
 // Pipeline (each step gated by the previous succeeding):
 //
@@ -27,14 +27,15 @@ import (
 //     agree with the host's for every host-resident package the
 //     plugin was built against (abi.go).
 //  6. Resolve UNDEF relocations (.rela.dyn + .rela.plt) by looking up
-//     each referenced name in globalSyms.
+//     each referenced name in the host's exports.
 //  7. Flip per-segment page permissions to what the phdr p_flags say
 //     (R, RX, RW). Any slot we need to patch later is covered by the
 //     RW segment; executable regions become RX now.
 //  8. Run DT_INIT_ARRAY (first entry = linker's addmoduledata wrapper,
 //     remainder = user inits).
-//  9. Publish the plugin's DEFINED dynsym to globalSyms under its
-//     SONAME (or filename if no SONAME set).
+//  9. Record the module under its SONAME (the filename). Its DEFINED
+//     dynsym entries are reachable through Handle.Sym only; they are
+//     never offered to another plugin's imports.
 //
 // On any step's failure the partial state is left in place — MVP does
 // not roll back; the caller should treat a failed Open as a terminal
@@ -72,7 +73,6 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 	if err := runModuleInit(filename, h); err != nil {
 		return nil, err
 	}
-	publishExports(h)
 	modules[h.soname] = h
 	return h, nil
 }
@@ -256,24 +256,6 @@ func runModuleInit(filename string, h *Handle) error {
 	// registered) and returns its initTasks; runtime.doInit runs them.
 	// Mirrors the two-step sequence in src/plugin/plugin_dlopen.go.
 	return runPluginInitTasks(filename)
-}
-
-// publishExports is step 9: add the plugin's DEFINED exports to
-// globalSyms. Caller holds modulesMu.
-func publishExports(h *Handle) {
-	for name, addr := range h.exports {
-		// Duplicate-name handling: the plugin's dynsym includes its own
-		// copies of compiler-generated type descriptors (type:uint8,
-		// type:int, itabs, etc.) that the host has already published from
-		// its -dlopen-host-exports policy. The plugin's own GLOB_DAT for
-		// those symbols resolves intra-module (see applySymbolRelocs) so
-		// we don't need to overwrite globalSyms. Skipping the duplicate
-		// keeps the host as the canonical owner and prevents a later
-		// plugin from binding against this plugin's type copies.
-		if _, dup := globalSyms[name]; !dup {
-			globalSyms[name] = symEntry{addr: addr, module: h}
-		}
-	}
 }
 
 // sectionBytes returns the raw bytes of a named section, or an empty

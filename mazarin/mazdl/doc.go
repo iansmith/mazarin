@@ -16,8 +16,8 @@
 //     symbol the plugin DEFINED in its own dynsym.
 //
 // There is no cross-module lookup: Handle.Sym only returns this module's
-// own defined symbols. The global table is used only during Open's UNDEF
-// resolution pass, never read by user code.
+// own defined symbols, and a plugin's imports resolve against the host's
+// exports only, never against another plugin's.
 //
 // Phase 4 MVP limits:
 //   - arm64 and amd64 (R_AARCH64_{RELATIVE,GLOB_DAT,JUMP_SLOT} /
@@ -25,7 +25,8 @@
 //   - Linux only (plain mmap via syscall; no SysMapELFSegment kernel
 //     syscall yet — that lands when we integrate with the real shepherd).
 //   - Plugin DT_NEEDED must be exactly "mazarin-host".
-//   - Duplicate symbol export across modules is an error (no last-wins).
+//   - Two plugins may export the same symbol name; each Handle resolves
+//     its own.
 //
 // See design/MAZARIN-DLOPEN.md §6 for the full design.
 package mazdl
