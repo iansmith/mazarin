@@ -29,7 +29,9 @@ import (
 func main() {
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: go-sleep duration\n")
-		fmt.Fprintf(os.Stderr, "Pause for specified duration.\n\n")
+		fmt.Fprintf(os.Stderr, "       go-sleep -forever duration\n")
+		fmt.Fprintf(os.Stderr, "Pause for specified duration. With -forever, do not sleep: exit 0 if\n")
+		fmt.Fprintf(os.Stderr, "the duration would wait until interrupted, 1 if not, 2 on a bad argument.\n\n")
 		fmt.Fprintf(os.Stderr, "Duration can be:\n")
 		fmt.Fprintf(os.Stderr, "  N      Seconds (integer or decimal)\n")
 		fmt.Fprintf(os.Stderr, "  Ns     Seconds\n")
@@ -41,6 +43,9 @@ func main() {
 
 	if flag.NArg() != 1 {
 		flag.Usage()
+		if *forever {
+			os.Exit(2) // 1 means "would not wait forever"
+		}
 		os.Exit(1)
 	}
 

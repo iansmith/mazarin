@@ -124,7 +124,8 @@ system. Any other number is a boot-and-quit in that many seconds.
 After QEMU stops, the run targets grade the boot with `go tool
 boot-grade`: the task exits non-zero if any line of the serial log
 holds the word `FAIL` or reports a crash (a Go `panic: ` or `fatal
-error: ` line, or the word `PANIC` or `FATAL`), or if a PASS line listed
+error: ` line, the word `PANIC` or `FATAL`, or one of the kernel's death
+reports listed at the top of `cmd/boot-grade/main.go`), or if a PASS line listed
 in `config/boot-markers.<arch>.txt` is missing. The default 5 seconds is
 too short for the boot tests to finish, so a 5-second run always
 grades as failed; use `TIMEOUT=45` with `run-arm64-hvf` (more on a

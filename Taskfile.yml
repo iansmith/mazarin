@@ -719,7 +719,7 @@ tasks:
   # ===========================================================================
 
   run:
-    desc: "Run ARM64 diplomat+kmazarin in QEMU (shorthand for run-arm64)"
+    desc: "Run ARM64 diplomat+kmazarin in QEMU, then grade the boot tests (shorthand for run-arm64)"
     cmds:
       - task: run-arm64
         vars:
