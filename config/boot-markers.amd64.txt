@@ -1,0 +1,37 @@
+# boot-markers.amd64.txt — what a good x86_64 boot prints on the serial console.
+#
+# Read by `go tool boot-grade config/boot-markers.amd64.txt <serial-log>`,
+# which the run-x86_64 task calls last. The boot fails when a marker below is
+# on no line of the log, when any line holds the upper-case word FAIL, or
+# when any line reports a crash (it starts with `panic: ` or `fatal error: `,
+# holds the upper-case word PANIC or FATAL, or is one of the kernel's death
+# reports such as `[KILLED] shepherd PID=` or `F:<addr>@<rip>`; the full list
+# is at the top of cmd/boot-grade/main.go).
+#
+# Format: one marker per line; blank lines and lines starting with '#' are
+# ignored. A marker is plain text that must appear inside one log line.
+#
+# Keep this list in step with config/startup.amd64.toml. Only forkexectest is
+# listed, because it is the only test program on the x86_64 disk image:
+# xfertest, transfertest and sharetest are not bundled there (MAZ-277). Add
+# their markers from boot-markers.arm64.txt when they are, except
+# `[constest] PASS survived console backpressure`: that stage is arm64-only
+# and xfertest prints `[constest] SKIP` on amd64.
+#
+# As of 2026-12-23 an amd64 boot grades as failed: forkexectest's three
+# fork/exec stages print `FAIL ... fork/exec /forkexecchild.elf: function not
+# implemented` (ENOSYS on amd64, tracked as MAZ-157). The list below is what
+# a good boot must print, so it stays as it is until that is fixed.
+#
+# How long to boot: under TCG forkexectest printed its last line about 7 s
+# after the kernel took over, 36 s after QEMU started (measured 2026-12-23).
+# TIMEOUT=100 leaves room for a real grade (a failing one today, see above).
+#
+# Not listed: sophie, for the reason given in boot-markers.arm64.txt.
+
+# forkexectest: fork + exec + wait4
+[forkexectest] PASS single child
+[forkexectest] PASS in-child intent
+[forkexectest] PASS concurrent
+[forkexectest] PASS clean failure
+[forkexectest] PASS all checks done

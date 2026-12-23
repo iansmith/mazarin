@@ -1,4 +1,8 @@
 # startup.arm64.toml — ARM64 shepherd launch sequence (read by fs from disk)
+#
+# The test programs launched here are graded by `go tool boot-grade` against
+# config/boot-markers.arm64.txt. When you add or remove a test program, or
+# change a PASS line it prints, change that list too.
 # NOTE: linux and rachel are launched explicitly by fs in bootSequence
 # (linux first, then rachel) before this config is read.
 
@@ -36,7 +40,7 @@ path = "/xfertest.maz"
 
 # MAZ-114 fork+exec+wait4 end-to-end acceptance smoke (the MAZ-62 umbrella DoD).
 # forkexectest.elf is a FULL ELF (not a .maz) that os/exec's /forkexecchild.elf
-# in four scenarios. PASS = `[forkexectest] all checks done` + per-stage
+# in four scenarios. PASS = `[forkexectest] PASS all checks done` + per-stage
 # `[forkexectest] PASS ...` lines in the serial log.
 #
 # Re-enabled by MAZ-127 (vfork double-return fix). Process-flavor clone now

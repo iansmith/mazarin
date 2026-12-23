@@ -121,6 +121,22 @@ seconds** and dumping the serial log. `TIMEOUT=0` means "run until I
 stop it", which is what you want when you are actually driving the
 system. Any other number is a boot-and-quit in that many seconds.
 
+After QEMU stops, the run targets grade the boot with `go tool
+boot-grade`: the task exits non-zero if any line of the serial log
+holds the word `FAIL` or reports a crash (a Go `panic: ` or `fatal
+error: ` line, the word `PANIC` or `FATAL`, or one of the kernel's death
+reports listed at the top of `cmd/boot-grade/main.go`), or if a PASS line listed
+in `config/boot-markers.<arch>.txt` is missing. The default 5 seconds is
+too short for the boot tests to finish, so a 5-second run always
+grades as failed; use `TIMEOUT=45` with `run-arm64-hvf` (more on a
+busy host) and `TIMEOUT=100` with `run-x86_64` for a real grade.
+`run-arm64` emulates the CPU and needs far longer than 45 seconds; how
+long has not been measured. On x86_64 the real grade is a failing one
+today: forkexectest's fork/exec stages fail there with "function not
+implemented" (MAZ-157).
+A `TIMEOUT=0` run is not graded: it ends when you stop it, not when the
+tests are done, and the task says so in its last line.
+
 A QEMU window opens, shows the UEFI splash, then mazarin's kernel
 boots and rachel (the window manager) starts compositing application
 windows. Within a few seconds the mail app comes up -- a real message

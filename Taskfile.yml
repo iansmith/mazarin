@@ -719,14 +719,24 @@ tasks:
   # ===========================================================================
 
   run:
-    desc: "Run ARM64 diplomat+kmazarin in QEMU (shorthand for run-arm64)"
+    desc: "Run ARM64 diplomat+kmazarin in QEMU, then grade the boot tests (shorthand for run-arm64)"
     cmds:
       - task: run-arm64
         vars:
           TIMEOUT: '{{.TIMEOUT | default "5"}}'
 
+  grade-boot:
+    desc: Grade the serial log of a run that has ended (internal task)
+    internal: true
+    cmds:
+      # Called with MARKERS, LOG_FILE and TIMEOUT.
+      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
+      # not graded. go-sleep itself says which values it waits forever on
+      # (0, 00, 0.0, ...), so this agrees with the caller's sleep.
+      - 'if {{.GO}} tool go-sleep -forever {{.TIMEOUT}}s; then {{.GO}} tool go-echo "Boot not graded: TIMEOUT={{.TIMEOUT}} is an interactive run. Use TIMEOUT=N for a graded boot."; else {{.GO}} tool boot-grade {{.MARKERS}} {{.LOG_FILE}}; fi'
+
   run-arm64:
-    desc: "Run ARM64 diplomat+kmazarin in QEMU (TIMEOUT=N for timeout, default=5s)"
+    desc: "Run ARM64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; the CPU is emulated, so a full grade needs far longer than run-arm64-hvf's 45 s, not measured)"
     deps: [diplomat:esp-arm64, disk-arm64]
     vars:
       TIMEOUT: '{{.TIMEOUT | default "5"}}'
@@ -749,6 +759,13 @@ tasks:
       - '{{.GO}} tool go-echo "  CPU log:  {{.CPU_LOG_FILE}}"'
       - '{{.GO}} tool go-echo'
       - '{{.GO}} tool go-echo "To view CPU log: tail -100 {{.CPU_LOG_FILE}}"'
+      # Last: grade the boot. Exits non-zero when a marker of the list is
+      # missing from the serial log, a line holds the word FAIL, or a line
+      # reports a crash. A run that is too short fails with missing markers.
+      # run-arm64-hvf needs TIMEOUT=45 for the full list; this task emulates
+      # the CPU and needs longer (not measured).
+      - task: grade-boot
+        vars: {MARKERS: config/boot-markers.arm64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
   run-arm64-background:
     desc: Start QEMU with ARM64 diplomat in background (internal task)
@@ -772,7 +789,7 @@ tasks:
   # Requires macOS with an Apple Silicon (M-series) CPU.
   # Not available on Linux or Intel Macs — use run-arm64 (TCG) instead.
   run-arm64-hvf:
-    desc: "Run ARM64 diplomat+kmazarin in QEMU with HVF acceleration (macOS Apple Silicon only)"
+    desc: "Run ARM64 diplomat+kmazarin in QEMU with HVF acceleration, then grade the boot tests (macOS Apple Silicon only; TIMEOUT=45 for a full grade)"
     deps: [diplomat:esp-arm64, disk-arm64]
     vars:
       TIMEOUT: '{{.TIMEOUT | default "5"}}'
@@ -795,6 +812,12 @@ tasks:
       - '{{.GO}} tool go-echo "  CPU log:  {{.CPU_LOG_FILE}}"'
       - '{{.GO}} tool go-echo'
       - '{{.GO}} tool go-echo "To view CPU log: tail -100 {{.CPU_LOG_FILE}}"'
+      # Last: grade the boot. Exits non-zero when a marker of the list is
+      # missing from the serial log, a line holds the word FAIL, or a line
+      # reports a crash. The full list needs TIMEOUT=45; a shorter run fails
+      # with missing markers.
+      - task: grade-boot
+        vars: {MARKERS: config/boot-markers.arm64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
   run-arm64-hvf-background:
     desc: Start QEMU with ARM64 diplomat + HVF in background (macOS Apple Silicon only)
@@ -842,7 +865,7 @@ tasks:
       - '{{.GO}} tool go-echo "=================================================================="'
 
   run-x86_64:
-    desc: "Run x86_64 diplomat+kmazarin in QEMU (TIMEOUT=N for timeout, default=5s)"
+    desc: "Run x86_64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; TIMEOUT=100 for a full grade, which fails today: fork/exec is ENOSYS on amd64, MAZ-157)"
     deps: [diplomat:esp-x86_64-kmazarin, disk-x86_64]
     vars:
       TIMEOUT: '{{.TIMEOUT | default "5"}}'
@@ -860,6 +883,12 @@ tasks:
       - '{{.GO}} tool safe-serial-read {{.LOG_FILE}}'
       - '{{.GO}} tool go-echo'
       - '{{.GO}} tool go-echo "Log file: {{.LOG_FILE}}"'
+      # Last: grade the boot. Exits non-zero when a marker of the list is
+      # missing from the serial log, a line holds the word FAIL, or a line
+      # reports a crash. The full list needs TIMEOUT=100; a shorter run fails
+      # with missing markers.
+      - task: grade-boot
+        vars: {MARKERS: config/boot-markers.amd64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
   run-x86_64-background:
     desc: Start QEMU with diplomat + kmazarin in background (internal task)
@@ -963,7 +992,7 @@ tasks:
     deps: [check-env]
     cmds:
       - '{{.GO}} tool go-echo "Running tests..."'
-      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./kmazarin/proc/... ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./maz/linux/internal/... ./mazarin/sys/'
+      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./kmazarin/proc/... ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/'
       # kmazarin/ds is not host-testable as a package: TestNanoWait assumes the
       # kernel tick rate and fails on the host clock, and TestSpinlockLose
       # SIGSEGVs in spinlock_arm64.s's dead-handler (it jumps to a kernel-only

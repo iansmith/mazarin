@@ -5,8 +5,10 @@
 //	SysShareNetPageWithClient  — caller-owned page mapped RW into a client
 //
 // It is launched once per boot via /xfertest.maz and prints PASS/FAIL lines to
-// the UART. Any regression in either syscall surfaces in the serial log at
-// the next boot.
+// the UART, ending with one `[xfertest] PASS all checks done` or
+// `[xfertest] FAIL checks failed` line. `go tool boot-grade` reads the serial
+// log: it requires the PASS lines listed in config/boot-markers.arm64.txt and
+// fails the boot on any FAIL line (the run-arm64 tasks call it).
 //
 // The test uses the linux shepherd as the transfer target (guaranteed to be
 // running before user programs start). Pages transferred to linux remain
@@ -56,15 +58,20 @@ const (
 	patternA  = byte(0xAB)
 	patternB  = byte(0xCD)
 	targetSym = "linux" // resolvable via sys.GetShepherdByName
+
+	// nonDefaultElfFlags is what the two flag-preserve stages pass as the
+	// target's flags: it differs from the caller's own R+W, so a rollback
+	// that restores the wrong set shows.
+	nonDefaultElfFlags uint32 = 0x7 // PF_R | PF_W | PF_X
 )
 
 //go:noinline
 func MazarinMain() {
 	sys.UartWriteString(tag + "start\n")
 	if runSmokeTests() {
-		sys.UartWriteString(tag + "all checks done\n")
+		sys.UartWriteString(tag + "PASS all checks done\n")
 	} else {
-		sys.UartWriteString(tag + "checks failed; staying alive\n")
+		sys.UartWriteString(tag + "FAIL checks failed; staying alive\n")
 	}
 	// MUST reach this unconditionally. xfertest can have live clump
 	// entries in linux's address space (post-TransferDMAClump) or pages
@@ -76,17 +83,21 @@ func MazarinMain() {
 	select {}
 }
 
-// runSmokeTests returns true if every stage passed. Early returns are
-// fine; MazarinMain's keep-alive loop runs regardless of outcome.
+// runSmokeTests runs every stage and returns true only if every stage passed.
+// MazarinMain's keep-alive runs whatever the outcome.
 //
-// Stages called from runSmokeTests follow one of two conventions:
-//   - `func testXxx() bool` — blocking; `false` halts subsequent stages.
-//     Use when later stages depend on this one succeeding.
-//   - `func testXxx()` — non-blocking; failure prints FAIL but stages continue.
-//     Use for loud-but-ignorable stages.
+// The rule for stages:
+//   - every stage is a `func testXxx(...) bool` that prints its own PASS or
+//     FAIL line and returns its result;
+//   - results are combined as `ok = testXxx() && ok`. A failed stage does not
+//     stop the stages after it, and it always turns the final line into FAIL.
+//     Do not write `ok = ok && testXxx()`: that skips every stage after the
+//     first failure;
+//   - do not add a stage without a result: its FAIL line would not reach the
+//     final line.
 //
-// The no-return signature is a contract; don't promote a non-blocking stage
-// to blocking without explicit ticket approval.
+// The only early return is the target lookup below: no stage can run without
+// the target's SID. It returns false, so the final line is still FAIL.
 func runSmokeTests() bool {
 	// Wait for the target shepherd to be ready. Without this the smoke test
 	// races the launcher; targetSym is a key shepherd brought up early but
@@ -106,15 +117,50 @@ func runSmokeTests() bool {
 	// Proves DoD items 1-3 from the guest side: os.Pipe() -> pipe2(O_CLOEXEC)
 	// delegated to the linux shepherd, a byte round-trip through the shared
 	// pipe data plane, EOF after the write end closes, and the close-on-exec
-	// flag reported on both ends. Non-blocking stage: prints its own
-	// [pipe2test] PASS/FAIL marker and does not gate the transfer stages.
-	testPipe2()
+	// flag reported on both ends. Prints its own [pipe2test] PASS/FAIL marker.
+	ok := testPipe2()
 
 	// --- Test 0b: chdir errno contract through the delegate path (MAZ-206) ---
-	// Non-blocking: prints its own [chdirtest] PASS/FAIL marker.
-	testChdir()
+	// Prints its own [chdirtest] PASS/FAIL marker.
+	ok = testChdir() && ok
 
-	// --- Test 1: SyscallTransferDMAClump ---
+	ok = testTransferDMAClump(targetSID) && ok
+	ok = testTransferDMAClumpRollback(targetSID) && ok
+	ok = testTransferDMAClumpFlags(targetSID) && ok
+	ok = testShareNetPage(targetSID) && ok
+
+	// --- Test 3: NetIPC round-trip against net.elf via NetClient ---
+	ok = testNetClient() && ok
+
+	// MAZ-49 end-to-end: GET / against example.com via the protocol-http
+	// shepherd. Uses its own mazarin/httpclient (it does not share
+	// testNetClient's NetClient) on a dedicated response ring, so it runs
+	// even when the NetClient could not be set up.
+	ok = testHttpsExample() && ok
+
+	ok = testTransferPagesRollback(targetSID) && ok
+	ok = testTransferPagesMultiChunk(targetSID) && ok
+	ok = testTransferPagesFlags(targetSID) && ok
+
+	// --- MAZ-204 stage: block/wake stress ---
+	// Drive thousands of delegate block/wake cycles across two goroutines
+	// (→ two CPUs) to exercise the publish→save race window. Each pipe
+	// write+read is a delegate round-trip that blocks the calling thread.
+	ok = testBlockWakeStress() && ok
+
+	// --- Final stage: console-backpressure survival (MAZ-193) ---
+	// Runs LAST so a machine wedge here cannot mask the stages above.
+	// A live FAIL (hdrops==0, short-circuited flood) turns the final line
+	// into FAIL like any other stage. Its other failure is machine death:
+	// then neither this stage's PASS nor the final line prints, and
+	// boot-grade reports both markers missing (plus E:00 in serial).
+	ok = testConsoleBackpressure() && ok
+	return ok
+}
+
+// testTransferDMAClump is Test 1: SyscallTransferDMAClump hands one clump to
+// the target.
+func testTransferDMAClump(targetSID int) bool {
 	clump1, err := mem.AllocContiguous(4096)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: AllocContiguous#1: " + err.Error() + "\n")
@@ -133,8 +179,12 @@ func runSmokeTests() bool {
 		return false
 	}
 	sys.UartWriteString(tag + "PASS TransferDMAClump dstVA=0x" + sys.Hex64(uint64(dstVA)) + "\n")
+	return true
+}
 
-	// --- Test 1b: TransferDMAClump rollback on MapPageInProcess failure ---
+// testTransferDMAClumpRollback is Test 1b: TransferDMAClump rollback on
+// MapPageInProcess failure.
+func testTransferDMAClumpRollback(targetSID int) bool {
 	// Arm a one-shot MapPageInProcess failure via the kernel debug knob,
 	// then attempt a transfer that must fail mid-Pass-2 and roll back. The
 	// rollback restores caller ownership + mapping; the source clump entry
@@ -167,8 +217,12 @@ func runSmokeTests() bool {
 		return false
 	}
 	sys.UartWriteString(tag + "PASS TransferDMAClump rollback on MapPageInProcess failure\n")
+	return true
+}
 
-	// --- Test 1c: TransferDMAClump rollback preserves caller's PTE flags (MAZ-39) ---
+// testTransferDMAClumpFlags is Test 1c: TransferDMAClump rollback preserves
+// the caller's PTE flags (MAZ-39).
+func testTransferDMAClumpFlags(targetSID int) bool {
 	// Pass a non-default elfFlags to the syscall (R+W+X = 7). With the buggy
 	// rollback this would restore the caller's mapping using elfFlags=7
 	// (mismatch with the caller's pre-transfer R+W = 6). With the fix, rollback
@@ -187,7 +241,6 @@ func runSmokeTests() bool {
 		sys.UartWriteString(tag + "FAIL: flag-preserve test — caller page unmapped before transfer\n")
 		return false
 	}
-	const nonDefaultElfFlags uint32 = 0x7 // PF_R | PF_W | PF_X
 	sys.SetMapFailInjection(true)
 	_, fpErr := sys.TransferDMAClump(targetSID, clumpFlags.Addr, nonDefaultElfFlags)
 	sys.SetMapFailInjection(false)
@@ -213,10 +266,11 @@ func runSmokeTests() bool {
 	}
 	sys.UartWriteString(tag + "PASS TransferDMAClump rollback preserves caller PTE flags (flags=0x" +
 		sys.Hex64(uint64(flagsBefore)) + ")\n")
+	return true
+}
 
-	// --- Test 2: SyscallShareNetPageWithClient ---
-	// The first clump's table entry is gone after the transfer, so we can
-	// allocate a second clump without bumping into MaxDMAClumps.
+// testShareNetPage is Test 2: SyscallShareNetPageWithClient.
+func testShareNetPage(targetSID int) bool {
 	clump2, err := mem.AllocContiguous(4096)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: AllocContiguous#2: " + err.Error() + "\n")
@@ -235,20 +289,17 @@ func runSmokeTests() bool {
 		return false
 	}
 	sys.UartWriteString(tag + "PASS ShareNetPageWithClient clientVA=0x" + sys.Hex64(uint64(clientVA)) + "\n")
+	return true
+}
 
-	// --- Test 3: NetIPC round-trip against net.elf via NetClient ---
-	if !testNetClient() {
-		return false
-	}
-
-	// --- Test 4: TransferPages partial-failure rollback (MAZ-37 Phase 0 red test) ---
+// testTransferPagesRollback is Test 4: TransferPages partial-failure rollback
+// (MAZ-37).
+func testTransferPagesRollback(targetSID int) bool {
 	// Allocate caller-owned pages, arm a one-shot MapPageInProcess failure,
 	// call sys.TransferPages, expect ENOMEM, then VERIFY THE SOURCE PAGES ARE
-	// STILL READABLE post-call. On current code (no rollback for TransferPages),
-	// the forward Pass-2 unmap drops the caller's mapping before the failing
-	// map call, so reading pagesTP[0] page-faults xfertest and we never reach
-	// the PASS line. After MAZ-37 lands, rollback restores caller mappings and
-	// this stage passes cleanly.
+	// STILL READABLE post-call. Without rollback, the forward Pass-2 unmap
+	// drops the caller's mapping before the failing map call, so reading
+	// pagesTP[0] page-faults xfertest and the PASS line never prints.
 	pagesTP, allocErr := mem.AllocPagesSlice(2, mem.PageShared)
 	if allocErr != nil {
 		sys.UartWriteString(tag + "FAIL: AllocPagesSlice#TP: " + allocErr.Error() + "\n")
@@ -269,16 +320,19 @@ func runSmokeTests() bool {
 		sys.UartWriteString(tag + "FAIL: TransferPages rollback — expected ENOMEM, got: " + tpErr.Error() + "\n")
 		return false
 	}
-	// The next read crashes xfertest on current code (no rollback). After
-	// MAZ-37, the rollback restores the mapping and the pattern survives.
+	// Without rollback the next read crashes xfertest; with it the mapping
+	// is back and the pattern survives.
 	if pagesTP[0] != patternA {
 		sys.UartWriteString(tag + "FAIL: TransferPages rollback — source page contents corrupted (got 0x" +
 			sys.Hex64(uint64(pagesTP[0])) + ")\n")
 		return false
 	}
 	sys.UartWriteString(tag + "PASS TransferPages rollback on MapPageInProcess failure\n")
+	return true
+}
 
-	// --- Test 4b: TransferPages MULTI-CHUNK rollback ---
+// testTransferPagesMultiChunk is Test 4b: TransferPages MULTI-CHUNK rollback.
+func testTransferPagesMultiChunk(targetSID int) bool {
 	// Allocate transferChunkPages+8 = 4104 caller-owned pages (slightly larger
 	// than one kernel chunk so we exercise cross-chunk rollback). Arm
 	// SetMapFailAfter(4097) so the first 4096 forward maps (all of chunk 0)
@@ -323,8 +377,12 @@ func runSmokeTests() bool {
 		}
 	}
 	sys.UartWriteString(tag + "PASS TransferPages multi-chunk rollback (chunks restored)\n")
+	return true
+}
 
-	// --- Test 4c: TransferPages rollback preserves caller's PTE flags (MAZ-39) ---
+// testTransferPagesFlags is Test 4c: TransferPages rollback preserves the
+// caller's PTE flags (MAZ-39).
+func testTransferPagesFlags(targetSID int) bool {
 	// Sibling to Test 1c, exercising SyscallTransferPages's two rollback paths
 	// (transferPagesChunkInner Pass-2 prefix rollback AND
 	// rollbackPagesChunkInner cross-chunk rollback). Same shape: pass a
@@ -374,23 +432,7 @@ func runSmokeTests() bool {
 	}
 	sys.UartWriteString(tag + "PASS TransferPages rollback preserves caller PTE flags (flags=0x" +
 		sys.Hex64(uint64(fpFlagsBefore)) + ")\n")
-
-	// --- MAZ-204 stage: block/wake stress ---
-	// Drive thousands of delegate block/wake cycles across two goroutines
-	// (→ two CPUs) to exercise the publish→save race window. Each pipe
-	// write+read is a delegate round-trip that blocks the calling thread.
-	if !testBlockWakeStress() {
-		return false
-	}
-
-	// --- Final stage: console-backpressure survival (MAZ-193) ---
-	// Runs LAST so a machine wedge here cannot mask the stages above.
-	// Blocking (bool) so a live FAIL — hdrops==0, short-circuited flood —
-	// withholds "all checks done", which soak grading keys on; promoted
-	// from non-blocking at the MAZ-193 PR review gate. As the final stage
-	// the promotion halts nothing. Its other FAIL mode is machine death,
-	// graded by marker absence plus E:00 in serial.
-	return testConsoleBackpressure()
+	return true
 }
 
 func main() { MazarinMain() }
@@ -537,21 +579,21 @@ const chdirTag = "[chdirtest] "
 // path: empty → ENOENT, missing → ENOENT, a regular file → ENOTDIR, a real
 // directory → success with getcwd reporting it. The expected errnos are the
 // Linux ABI contract, not whatever the handler happens to return.
-func testChdir() {
+func testChdir() bool {
 	dir := "/tmp/xfertest-chdir"
 	file := dir + "/file"
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		sys.UartWriteString(chdirTag + "FAIL: setup mkdir: " + err.Error() + "\n")
-		return
+		return false
 	}
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		sys.UartWriteString(chdirTag + "FAIL: setup write: " + err.Error() + "\n")
-		return
+		return false
 	}
 	orig, err := os.Getwd()
 	if err != nil {
 		sys.UartWriteString(chdirTag + "FAIL: getwd: " + err.Error() + "\n")
-		return
+		return false
 	}
 	defer syscall.Chdir(orig)
 
@@ -592,6 +634,7 @@ func testChdir() {
 	if ok {
 		sys.UartWriteString(chdirTag + "PASS empty/missing/file/dir/NULL errno contract\n")
 	}
+	return ok
 }
 
 // pipeTag is the deterministic marker prefix the pipe2 guest stage prints.
@@ -621,11 +664,11 @@ func fdCloexec(fd uintptr) (set bool, ok bool) {
 // syscall.Write/Read on the *os.File fds to stay single-threaded and
 // deterministic (write fully before reading; close before the EOF read), which
 // avoids the runtime poller and never parks the lone calling thread.
-func testPipe2() {
+func testPipe2() bool {
 	r, w, err := os.Pipe()
 	if err != nil {
 		sys.UartWriteString(pipeTag + "FAIL os.Pipe: " + err.Error() + "\n")
-		return
+		return false
 	}
 	rfd := r.Fd()
 	wfd := w.Fd()
@@ -637,7 +680,7 @@ func testPipe2() {
 	wSet, wOK := fdCloexec(wfd)
 	if rOK && wOK && (!rSet || !wSet) {
 		sys.UartWriteString(pipeTag + "FAIL cloexec not set on both ends\n")
-		return
+		return false
 	}
 
 	// (DoD 1) Write a known sequence to the write end, read it back from the
@@ -646,49 +689,51 @@ func testPipe2() {
 	n, werr := syscall.Write(int(wfd), want)
 	if werr != nil {
 		sys.UartWriteString(pipeTag + "FAIL write: " + werr.Error() + "\n")
-		return
+		return false
 	}
 	if n != len(want) {
 		sys.UartWriteString(pipeTag + "FAIL short write: " + sys.Itoa(int64(n)) +
 			"/" + sys.Itoa(int64(len(want))) + "\n")
-		return
+		return false
 	}
 	got := make([]byte, len(want))
 	rn, rerr := syscall.Read(int(rfd), got)
 	if rerr != nil {
 		sys.UartWriteString(pipeTag + "FAIL read: " + rerr.Error() + "\n")
-		return
+		return false
 	}
 	if rn != len(want) || !bytes.Equal(got[:rn], want) {
 		sys.UartWriteString(pipeTag + "FAIL bytes mismatch: read " +
 			sys.Itoa(int64(rn)) + " of " + sys.Itoa(int64(len(want))) + "\n")
-		return
+		return false
 	}
 
 	// (DoD 2) Close the write end; the next read on the drained pipe must
 	// return EOF (0 bytes, no error) — the signal os/exec relies on.
 	if cerr := w.Close(); cerr != nil {
 		sys.UartWriteString(pipeTag + "FAIL close write end: " + cerr.Error() + "\n")
-		return
+		return false
 	}
 	eof := make([]byte, 8)
 	en, eerr := syscall.Read(int(rfd), eof)
 	if eerr != nil {
 		sys.UartWriteString(pipeTag + "FAIL read after close: " + eerr.Error() + "\n")
-		return
+		return false
 	}
 	if en != 0 {
 		sys.UartWriteString(pipeTag + "FAIL expected EOF (0), got " + sys.Itoa(int64(en)) + " bytes\n")
-		return
+		return false
 	}
 	_ = r.Close()
 
 	sys.UartWriteString(pipeTag + "PASS\n")
+	return true
 }
 
 // testNetClient drives the Phase 4 NetClient against net.elf and prints
 // PASS/FAIL per stage. NetClient's pending-map handles ReqID matching;
-// stages just call ergonomic methods.
+// stages just call ergonomic methods. If the NetClient cannot be set up, the
+// stages that need it do not run and the result is false.
 func testNetClient() bool {
 	if err := sys.WaitForShepherdReady("net", 5); err != nil {
 		sys.UartWriteString(tag + "FAIL: net not ready: " + err.Error() + "\n")
@@ -711,6 +756,19 @@ func testNetClient() bool {
 	}
 	sys.UartWriteString(tag + "PASS NetIPCConnect netSID=" + sys.Itoa(int64(netSID)) + "\n")
 
+	// The three stages below share nc and its dispatcher: a second
+	// NetClient on the same uring races for response delivery and times
+	// out on Connect.
+	ok := testNetClientUDP(nc)
+	ok = testNetClientTCP(nc) && ok
+	ok = testRealTCPExample(nc) && ok
+	return ok
+}
+
+// testNetClientUDP binds three UDP sockets and round-trips datagrams through
+// gvisor's loopback and the in-stack echo server. Each step needs the sockets
+// of the steps before it, so the first failure ends this stage.
+func testNetClientUDP(nc netclient.NetClient) bool {
 	connA, portA, err := nc.BindUDP([4]byte{}, 0)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: BindUDP A: " + err.Error() + "\n")
@@ -757,17 +815,7 @@ func testNetClient() bool {
 		}
 		sys.UartWriteString(tag + "PASS NetIPCClose connID=" + sys.Itoa(int64(c)) + "\n")
 	}
-
-	ok := testNetClientTCP(nc)
-	// Real-network smoke test reuses the same nc + dispatcher — a fresh
-	// NetClient on the same uring races for response delivery and times
-	// out on Connect. Non-blocking: testRealTCPExample has no return value.
-	testRealTCPExample(nc)
-	// MAZ-49 end-to-end: GET / against example.com via the protocol-http
-	// shepherd. Uses its own mazarin/httpclient (no nc sharing), runs
-	// concurrently-safe on a dedicated response ring.
-	testHttpsExample()
-	return ok
+	return true
 }
 
 // tcpEchoRoundTrip drives the full TCP echo exchange and EOF half-close
@@ -1020,8 +1068,7 @@ func udpRoundTrip(nc netclient.NetClient, label string, senderConn uint32,
 //
 // Reuses the caller's NetClient + dispatcher rather than creating its own —
 // a second dispatcher on the same uring races for response delivery.
-// Intentionally has no return value so callers cannot accidentally promote
-// a stage failure into a gate on subsequent stages.
+// Returns false on any FAIL, including the timeout.
 //
 // Wraps the body in a 10-second timeout. If the peer is unreachable (caught
 // earlier by netclient's 5s TCPConnect timeout) or hangs mid-response
@@ -1033,26 +1080,24 @@ func udpRoundTrip(nc netclient.NetClient, label string, senderConn uint32,
 // wrapper has already printed "timed out", causing log-order confusion.
 // If this ever surfaces in practice, gate inner emissions on an atomic.Bool
 // the wrapper flips when it gives up.
-func testRealTCPExample(nc netclient.NetClient) {
-	done := make(chan struct{}, 1)
-	go func() {
-		defer func() { done <- struct{}{} }()
-		runRealTCPExample(nc)
-	}()
+func testRealTCPExample(nc netclient.NetClient) bool {
+	done := make(chan bool, 1)
+	go func() { done <- runRealTCPExample(nc) }()
 	select {
-	case <-done:
-		return
+	case ok := <-done:
+		return ok
 	case <-time.After(10 * time.Second):
 		sys.UartWriteString(tag + "FAIL: realTcpExample timed out after 10s (peer hung or SLIRP unreachable)\n")
-		return
+		return false
 	}
 }
 
 // runRealTCPExample performs an HTTP/1.1 GET against example.com, validates
-// the response (status, body marker, size), and prints PASS/FAIL via UART.
+// the response (status, body marker, size), prints PASS/FAIL via UART and
+// returns whether it passed.
 // Invoked inside the goroutine spawned by testRealTCPExample; the parent
 // wrapper handles the 10s deadline.
-func runRealTCPExample(nc netclient.NetClient) {
+func runRealTCPExample(nc netclient.NetClient) bool {
 	// exampleComV4 (declared at top of file) is the Cloudflare anycast
 	// pin; example.com moved from Edgecast (93.184.215.14, static) to
 	// Cloudflare in early 2026 — IPs rotate more frequently now.
@@ -1061,19 +1106,19 @@ func runRealTCPExample(nc netclient.NetClient) {
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: realTcpExample TCPConnect to example.com: " +
 			err.Error() + " — SLIRP unwired, peer unreachable, or IP stale?\n")
-		return
+		return false
 	}
 
 	req := []byte("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
 	sent, err := nc.StreamSend(connID, req)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: realTcpExample StreamSend: " + err.Error() + "\n")
-		return
+		return false
 	}
 	if sent != len(req) {
 		sys.UartWriteString(tag + "FAIL: realTcpExample StreamSend short write sent=" +
 			sys.Itoa(int64(sent)) + " want=" + sys.Itoa(int64(len(req))) + "\n")
-		return
+		return false
 	}
 
 	// Do NOT half-close the write side. Cloudflare-fronted servers treat the
@@ -1092,7 +1137,7 @@ func runRealTCPExample(nc netclient.NetClient) {
 		chunk, err := nc.ReadStream(connID)
 		if err != nil {
 			sys.UartWriteString(tag + "FAIL: realTcpExample ReadStream: " + err.Error() + "\n")
-			return
+			return false
 		}
 		if chunk.Length > 0 {
 			payload := chunk.Payload()
@@ -1104,7 +1149,7 @@ func runRealTCPExample(nc netclient.NetClient) {
 			n += cp
 			if err := nc.ReleaseRX(connID, chunk.Page); err != nil {
 				sys.UartWriteString(tag + "FAIL: realTcpExample ReleaseRX: " + err.Error() + "\n")
-				return
+				return false
 			}
 		}
 		if chunk.EOF {
@@ -1113,7 +1158,7 @@ func runRealTCPExample(nc netclient.NetClient) {
 		if n >= maxResp {
 			sys.UartWriteString(tag + "FAIL: realTcpExample response exceeded " +
 				sys.Itoa(int64(maxResp)) + " bytes (cap reached before EOF)\n")
-			return
+			return false
 		}
 	}
 
@@ -1131,43 +1176,43 @@ func runRealTCPExample(nc netclient.NetClient) {
 		}
 		sys.UartWriteString(tag + "FAIL: realTcpExample response prefix mismatch (got: " +
 			string(resp[:end]) + ")\n")
-		return
+		return false
 	}
 	if !bytes.Contains(resp, []byte("Example Domain")) {
 		sys.UartWriteString(tag + "FAIL: realTcpExample response missing 'Example Domain' marker (bytes=" +
 			sys.Itoa(int64(n)) + ")\n")
-		return
+		return false
 	}
 	if n < 500 {
 		sys.UartWriteString(tag + "FAIL: realTcpExample response too small bytes=" +
 			sys.Itoa(int64(n)) + " (want >=500)\n")
-		return
+		return false
 	}
 
 	if err := nc.Close(connID); err != nil {
 		sys.UartWriteString(tag + "FAIL: realTcpExample Close: " + err.Error() + "\n")
-		return
+		return false
 	}
 
 	sys.UartWriteString(tag + "PASS realTcpExample bytes=" + sys.Itoa(int64(n)) +
 		" httpVersion=" + httpVersion + " status=200\n")
+	return true
 }
 
 // testHttpsExample is the MAZ-49 boot-time smoke test for end-to-end
 // HTTPS through the protocol-http shepherd via mazarin/httpclient.
 // Wrapped in a 30s timeout (TLS handshake + RTT to example.com can run
-// 1–3s on a healthy link). Non-blocking: prints PASS/FAIL via UART.
-func testHttpsExample() {
-	done := make(chan struct{}, 1)
-	go func() {
-		defer func() { done <- struct{}{} }()
-		runHttpsExample()
-	}()
+// 1–3s on a healthy link). Prints PASS/FAIL via UART; returns false on any
+// FAIL, including the timeout.
+func testHttpsExample() bool {
+	done := make(chan bool, 1)
+	go func() { done <- runHttpsExample() }()
 	select {
-	case <-done:
-		return
+	case ok := <-done:
+		return ok
 	case <-time.After(30 * time.Second):
 		sys.UartWriteString(tag + "FAIL: httpsExample timed out after 30s (protocol-http hung, peer unreachable, or IP stale?)\n")
+		return false
 	}
 }
 
@@ -1178,10 +1223,10 @@ func testHttpsExample() {
 // example.com is currently Cloudflare-fronted; the IP must match
 // realTcpExample's pin (refresh both together with `dig example.com`
 // if either stage starts failing).
-func runHttpsExample() {
+func runHttpsExample() bool {
 	if err := sys.WaitForShepherdReady("protocol-http", 5); err != nil {
 		sys.UartWriteString(tag + "FAIL: httpsExample WaitForShepherdReady(protocol-http): " + err.Error() + "\n")
-		return
+		return false
 	}
 
 	// Build the client. v1 doesn't actually use WithRootCAs on the
@@ -1193,7 +1238,7 @@ func runHttpsExample() {
 	)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: httpsExample httpclient.New: " + err.Error() + "\n")
-		return
+		return false
 	}
 
 	// Allocate the request Slab: 1 page = 4096 bytes of headers-prefix
@@ -1203,7 +1248,7 @@ func runHttpsExample() {
 	reqSlab, err := transfer.Allocate(4096, 0)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: httpsExample Allocate(req): " + err.Error() + "\n")
-		return
+		return false
 	}
 	defer reqSlab.Release()
 
@@ -1213,7 +1258,7 @@ func runHttpsExample() {
 	respSlab, err := transfer.Allocate(16384, 0)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: httpsExample Allocate(resp): " + err.Error() + "\n")
-		return
+		return false
 	}
 	defer respSlab.Release()
 
@@ -1227,24 +1272,25 @@ func runHttpsExample() {
 	resp, err := client.Do(req, respSlab)
 	if err != nil {
 		sys.UartWriteString(tag + "FAIL: httpsExample client.Do: " + err.Error() + "\n")
-		return
+		return false
 	}
 	if resp.StatusCode != 200 {
 		sys.UartWriteString(tag + "FAIL: httpsExample StatusCode=" + sys.Itoa(int64(resp.StatusCode)) + " want 200\n")
-		return
+		return false
 	}
 	// Body lives in respSlab at [HeaderEnd : HeaderEnd+BodyLen].
 	respBytes := respSlab.Bytes()
 	if resp.HeaderEnd+resp.BodyLen > len(respBytes) {
 		sys.UartWriteString(tag + "FAIL: httpsExample body offsets out of range\n")
-		return
+		return false
 	}
 	body := respBytes[resp.HeaderEnd : resp.HeaderEnd+resp.BodyLen]
 	if !bytes.Contains(body, []byte("Example Domain")) {
 		sys.UartWriteString(tag + "FAIL: httpsExample response missing 'Example Domain' marker (bodyLen=" +
 			sys.Itoa(int64(resp.BodyLen)) + ")\n")
-		return
+		return false
 	}
 	sys.UartWriteString(tag + "PASS httpsExample status=200 bodyLen=" +
 		sys.Itoa(int64(resp.BodyLen)) + "\n")
+	return true
 }

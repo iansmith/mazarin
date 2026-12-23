@@ -7,7 +7,9 @@
 //
 // PASS condition: the server-side Slab.Bytes() begins with the magic
 // payload that transferprobe wrote. Any failure prints [transfertest] FAIL
-// ... to the UART and the boot smoke catches it.
+// ... to the UART. `go tool boot-grade` fails the boot on that line, and also
+// when the PASS line is missing (config/boot-markers.arm64.txt requires it):
+// if transferprobe never Reserves, this server prints nothing at all.
 package main
 
 import (
