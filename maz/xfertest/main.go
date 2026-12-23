@@ -58,6 +58,11 @@ const (
 	patternA  = byte(0xAB)
 	patternB  = byte(0xCD)
 	targetSym = "linux" // resolvable via sys.GetShepherdByName
+
+	// nonDefaultElfFlags is what the two flag-preserve stages pass as the
+	// target's flags: it differs from the caller's own R+W, so a rollback
+	// that restores the wrong set shows.
+	nonDefaultElfFlags uint32 = 0x7 // PF_R | PF_W | PF_X
 )
 
 //go:noinline
@@ -78,25 +83,18 @@ func MazarinMain() {
 	select {}
 }
 
-// nonDefaultElfFlags is what the two flag-preserve stages pass as the target's
-// flags: it differs from the caller's own R+W, so a rollback that restores
-// the wrong set shows.
-const nonDefaultElfFlags uint32 = 0x7 // PF_R | PF_W | PF_X
-
 // runSmokeTests runs every stage and returns true only if every stage passed.
 // MazarinMain's keep-alive runs whatever the outcome.
 //
-// The rule for stages (MAZ-276):
+// The rule for stages:
 //   - every stage is a `func testXxx(...) bool` that prints its own PASS or
 //     FAIL line and returns its result;
 //   - results are combined as `ok = testXxx() && ok`. A failed stage does not
 //     stop the stages after it, and it always turns the final line into FAIL.
 //     Do not write `ok = ok && testXxx()`: that skips every stage after the
-//     first failure.
-//
-// Before MAZ-276 four stages returned nothing, so their FAIL lines never
-// reached the final line, and the other stages returned early, so one failure
-// hid the result of everything after it. Do not add a stage without a result.
+//     first failure;
+//   - do not add a stage without a result: its FAIL line would not reach the
+//     final line.
 //
 // The only early return is the target lookup below: no stage can run without
 // the target's SID. It returns false, so the final line is still FAIL.
@@ -295,15 +293,13 @@ func testShareNetPage(targetSID int) bool {
 }
 
 // testTransferPagesRollback is Test 4: TransferPages partial-failure rollback
-// (MAZ-37 Phase 0 red test).
+// (MAZ-37).
 func testTransferPagesRollback(targetSID int) bool {
 	// Allocate caller-owned pages, arm a one-shot MapPageInProcess failure,
 	// call sys.TransferPages, expect ENOMEM, then VERIFY THE SOURCE PAGES ARE
-	// STILL READABLE post-call. On current code (no rollback for TransferPages),
-	// the forward Pass-2 unmap drops the caller's mapping before the failing
-	// map call, so reading pagesTP[0] page-faults xfertest and we never reach
-	// the PASS line. After MAZ-37 lands, rollback restores caller mappings and
-	// this stage passes cleanly.
+	// STILL READABLE post-call. Without rollback, the forward Pass-2 unmap
+	// drops the caller's mapping before the failing map call, so reading
+	// pagesTP[0] page-faults xfertest and the PASS line never prints.
 	pagesTP, allocErr := mem.AllocPagesSlice(2, mem.PageShared)
 	if allocErr != nil {
 		sys.UartWriteString(tag + "FAIL: AllocPagesSlice#TP: " + allocErr.Error() + "\n")
@@ -324,8 +320,8 @@ func testTransferPagesRollback(targetSID int) bool {
 		sys.UartWriteString(tag + "FAIL: TransferPages rollback — expected ENOMEM, got: " + tpErr.Error() + "\n")
 		return false
 	}
-	// The next read crashes xfertest on current code (no rollback). After
-	// MAZ-37, the rollback restores the mapping and the pattern survives.
+	// Without rollback the next read crashes xfertest; with it the mapping
+	// is back and the pattern survives.
 	if pagesTP[0] != patternA {
 		sys.UartWriteString(tag + "FAIL: TransferPages rollback — source page contents corrupted (got 0x" +
 			sys.Hex64(uint64(pagesTP[0])) + ")\n")
