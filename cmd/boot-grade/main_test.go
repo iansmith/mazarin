@@ -99,7 +99,7 @@ func TestRawSerialLog(t *testing.T) {
 		"\x00\x00\xff\xfe garbage \x80\x81\r\n" +
 		"\x1b[1m[xfertest] PASS all checks done\x1b[0m\r\n" +
 		"[forkexectest] \x1b[32mPASS\x1b[0m all checks done\r\n" +
-		"\x1b[31m[pipe2test] FAIL\x1b[0m short\x07 write\xff\r\n"
+		"\x1b[31m[pipe2test] FAIL\x1b[0m short\x07write\xff\r\n"
 	r := grade([]byte(raw), twoMarkers)
 	if len(r.missing) != 0 {
 		t.Fatalf("missing = %q, want none (escapes and CR must not hide a marker)", r.missing)
@@ -193,5 +193,46 @@ func TestReportNamesMissingMarkersAndFailLines(t *testing.T) {
 	grade([]byte("[b] PASS done\n"), []string{"[b] PASS done"}).report(&sb, "serial.log", "markers.txt")
 	if !strings.Contains(sb.String(), "boot-grade: PASS") || strings.Contains(sb.String(), "FAIL") {
 		t.Errorf("passing report wrong:\n%s", sb.String())
+	}
+}
+
+func TestBareCRIsALineBreak(t *testing.T) {
+	// A progress display rewrites its line with a bare CR. What follows the
+	// CR is a new line; dropping the CR would glue "42" to "FAIL" and the
+	// word would no longer be a whole word.
+	r := grade([]byte("progress 42\rFAIL: disk check\n"), twoMarkers)
+	if want := []string{"FAIL: disk check"}; !reflect.DeepEqual(r.failLines, want) {
+		t.Fatalf("failLines = %q, want %q", r.failLines, want)
+	}
+	// A marker must be on one line: text before a CR is another line.
+	r = grade([]byte("[a] PASS\rall checks done\n"), []string{"[a] PASSall checks done", "[a] PASS all checks done"})
+	if len(r.missing) != 2 {
+		t.Fatalf("missing = %q, want both (a CR must neither glue nor join)", r.missing)
+	}
+	// CRLF is still one line end, not a line plus an empty one that matters.
+	r = grade([]byte("[a] PASS one\r\n[b] FAIL two\r\n"), []string{"[a] PASS one"})
+	if want := []string{"[b] FAIL two"}; len(r.missing) != 0 || !reflect.DeepEqual(r.failLines, want) {
+		t.Fatalf("missing=%q failLines=%q, want none and %q", r.missing, r.failLines, want)
+	}
+}
+
+func TestControlByteDoesNotGlueText(t *testing.T) {
+	// A NUL, BEL or other control byte between two words becomes a space;
+	// removing it would make one word of them.
+	for _, raw := range []string{"count 7\x00FAIL\x07now", "x\x08FAIL", "FAIL\x7fy", "a\tFAIL\tb"} {
+		r := grade([]byte(raw+"\n"), twoMarkers)
+		if len(r.failLines) != 1 {
+			t.Errorf("grade(%q): failLines = %q, want one FAIL line", raw, r.failLines)
+		}
+	}
+	r := grade([]byte("count 7\x00FAIL\x07now\n"), twoMarkers)
+	if want := []string{"count 7 FAIL now"}; !reflect.DeepEqual(r.failLines, want) {
+		t.Fatalf("failLines = %q, want %q", r.failLines, want)
+	}
+	// An ANSI escape is removed whole and leaves no space: colour codes sit
+	// inside words and next to brackets.
+	r = grade([]byte("[x] \x1b[32mPA\x1b[1mSS\x1b[0m done\n"), []string{"[x] PASS done"})
+	if len(r.missing) != 0 {
+		t.Fatalf("missing = %q, want none (an escape must not split a word)", r.missing)
 	}
 }
