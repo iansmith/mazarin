@@ -11,9 +11,10 @@ package testpkgs
 
 import (
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,26 +75,12 @@ func covers(pattern, dir string) bool {
 // run no test directory.
 func compare(patterns, testDirs []string) (missing, stale []string) {
 	for _, dir := range testDirs {
-		found := false
-		for _, p := range patterns {
-			if covers(p, dir) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(patterns, func(p string) bool { return covers(p, dir) }) {
 			missing = append(missing, dir)
 		}
 	}
 	for _, p := range patterns {
-		found := false
-		for _, dir := range testDirs {
-			if covers(p, dir) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(testDirs, func(dir string) bool { return covers(p, dir) }) {
 			stale = append(stale, p)
 		}
 	}
@@ -121,12 +108,7 @@ func dirsWithTests(t *testing.T, root string) []string {
 	if err != nil {
 		t.Fatalf("walking %s: %v", kernelRoot, err)
 	}
-	var dirs []string
-	for d := range seen {
-		dirs = append(dirs, d)
-	}
-	sort.Strings(dirs)
-	return dirs
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // TestTaskRunsEveryKernelTestPackage is the check itself, against the real
