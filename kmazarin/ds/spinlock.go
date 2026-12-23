@@ -109,6 +109,25 @@ func (s *Spinlock) Init(casFunc func(addr *uint32, old, new uint32) uint64, wait
 //
 //go:nosplit
 func (s *Spinlock) Lock() {
+	if s.tryAcquire() {
+		return
+	}
+
+	// Failed to acquire after all attempts — call dead handler instead of panic.
+	// Panic in nosplit/IRQ context causes triple fault on x86_64.
+	// Pass the lock's address so the handler can print which lock deadlocked.
+	spinlockDeadHandler(uintptr(unsafe.Pointer(&s.locked)))
+}
+
+// tryAcquire is Lock's retry loop: up to SpinAttempts CAS attempts with a
+// SpinBackoffTicks wait between them. It reports whether the lock was taken.
+//
+// It is separate from Lock so a host test can drive the give-up path: Lock
+// answers a failure with spinlockDeadHandler, which writes to the kernel's
+// UART mapping and halts, and a host process cannot survive that.
+//
+//go:nosplit
+func (s *Spinlock) tryAcquire() bool {
 	// Use custom functions if set, otherwise use defaults
 	casFunc := s.casFunc
 	if casFunc == nil {
@@ -123,7 +142,7 @@ func (s *Spinlock) Lock() {
 		elapsed := casFunc(&s.locked, 0, 1)
 		if elapsed != 0 {
 			// Success (elapsed is non-zero)
-			return
+			return true
 		}
 
 		// Failed - wait before next attempt (except after last attempt)
@@ -131,11 +150,7 @@ func (s *Spinlock) Lock() {
 			waitFunc(SpinBackoffTicks)
 		}
 	}
-
-	// Failed to acquire after all attempts — call dead handler instead of panic.
-	// Panic in nosplit/IRQ context causes triple fault on x86_64.
-	// Pass the lock's address so the handler can print which lock deadlocked.
-	spinlockDeadHandler(uintptr(unsafe.Pointer(&s.locked)))
+	return false
 }
 
 // IsLocked reports whether the lock is currently held. Non-mutating; for
