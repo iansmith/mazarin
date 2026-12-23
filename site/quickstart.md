@@ -128,6 +128,8 @@ holds the word `FAIL`, or if a PASS line listed in
 too short for the boot tests to finish, so a 5-second run always
 grades as failed; use `TIMEOUT=45` with `run-arm64-hvf` (more on a
 busy host) and `TIMEOUT=100` with `run-x86_64` for a real grade.
+A `TIMEOUT=0` run is not graded: it ends when you stop it, not when the
+tests are done, and the task says so in its last line.
 
 A QEMU window opens, shows the UEFI splash, then mazarin's kernel
 boots and rachel (the window manager) starts compositing application

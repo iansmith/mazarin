@@ -754,7 +754,9 @@ tasks:
       # is too short fails with missing markers. run-arm64-hvf needs
       # TIMEOUT=45 for the full list; this task emulates the CPU and needs
       # longer (not measured).
-      - '{{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}'
+      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
+      # not graded.
+      - '{{if eq (toString .TIMEOUT) "0"}}{{.GO}} tool go-echo "Boot not graded: TIMEOUT=0 is an interactive run. Use TIMEOUT=N for a graded boot."{{else}}{{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}{{end}}'
 
   run-arm64-background:
     desc: Start QEMU with ARM64 diplomat in background (internal task)
@@ -804,7 +806,9 @@ tasks:
       # Last: grade the boot. Exits non-zero when a marker of the list is
       # missing from the serial log or a line holds the word FAIL. The full
       # list needs TIMEOUT=45; a shorter run fails with missing markers.
-      - '{{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}'
+      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
+      # not graded.
+      - '{{if eq (toString .TIMEOUT) "0"}}{{.GO}} tool go-echo "Boot not graded: TIMEOUT=0 is an interactive run. Use TIMEOUT=N for a graded boot."{{else}}{{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}{{end}}'
 
   run-arm64-hvf-background:
     desc: Start QEMU with ARM64 diplomat + HVF in background (macOS Apple Silicon only)
@@ -873,7 +877,9 @@ tasks:
       # Last: grade the boot. Exits non-zero when a marker of the list is
       # missing from the serial log or a line holds the word FAIL. The full
       # list needs TIMEOUT=100; a shorter run fails with missing markers.
-      - '{{.GO}} tool boot-grade config/boot-markers.amd64.txt {{.LOG_FILE}}'
+      # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
+      # not graded.
+      - '{{if eq (toString .TIMEOUT) "0"}}{{.GO}} tool go-echo "Boot not graded: TIMEOUT=0 is an interactive run. Use TIMEOUT=N for a graded boot."{{else}}{{.GO}} tool boot-grade config/boot-markers.amd64.txt {{.LOG_FILE}}{{end}}'
 
   run-x86_64-background:
     desc: Start QEMU with diplomat + kmazarin in background (internal task)
