@@ -89,13 +89,6 @@ func (s *Spinlock) Init(casFunc func(addr *uint32, old, new uint32) uint64, wait
 // If the lock is still held after the last one (about 2.5ms), calls
 // spinlockDeadHandler, which prints the lock's address and halts.
 //
-// Uses function pointers if set via Init(), otherwise uses default assembly functions.
-// This allows testing with stub implementations while production code uses real atomics.
-//
-// CAS return value:
-// - 0 indicates failure
-// - Non-zero indicates success (elapsed time in ticks)
-//
 //go:nosplit
 func (s *Spinlock) Lock() {
 	if s.tryAcquire() {
@@ -114,6 +107,13 @@ func (s *Spinlock) Lock() {
 // It is separate from Lock so a host test can drive the give-up path: Lock
 // answers a failure with spinlockDeadHandler, which writes to the kernel's
 // UART mapping and halts, and a host process cannot survive that.
+//
+// Uses function pointers if set via Init(), otherwise uses default assembly functions.
+// This allows testing with stub implementations while production code uses real atomics.
+//
+// CAS return value:
+// - 0 indicates failure
+// - Non-zero indicates success (elapsed time in ticks)
 //
 //go:nosplit
 func (s *Spinlock) tryAcquire() bool {

@@ -1,9 +1,10 @@
-// Phase-0 RED drift guard for MAZ-118's single-source-of-truth decision.
+// Drift guard for MAZ-118's single-source-of-truth decision.
 //
-// MAZ-118 moves the canonical clone_exec intent encoding into
-// shared/linuxabi and reconciles kmazarin/proc to it via Go TYPE ALIASES +
-// const re-exports. This external test (package proc_test so it can import
-// both proc and linuxabi) asserts that reconciliation actually happened:
+// MAZ-118 moved the canonical clone_exec intent encoding into
+// shared/linuxabi and reconciled kmazarin/proc to it via Go TYPE ALIASES +
+// const re-exports (kmazarin/proc/clone_exec.go). This external test (package
+// proc_test so it can import both proc and linuxabi) asserts that the
+// reconciliation holds:
 //
 //   - proc.CloneExecIntentOp is the SAME type as linuxabi.IntentOp
 //     (a type alias makes reflect.TypeOf compare equal — a fresh `type X
@@ -11,11 +12,11 @@
 //   - proc.CloneExecIntentKind is the SAME type as linuxabi.IntentKind.
 //   - the kind sentinels and the caps are the same values.
 //
-// RED today: proc currently defines its own independent struct/kind/consts,
-// so the type-identity assertions fail. The test runs (it does not panic /
-// compile-error) and reports a clean per-assertion FAIL — that is the RED
-// state this commit locks. The implementation phase turns these green by
-// replacing proc's definitions with aliases + re-exports of linuxabi's.
+// These tests pass today: proc's types are aliases of linuxabi's and its
+// consts are re-exports. They were written failing, before the aliases
+// existed, and stay as the guard against proc growing its own independent
+// struct/kind/consts again — the type-identity assertions fail the moment an
+// alias is replaced by a redefinition.
 
 package proc_test
 

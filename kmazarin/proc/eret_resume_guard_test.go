@@ -13,8 +13,7 @@ import (
 	"testing"
 )
 
-// MAZ-197 Phase 0 — structural red test for the ARM64 asm pre-ERET resume
-// guard.
+// MAZ-197 — structural test for the ARM64 asm pre-ERET resume guard.
 //
 // Honest scope: MAZ-196 gave the resume-guard predicate a host-testable
 // pure-Go definition (proc.BadResumeARM64, pinned by resume_guard_test.go)
@@ -46,9 +45,9 @@ import (
 // by a b.cond, or a cbz/cbnz/tbz/tbnz directly on such a register — so a
 // guard that loads the bounds but never actually compares and branches on
 // them does not get credit (the windows already contain unrelated
-// conditional branches, so mere branch presence proves nothing). On current (unguarded) code
-// this is false for all five sites — that is the red this phase
-// establishes. It does not, and cannot, prove the SPSR mask comparison or
+// conditional branches, so mere branch presence proves nothing). Before the
+// MAZ-197 guard landed this was false for all five sites; it holds for each
+// now, and this test keeps it so. It does not, and cannot, prove the SPSR mask comparison or
 // the halt routing are wired correctly; that part of the DoD (no false halt
 // on any legitimate resume) is signed off by the 10x180s soak called for in
 // the ticket, not by this structural probe, and the true-positive property
@@ -525,7 +524,7 @@ func TestGuardParserOnKnownDisassembly(t *testing.T) {
   abi_stubs_arm64.s:349	0x459177f8		d5033f9f		DSB $15                              // dsb sy
   abi_stubs_arm64.s:351	0x45917800		d69f03e0		ERET                                 // eret
 `
-	check := func(name, disasm string, wantLo, wantHi, wantBranch bool) {
+	check := func(name, disasm string, lo, hi uint64, wantLo, wantHi, wantBranch bool) []asmLine {
 		t.Helper()
 		lines, err := parseDisassembly(disasm)
 		if err != nil {
@@ -535,25 +534,18 @@ func TestGuardParserOnKnownDisassembly(t *testing.T) {
 		if len(erets) != 1 || erets[0].addr != 0x45917800 || erets[0].fn != "main.YieldToReadyThread.abi0" {
 			t.Fatalf("%s: found ERETs %+v, want one at 0x45917800 in main.YieldToReadyThread.abi0", name, erets)
 		}
-		refs := findGuardRefsBeforeErets(lines, erets, blobLo, blobHi)[erets[0].addr]
+		refs := findGuardRefsBeforeErets(lines, erets, lo, hi)[erets[0].addr]
 		if refs.sawLo != wantLo || refs.sawHi != wantHi || refs.branchAfter != wantBranch {
 			t.Errorf("%s: sawLo=%v sawHi=%v branchAfter=%v, want %v %v %v", name, refs.sawLo, refs.sawHi, refs.branchAfter, wantLo, wantHi, wantBranch)
 		}
+		return lines
 	}
-	check("guarded", head+branch+tail, true, true, true)
+	lines := check("guarded", head+branch+tail, blobLo, blobHi, true, true, true)
 	// The bounds are loaded and compared, but nothing branches on the result.
-	check("no branch", head+tail, true, true, false)
+	check("no branch", head+tail, blobLo, blobHi, true, true, false)
 	// The same code with the bounds elsewhere: the loads are not blob loads,
 	// so the compare-and-branch earns nothing.
-	lines, err := parseDisassembly(head + branch + tail)
-	if err != nil {
-		t.Fatalf("parseDisassembly: %v", err)
-	}
-	erets := findErets(lines)
-	refs := findGuardRefsBeforeErets(lines, erets, blobLo+0x1000, blobHi+0x1000)[erets[0].addr]
-	if refs.sawLo || refs.sawHi || refs.branchAfter {
-		t.Errorf("bounds elsewhere: sawLo=%v sawHi=%v branchAfter=%v, want all false", refs.sawLo, refs.sawHi, refs.branchAfter)
-	}
+	check("bounds elsewhere", head+branch+tail, blobLo+0x1000, blobHi+0x1000, false, false, false)
 	// An undecodable word stays in the stream as one instruction.
 	if n := len(lines); n != 13 {
 		t.Errorf("parsed %d lines from the sample, want 13 (1 label + 12 instructions)", n)
