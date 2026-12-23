@@ -17,9 +17,16 @@ follow along, but expect a few rough edges that we have not seen.
 
 Two tools:
 
-- **Go 1.26.2** ([go.dev/dl](https://go.dev/dl/))
+- **Go 1.26.4 or later** ([go.dev/dl](https://go.dev/dl/)). This is a
+  hard floor, not a suggestion: mazarin's runtime overlays are rebased
+  onto the 1.26.4 runtime sources, and an older toolchain fails at
+  kernel link time.
 - **QEMU 10.2 or later**, with `qemu-system-aarch64`. On macOS:
   `brew install qemu`.
+
+Use a **stock** Go toolchain. mazarin does not want a patched `GOROOT`
+-- every runtime customization lives in `runtime-patches/` and is
+applied through overlay manifests at build time.
 
 That is it. No make, no bash, no shell scripts -- the entire build
 runs through `go tool`. Every utility the build needs (echo, mkdir,
@@ -44,7 +51,7 @@ You should now have:
 ```
 mazos/
   mazzy/     ← kernel, bootloader, shepherds, build system
-  louis14/   ← fonts and supporting assets
+  louis14/   ← fonts, HTML/CSS rendering, and supporting assets
 ```
 
 The build looks for `louis14` as a sibling of the `mazzy` checkout
@@ -55,21 +62,38 @@ All commands below should be run from inside `mazos/mazzy`.
 
 ## Environment
 
-Three required variables:
+Three required variables, plus one more if you want to run x86_64:
 
 | Variable | Purpose |
 |----------|---------|
 | `GOTOOLCHAIN` | Must be `auto`. Tells Go to select the right toolchain version. |
-| `GO` | Path to the Go 1.26.2 binary. |
+| `GO` | Path to a stock Go 1.26.4+ binary. |
 | `QEMU` | Path to `qemu-system-aarch64` (>= 10.2). |
+| `QEMU_X86_64` | Path to `qemu-system-x86_64`. Only needed for the x86_64 targets. |
 
 On macOS with Homebrew, the typical values are:
 
 ```bash
 export GOTOOLCHAIN=auto
-export GO=/opt/homebrew/Cellar/go/1.26.2/libexec/bin/go
+export GO=/opt/homebrew/bin/go
 export QEMU=/opt/homebrew/Cellar/qemu/10.2.0/bin/qemu-system-aarch64
+export QEMU_X86_64=/opt/homebrew/Cellar/qemu/10.2.0/bin/qemu-system-x86_64
 ```
+
+You do **not** need to set `GOEXPERIMENT`, build tags, `CGO_ENABLED`,
+or `GOARCH` by hand. The Taskfile sets all of them, which is also why
+you should never invoke `go build` or `go test` on this tree directly
+-- a bare `go build` skips the overlay generation and the userspace
+build flags, and reports errors that are not real.
+
+To confirm the environment before you build anything:
+
+```bash
+$GO tool task check-env
+```
+
+It checks `GOTOOLCHAIN`, both tool versions, and the kernel load
+address, and prints `Environment check passed`.
 
 ## Build and run
 
@@ -80,30 +104,50 @@ image:
 $GO tool task
 ```
 
+The first build is slow: it builds `mazlink` and `mazgo` (mazarin's
+patched linker and `go` driver) from overlayed Go toolchain sources
+before it can build a single shepherd. Later builds are incremental.
+
 Run mazarin under QEMU with HVF acceleration (ARM64 macOS, the
 recommended path):
 
 ```bash
-$GO tool task run-arm64-hvf
+TIMEOUT=0 $GO tool task run-arm64-hvf
 ```
+
+**`TIMEOUT` matters.** The run targets exist mainly to support
+automated boot tests, so they default to killing QEMU after **5
+seconds** and dumping the serial log. `TIMEOUT=0` means "run until I
+stop it", which is what you want when you are actually driving the
+system. Any other number is a boot-and-quit in that many seconds.
 
 A QEMU window opens, shows the UEFI splash, then mazarin's kernel
 boots and rachel (the window manager) starts compositing application
-windows. The mail app, fti (full-text search), maildb, and a console
-window all come up within a few seconds.
+windows. Within a few seconds the mail app comes up -- a real message
+list over maildb and fti -- and you can click, focus and drag windows
+with the mouse. Several boot-time self-tests run in the background and
+write `PASS` lines into the serial log as they go.
 
-If you are not on Apple Silicon, drop `-hvf` and use one of:
+If you are not on Apple Silicon, use one of:
 
 ```bash
-$GO tool task run-arm64        # software-emulated ARM64 (slow)
-$GO tool task run-x86_64       # x86_64 with KVM if available
+TIMEOUT=0 $GO tool task run-arm64        # software-emulated ARM64 (TCG)
+TIMEOUT=0 $GO tool task run-x86_64       # x86_64
 ```
+
+Be warned that `run-arm64` under TCG is roughly **100x slower** than
+HVF -- fine for a single boot, impossible for interactive use. The
+x86_64 target is accelerated only if the host can accelerate it, which
+an Apple Silicon Mac cannot: running x86_64 at speed needs an x86_64
+Linux host with KVM.
 
 Run `$GO tool task --list` to see every available task.
 
 ## Reading the serial log
 
-Serial output goes to a file in `/tmp`. Do **not** read it with `cat`,
+Serial output goes to a file in `/tmp`
+(`/tmp/diplomat-arm64-serial.log` for ARM64,
+`/tmp/diplomat-serial.log` for x86_64). Do **not** read it with `cat`,
 `tail`, or a text editor -- a runaway loop in the kernel can produce
 lines with millions of characters that will hang or crash most tools.
 Use the shipped safe reader:
@@ -112,14 +156,26 @@ Use the shipped safe reader:
 $GO tool safe-serial-read /tmp/diplomat-arm64-serial.log
 ```
 
+Or page through the most recent log with:
+
+```bash
+$GO tool task show
+```
+
 ## Stop
 
 ```bash
-$GO tool task stop
+$GO tool task stop-arm64     # or: stop-x86_64
 ```
 
-Sends a `quit` to the QEMU monitor over TCP. Safe to run even when
-nothing is running.
+Sends a `quit` to that architecture's QEMU monitor over TCP (port 4446
+for ARM64, 4445 for x86_64). Safe to run even when nothing is running.
+
+You can also talk to a live VM's QEMU monitor directly on that port:
+
+```bash
+echo "info registers" | nc 127.0.0.1 4446
+```
 
 ## Where to next
 
