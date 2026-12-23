@@ -216,6 +216,7 @@ tool (
 	mazzy/cmd/go-tr
 	mazzy/cmd/go-wc
 	mazzy/cmd/imageconvert
+	mazzy/cmd/importaudit
 	mazzy/cmd/incbin2goasm
 	mazzy/cmd/maz-reloc
 	mazzy/cmd/mkext2

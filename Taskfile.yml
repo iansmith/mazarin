@@ -690,6 +690,15 @@ tasks:
       - '{{.DISK_IMAGE}}'
     cmds:
       - '{{.GO}} tool go-echo "Creating ext2 disk image (ARM64)..."'
+      # Every .maz below must load into its host: shepherd.elf, except
+      # gvisor.maz, which net.elf loads (maz/net/host/loader.go). linux-ui.maz
+      # and mail-ui.maz are opened by linux.maz and maildb.maz, which run in a
+      # shepherd, so their host is the shepherd too. importaudit fails the build
+      # on an import the host lacks; without it that shows at boot. A .maz added
+      # to the mkext2 line belongs in one of these two lists as well.
+      - '{{.GO}} tool go-echo "Auditing ARM64 .maz imports against their hosts (importaudit)..."'
+      - '{{.GO}} tool importaudit -host {{.SHEPHERD_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ}} {{.LINUX_MAZ}} {{.SLIDES_MAZ}} {{.MAIL_MAZ}} {{.HELLOWORLD_MAZ}} {{.PREFS_MAZ}} {{.FONTSVC_MAZ}} {{.KEYMAPPER_MAZ}} {{.LINUX_UI_MAZ}} {{.FTI_MAZ}} {{.MAILDB_MAZ}} {{.MAIL_UI_MAZ}} {{.XFERTEST_MAZ}} {{.TRANSFERTEST_MAZ}} {{.TRANSFERPROBE_MAZ}} {{.SHARETEST_MAZ}} {{.SHAREPROBE_MAZ}} {{.TEST_FIXTURE_HTTP_MAZ}} {{.SOPHIE_MAZ}} {{.PROTOCOL_HTTP_MAZ}}'
+      - '{{.GO}} tool importaudit -host {{.NET_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.GVISOR_MAZ}}'
       - '{{.GO}} tool go-mkdir {{.BUILD_DIR}}/disk-staging-arm64'
       - '{{.GO}} tool go-cp config/startup.arm64.toml {{.BUILD_DIR}}/disk-staging-arm64/startup.toml'
       - '{{.GO}} tool go-cp config/rachel.arm64.toml {{.BUILD_DIR}}/disk-staging-arm64/rachel.toml'
@@ -741,6 +750,10 @@ tasks:
       - '{{.DISK_AMD64_IMAGE}}'
     cmds:
       - '{{.GO}} tool go-echo "Creating ext2 disk image for x86_64..."'
+      # See disk-arm64: every .maz must load into its host.
+      - '{{.GO}} tool go-echo "Auditing x86_64 .maz imports against their hosts (importaudit)..."'
+      - '{{.GO}} tool importaudit -host {{.SHEPHERD_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ_AMD64}} {{.LINUX_MAZ_AMD64}} {{.SLIDES_MAZ_AMD64}} {{.MAIL_MAZ_AMD64}} {{.HELLOWORLD_MAZ_AMD64}} {{.PREFS_MAZ_AMD64}} {{.FONTSVC_MAZ_AMD64}} {{.KEYMAPPER_MAZ_AMD64}} {{.LINUX_UI_MAZ_AMD64}} {{.FTI_MAZ_AMD64}} {{.MAILDB_MAZ_AMD64}} {{.MAIL_UI_MAZ_AMD64}} {{.SOPHIE_MAZ_AMD64}} {{.PROTOCOL_HTTP_MAZ_AMD64}}'
+      - '{{.GO}} tool importaudit -host {{.NET_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.GVISOR_MAZ_AMD64}}'
       # Stage amd64 binaries in a subdirectory so we don't overwrite ARM64 build artifacts
       - '{{.GO}} tool go-mkdir {{.BUILD_DIR}}/disk-staging-amd64'
       - '{{.GO}} tool go-cp {{.SHEPHERD_AMD64_ELF}} {{.BUILD_DIR}}/disk-staging-amd64/shepherd.elf'
