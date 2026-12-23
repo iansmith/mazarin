@@ -319,8 +319,11 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (PositionedGlyph, error) {
 	if of := tl.openedFont(fontID); of != nil {
 		if _, _, ok := of.glyphPNG(gid, float32(of.size)); ok {
-			g := tl.transformedGlyph(of, float32(of.size), gid, identityGlyphMatrix)
-			return PositionedGlyph{X: x, Y: y, GID: gid, color: g.color}, nil
+			g := tl.transformedGlyph(of, float32(of.size), gid, identityGlyphMatrix).color
+			if g.bounds.Empty() {
+				return PositionedGlyph{}, nil
+			}
+			return PositionedGlyph{X: x, Y: y, GID: gid, color: g}, nil
 		}
 	}
 	gi, alpha, err := tl.provider.GlyphByGID(fontID, gid)
@@ -395,6 +398,12 @@ func (tl *HarfBuzzTextLayout) GlyphBounds(fontID int32, gid uint32) RectF {
 	if of == nil {
 		return RectF{}
 	}
+	return of.glyphBounds(gid)
+}
+
+// glyphBounds is the box of glyph gid at the font's size, y down, relative to
+// its origin: in whole pixels for a colour bitmap.
+func (of *openedFont) glyphBounds(gid uint32) RectF {
 	if g := of.colorGlyph(gid, float32(of.size), identityGlyphMatrix); g != nil {
 		return RectF{
 			X: float64(g.bounds.Min.X), Y: float64(g.bounds.Min.Y),

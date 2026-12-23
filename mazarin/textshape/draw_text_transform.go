@@ -83,6 +83,12 @@ func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
 // paths, ShouldDrawAsPath's memoryLimit.
 const maxGlyphMaskSize = 256
 
+// outlineTextSize is the size at which Skia asks for a glyph's path, whatever
+// the text's, SkFontPriv::kCanonicalTextSizeForPaths (SkFont::setupForAsPaths,
+// src/core/SkFont.cpp:148-166 @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
+// A glyph with a bitmap in the strike for that size has no path.
+const outlineTextSize = 64
+
 // maxGlyphWidth is the width in pixels from which a glyph is not drawn as a
 // mask, SkGlyph::kMaxGlyphWidth (src/core/SkGlyph.h:573 @ skia
 // 0426edc17189413179d678b2cb18ba27d97a364b).
@@ -170,7 +176,12 @@ func (r *placedGlyphs) add(from placedGlyphs, i int) {
 // to the next, as in Skia's drawForBitmapDevice.
 func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affine bool, run placedGlyphs, blend glyphBlend) {
 	if !affine || shouldDrawAsPath(of.size, m) {
-		run = dc.fillGlyphOutlines(of, run)
+		deviceSize := float32(outlineTextSize) // under a perspective there is no one size
+		if affine {
+			size, gm := of.glyphRaster(m)
+			deviceSize = gm.strikeSize(size)
+		}
+		run = dc.fillGlyphOutlines(of, run, deviceSize)
 	}
 	if affine {
 		run = dc.drawGlyphMasks(of, m, run, blend)
@@ -179,15 +190,21 @@ func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affin
 }
 
 // fillGlyphOutlines fills the outlines of a run as paths, and returns the
-// glyphs that have a colour bitmap instead.
-func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs) (rest placedGlyphs) {
+// glyphs that have a colour bitmap instead. The strike for deviceSize, the
+// text's on the device, must have the bitmap too: where it does not, Skia goes
+// on to mask the outline, which looks the same but here has no size limit.
+func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs, deviceSize float32) (rest placedGlyphs) {
+	isBitmap := func(gid uint32, size float32) bool {
+		_, _, ok := of.glyphPNG(gid, size)
+		return ok
+	}
 	dc.withScratchPath(func() {
 		saved := dc.gs
 		dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
 		dc.gs.fillRule = FillRuleWinding
 		dc.gs.antiAlias = true
 		for i, gid := range run.glyphs {
-			if _, _, ok := of.glyphPNG(gid, float32(of.size)); ok {
+			if isBitmap(gid, outlineTextSize) && isBitmap(gid, deviceSize) {
 				rest.add(run, i)
 				continue
 			}
@@ -395,9 +412,14 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid
 	g := &transformedGlyph{color: of.colorGlyph(gid, size, m)}
 	cost := transformedGlyphEntryBytes
 	if g.color != nil {
-		if n := 4 * g.color.bounds.Dx() * g.color.bounds.Dy(); cost+n <= transformedGlyphCacheBytes {
+		w, h := g.color.bounds.Dx(), g.color.bounds.Dy()
+		if w > 0 && h <= (transformedGlyphCacheBytes-cost)/4/w { // 4*w*h can overflow
 			g.color.pixels = g.color.draw(g.color.bounds)
-			cost += n
+			if g.color.pixels != nil {
+				cost += len(g.color.pixels.Pix)
+			} else {
+				g.color.bounds = image.Rectangle{} // a bad PNG, not to be decoded again
+			}
 		}
 	} else {
 		var info *GlyphInfo

@@ -26,7 +26,9 @@ import (
 // Not drawn, for lack of support in go-text or here: the black and white
 // strikes of EBDT, and sbix bitmaps in JPEG or TIFF. An sbix bitmap is placed
 // without the left side bearing and yMin of the glyph's outline, which
-// Fontations adds.
+// Fontations adds. One whose PNG has a bad header gives way to the outline,
+// where Skia leaves a blank, and in a font with both sbix and CBDT the strikes
+// of the two are mixed up: go-text does not say which it answers from.
 
 // strikeGlyph is a glyph's colour bitmap in one of the font's strikes.
 type strikeGlyph struct {
@@ -107,17 +109,17 @@ func strikeFace(face *goFont.Face, strike goFont.BitmapSize) *goFont.Face {
 	return f
 }
 
-// yScale is the factor by which m stretches the text's y axis, the one that
-// picks the strike, once a rotation and a skew along x are taken off
+// strikeSize is the size that picks the strike for text of the given size
+// under m: along the text's y axis, with a rotation and a skew along x taken off
 // (SkScalerContextRec::computeMatrices with kVertical,
 // src/core/SkScalerContext.cpp @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
 // 0 when m is singular.
-func (m glyphMatrix) yScale() float32 {
+func (m glyphMatrix) strikeSize(size float32) float32 {
 	x := math.Hypot(float64(m.xx), float64(m.yx))
 	if x == 0 {
 		return 0
 	}
-	return float32(math.Abs(float64(m.xx)*float64(m.yy)-float64(m.xy)*float64(m.yx)) / x)
+	return size * float32(math.Abs(float64(m.xx)*float64(m.yy)-float64(m.xy)*float64(m.yx))/x)
 }
 
 // colorGlyph is a colour bitmap at one text size and under one matrix.
@@ -135,7 +137,7 @@ type colorGlyph struct {
 // colorGlyph returns glyph gid at size pixels per em under m if the font has a
 // colour bitmap for it, else nil. It comes without its pixels.
 func (of *openedFont) colorGlyph(gid uint32, size float32, m glyphMatrix) *colorGlyph {
-	pixelSize := size * m.yScale()
+	pixelSize := m.strikeSize(size)
 	bitmap, ok := of.strikeGlyph(gid, pixelSize)
 	if !ok {
 		return nil
@@ -413,12 +415,12 @@ func (dc *DrawContextImpl) drawColorGlyphImages(of *openedFont, run placedGlyphs
 	size := float64(of.size)
 	scale := 0.0
 	for i, gid := range run.glyphs {
-		g := of.colorGlyph(gid, float32(size), identityGlyphMatrix)
-		if g == nil || g.bounds.Empty() {
+		box := of.glyphBounds(gid)
+		w, h := box.Width, box.Height
+		if w == 0 || h == 0 {
 			continue
 		}
-		x, y := run.positions[i].X+float64(g.bounds.Min.X), run.positions[i].Y+float64(g.bounds.Min.Y)
-		w, h := float64(g.bounds.Dx()), float64(g.bounds.Dy())
+		x, y := run.positions[i].X+box.X, run.positions[i].Y+box.Y
 		corners := [4]Point{project(x, y), project(x+w, y), project(x+w, y+h), project(x, y+h)}
 		for i, side := range [4]float64{w, h, w, h} {
 			from, to := corners[i], corners[(i+1)%4]
@@ -436,7 +438,7 @@ func (dc *DrawContextImpl) drawColorGlyphImages(of *openedFont, run placedGlyphs
 	dc.gs.antiAlias = true
 	for i, gid := range run.glyphs {
 		g := dc.tl.transformedGlyph(of, float32(size*scale), gid, identityGlyphMatrix).color
-		if g == nil || g.pixels == nil {
+		if g == nil || g.pixels == nil { // Skia too draws no outline here
 			continue
 		}
 		toUser := Matrix{XX: 1 / scale, YY: 1 / scale, X0: run.positions[i].X, Y0: run.positions[i].Y}
