@@ -40,12 +40,18 @@ const (
 
 	// t0SpinFor is how long the spinner keeps a thread runnable. It bounds
 	// the stage on a kernel with the fault: thread 0 is revived when the
-	// spinner stops and the machine goes idle.
-	t0SpinFor = 4 * time.Second
+	// spinner stops and the machine goes idle, so there a request takes
+	// what is left of this time.
+	t0SpinFor = 12 * time.Second
 	// t0Limit is the longest a request to thread 0 may take while the
-	// spinner runs. Thread 0 sleeps one preemption interval (about 100 ms)
-	// at a time, so a request waits that long at most plus one tick.
-	t0Limit = time.Second
+	// spinner runs. A request is several hops, each of which can wait one
+	// preemption interval (about 100 ms) behind the spinner: thread 0 wakes
+	// from its sleep, a kernel goroutine does the work on another kernel
+	// thread, the caller is woken. Measured on the fixed kernel: 230 to
+	// 940 ms for the worst of three, on a loaded host. The limit sits well
+	// above that and well below t0SpinFor, so it separates "woken by its
+	// deadline" from "woken when the spinner stopped" and nothing finer.
+	t0Limit = 4 * time.Second
 	// t0Requests is the number of requests timed.
 	t0Requests = 3
 )
