@@ -159,8 +159,15 @@ func (s fpSeen) missing() string {
 	return strings.Join(miss, " ")
 }
 
+// kernelInsnsCache holds the disassembly for the tests after the first; the
+// kernel is 7 MB and the tests of this file do not run in parallel.
+var kernelInsnsCache []insn
+
 func kernelInsns(t *testing.T) []insn {
 	t.Helper()
+	if kernelInsnsCache != nil {
+		return kernelInsnsCache
+	}
 	root := repoRootFromPackageDir(t)
 	elfPath := filepath.Join(root, "build", "kmazarin.elf")
 	if _, err := os.Stat(elfPath); err != nil {
@@ -170,7 +177,8 @@ func kernelInsns(t *testing.T) []insn {
 	if err != nil {
 		t.Fatalf("go tool objdump %s: %v", elfPath, err)
 	}
-	return parseInsns(string(out))
+	kernelInsnsCache = parseInsns(string(out))
+	return kernelInsnsCache
 }
 
 // TestEveryEretRestoresFPState: before each ERET, all of V0-V31 are loaded
@@ -320,7 +328,7 @@ func TestFrameauditCoversFPStateAtEverySite(t *testing.T) {
 		t.Fatalf("MAZ-226: %v", err)
 	}
 	const begin = "// FRAME-RESTORE-BEGIN yield-to-ready\n"
-	_, region, ok := strings.Cut(string(src), begin)
+	head, region, ok := strings.Cut(string(src), begin)
 	if !ok {
 		return // reported above
 	}
@@ -336,7 +344,6 @@ func TestFrameauditCoversFPStateAtEverySite(t *testing.T) {
 	if removed != 1 {
 		t.Fatalf("MAZ-226: no FP_RESTORE( line in the yield-to-ready restore region of %s", stubs)
 	}
-	head, _, _ := strings.Cut(string(src), begin)
 	doctored := filepath.Join(t.TempDir(), "abi_stubs_arm64.s")
 	if err := os.WriteFile(doctored, []byte(head+begin+strings.Join(cut, "\n")), 0o644); err != nil {
 		t.Fatalf("MAZ-226: %v", err)
