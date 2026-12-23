@@ -112,11 +112,11 @@ func grade(log []byte, markers []string) result {
 	r := result{markers: len(markers)}
 	found := make([]bool, len(markers))
 	// A bare CR ends a line like LF does: a progress display rewrites its
-	// line that way, and what follows the CR is new text. CRLF then gives an
-	// empty line, which is skipped.
+	// line that way, and what follows the CR is new text. FieldsFuncSeq
+	// yields no empty field, so CRLF is one line end.
 	for raw := range bytes.FieldsFuncSeq(log, func(c rune) bool { return c == '\n' || c == '\r' }) {
 		line := cleanLine(raw)
-		if line == "" {
+		if line == "" { // nothing but escapes, control bytes and spaces
 			continue
 		}
 		for i, m := range markers {

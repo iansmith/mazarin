@@ -19,7 +19,7 @@ var twoMarkers = []string{
 func TestGoodLogPasses(t *testing.T) {
 	r := grade([]byte(goodLog), twoMarkers)
 	if !r.ok() {
-		t.Fatalf("good log graded as failed: missing=%q fails=%q", r.missing, r.failLines)
+		t.Fatalf("good log graded as failed: missing=%q fails=%q crashes=%q", r.missing, r.failLines, r.crashLines)
 	}
 }
 
@@ -165,8 +165,8 @@ func TestParseMarkers(t *testing.T) {
 }
 
 func TestParseMarkersRejectsEmptyList(t *testing.T) {
-	// A list with no markers would pass any log that has no FAIL line,
-	// including the log of a machine that never booted.
+	// A list with no markers would pass any log that has no FAIL line and
+	// no crash line, including the log of a machine that never booted.
 	if _, err := parseMarkers([]byte("# nothing\n\n")); err == nil {
 		t.Fatal("empty marker list accepted")
 	}

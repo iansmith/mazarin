@@ -750,10 +750,10 @@ tasks:
       - '{{.GO}} tool go-echo'
       - '{{.GO}} tool go-echo "To view CPU log: tail -100 {{.CPU_LOG_FILE}}"'
       # Last: grade the boot. Exits non-zero when a marker of the list is
-      # missing from the serial log or a line holds the word FAIL. A run that
-      # is too short fails with missing markers. run-arm64-hvf needs
-      # TIMEOUT=45 for the full list; this task emulates the CPU and needs
-      # longer (not measured).
+      # missing from the serial log, a line holds the word FAIL, or a line
+      # reports a crash. A run that is too short fails with missing markers.
+      # run-arm64-hvf needs TIMEOUT=45 for the full list; this task emulates
+      # the CPU and needs longer (not measured).
       # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
       # not graded.
       - '{{if eq (toString .TIMEOUT) "0"}}{{.GO}} tool go-echo "Boot not graded: TIMEOUT=0 is an interactive run. Use TIMEOUT=N for a graded boot."{{else}}{{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}{{end}}'
@@ -804,8 +804,9 @@ tasks:
       - '{{.GO}} tool go-echo'
       - '{{.GO}} tool go-echo "To view CPU log: tail -100 {{.CPU_LOG_FILE}}"'
       # Last: grade the boot. Exits non-zero when a marker of the list is
-      # missing from the serial log or a line holds the word FAIL. The full
-      # list needs TIMEOUT=45; a shorter run fails with missing markers.
+      # missing from the serial log, a line holds the word FAIL, or a line
+      # reports a crash. The full list needs TIMEOUT=45; a shorter run fails
+      # with missing markers.
       # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
       # not graded.
       - '{{if eq (toString .TIMEOUT) "0"}}{{.GO}} tool go-echo "Boot not graded: TIMEOUT=0 is an interactive run. Use TIMEOUT=N for a graded boot."{{else}}{{.GO}} tool boot-grade config/boot-markers.arm64.txt {{.LOG_FILE}}{{end}}'
@@ -875,8 +876,9 @@ tasks:
       - '{{.GO}} tool go-echo'
       - '{{.GO}} tool go-echo "Log file: {{.LOG_FILE}}"'
       # Last: grade the boot. Exits non-zero when a marker of the list is
-      # missing from the serial log or a line holds the word FAIL. The full
-      # list needs TIMEOUT=100; a shorter run fails with missing markers.
+      # missing from the serial log, a line holds the word FAIL, or a line
+      # reports a crash. The full list needs TIMEOUT=100; a shorter run fails
+      # with missing markers.
       # TIMEOUT=0 is a session the user ends by hand, not a test run: it is
       # not graded.
       - '{{if eq (toString .TIMEOUT) "0"}}{{.GO}} tool go-echo "Boot not graded: TIMEOUT=0 is an interactive run. Use TIMEOUT=N for a graded boot."{{else}}{{.GO}} tool boot-grade config/boot-markers.amd64.txt {{.LOG_FILE}}{{end}}'
