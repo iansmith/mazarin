@@ -90,31 +90,33 @@ func TestCheckRejectsHandlerMismatch(t *testing.T) {
 // echoed by the handler from the request it processed. replyGen 0 means the
 // replier sent no witness — accepted for compatibility.
 
-// TestCheckAcceptsMatchingGeneration — full match including the witness.
-func TestCheckAcceptsMatchingGeneration(t *testing.T) {
-	if v := Check(true, 5, 5, 3, 3, 7, 7); v != Accept {
-		t.Fatalf("Check(matching gen) = %v, want Accept", v)
-	}
-}
+// (The full match including the witness is TestCheckAcceptsMatchingReply
+// above: slot and reply both carry generation 7.)
 
 // TestCheckRejectsGenerationMismatch — same caller, same handler, but the
 // reply echoes a different slot generation than the delegate in flight: the
 // stray-reply case the SID witness cannot see (including two successive
 // delegates of the SAME syscall type). Must be rejected without touching the
 // slot — the in-flight delegate's genuine reply is still coming.
+//
+// Both directions, because the witness is an identity and not an ordering:
+// a check written as `replyGen < infoGen` would pass one row and fail the
+// other. The stale row is the MAZ-201 blind spot the SysID variant of this
+// witness would have missed — a late reply for the PREVIOUS delegate of the
+// same thread and same syscall type arriving while the next is in flight.
+// The newer row cannot come from a correct handler, and must not be accepted
+// from a faulty one.
 func TestCheckRejectsGenerationMismatch(t *testing.T) {
-	if v := Check(true, 5, 5, 3, 3, 6, 7); v != RejectGenerationMismatch {
-		t.Fatalf("Check(gen mismatch) = %v, want RejectGenerationMismatch", v)
-	}
-}
-
-// TestCheckRejectsStaleGenerationOfSameType — the MAZ-201 blind spot the
-// SysID variant of this witness would have missed: a late reply for the
-// PREVIOUS delegate of the same thread and same syscall type (generation 6)
-// arriving while generation 7 is in flight.
-func TestCheckRejectsStaleGenerationOfSameType(t *testing.T) {
-	if v := Check(true, 5, 5, 3, 3, 7, 6); v != RejectGenerationMismatch {
-		t.Fatalf("Check(stale gen) = %v, want RejectGenerationMismatch", v)
+	for _, c := range []struct {
+		name              string
+		infoGen, replyGen uint32
+	}{
+		{"stale reply: generation 6 while 7 is in flight", 7, 6},
+		{"reply newer than the slot: generation 7 while 6 is in flight", 6, 7},
+	} {
+		if v := Check(true, 5, 5, 3, 3, c.infoGen, c.replyGen); v != RejectGenerationMismatch {
+			t.Errorf("%s: Check = %v, want RejectGenerationMismatch", c.name, v)
+		}
 	}
 }
 
