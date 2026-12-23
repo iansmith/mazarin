@@ -23,6 +23,7 @@ tasks:
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.NET_ELF}}'
     cmds:
@@ -51,6 +52,7 @@ tasks:
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.NET_AMD64_ELF}}'
     cmds:

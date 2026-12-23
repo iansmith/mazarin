@@ -16,6 +16,7 @@ tasks:
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.SHAREPROBE_MAZ}}'
     cmds:
@@ -44,6 +45,7 @@ tasks:
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.SHAREPROBE_MAZ_AMD64}}'
     cmds:

@@ -51,6 +51,7 @@ tasks:
       - '{{.RUNTIME_PATCHES_DIR}}/*.go'
       - '{{.RUNTIME_PATCHES_DIR}}/*.s'
       - '{{.RUNTIME_PATCHES_DIR}}/syscall/*.go'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.KMAZARIN_ELF}}'
     cmds:
@@ -101,6 +102,7 @@ tasks:
       - '{{.RUNTIME_PATCHES_DIR}}/*.go'
       - '{{.RUNTIME_PATCHES_DIR}}/*.s'
       - '{{.RUNTIME_PATCHES_DIR}}/syscall/*.go'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.KMAZARIN_AMD64_ELF}}'
     cmds:

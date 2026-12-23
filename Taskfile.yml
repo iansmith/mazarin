@@ -114,6 +114,9 @@ vars:
   # when two -gcflags match a package the go command uses the last one, and
   # -dynlink would be dropped in debug mode. So the host's flags are one value.
   MAZ_HOST_COMPILE_FLAGS: '"-gcflags=all=-dynlink{{if eq .DEBUG "1"}} -N -l{{end}}" "-asmflags=all=-dynlink"'
+  # Records whether this is a debug build. Every task that compiles with
+  # GCFLAGS or MAZ_HOST_COMPILE_FLAGS lists it as a source; see build-mode.
+  BUILD_MODE_STAMP: '{{.BUILD_DIR}}/build-mode.txt'
 
   # Output files
   KMAZARIN_ELF: '{{.BUILD_DIR}}/kmazarin.elf'
@@ -251,9 +254,25 @@ tasks:
   # Environment and Version Checks
   # ===========================================================================
 
+  # Task fingerprints a task's sources, not its variables. Without this file
+  # `DEBUG=1 task all` after a normal `task all` (or the reverse) finds every
+  # task up to date and builds nothing, or rebuilds only the targets whose
+  # sources happened to change and leaves a tree that mixes the two modes.
+  # Always runs; the tasks that list the file checksum it, so rewriting the
+  # same text rebuilds nothing. check-env depends on it and every build task
+  # depends on check-env, so the file is current before any of them is judged.
+  build-mode:
+    run: once
+    desc: Record the build mode (DEBUG) in build/build-mode.txt
+    deps: [build-dir]
+    cmds:
+      - '{{.GO}} tool go-echo -o {{.BUILD_MODE_STAMP}} "debug={{if eq .DEBUG "1"}}1{{else}}0{{end}}"'
+    silent: true
+
   check-env:
     run: once
     desc: Verify GO, QEMU, GOTOOLCHAIN, and tool versions
+    deps: [build-mode]
     cmds:
       # Check GOTOOLCHAIN
       - '{{.GO}} tool go-env -check GOTOOLCHAIN=auto -msg "GOTOOLCHAIN must be ''auto''. Run: export GOTOOLCHAIN=auto"'

@@ -15,6 +15,7 @@ tasks:
       - '{{.ROOT_DIR}}/shared/**/*.go'
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.FORKEXECCHILD_ELF}}'
     cmds:
@@ -32,6 +33,7 @@ tasks:
       - '{{.ROOT_DIR}}/shared/**/*.go'
       - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
       - '{{.USERSPACE_OVERLAY_JSON}}'
+      - '{{.BUILD_MODE_STAMP}}'
     generates:
       - '{{.FORKEXECCHILD_AMD64_ELF}}'
     cmds:
