@@ -1000,7 +1000,7 @@ tasks:
     deps: [check-env, 'kmazarin:arm64']
     cmds:
       - '{{.GO}} tool go-echo "Running tests..."'
-      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/'
+      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/ ./cmd/mazgo-toolexec/'
       # Every package under kmazarin/ that has _test.go files, whole: no -run
       # filter. kmazarin/testpkgs fails this task when a package with tests is
       # missing from this line (MAZ-254), so add a new one here. './kmazarin/...'
