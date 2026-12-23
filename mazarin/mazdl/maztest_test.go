@@ -58,7 +58,7 @@ type link struct {
 	pkg     string   // fixture directory name under testdata/
 	host    bool     // link a plugin host instead of a plugin
 	policy  string   // policy file; "" means the repo's
-	overlay string   // plugin only: overlay JSON to build with
+	overlay string   // overlay JSON; "" means the userspace overlay
 	extra   []string // extra build flags
 }
 
@@ -70,20 +70,23 @@ func (mt *mazTools) run(t *testing.T, dir string, l link) (out string, log strin
 	if policy == "" {
 		policy = mt.policy
 	}
+	overlay := l.overlay
+	if overlay == "" {
+		overlay = mt.overlay
+	}
 	out = filepath.Join(dir, l.pkg+"-"+l.arch)
-	args := []string{"build", "-toolexec=" + mt.toolexec + " " + mt.mazlink}
+	// Host and plugin compile the host-resident packages the same way
+	// (same overlay, same tags); the ABI stamp check depends on it.
+	args := []string{"build", "-toolexec=" + mt.toolexec + " " + mt.mazlink,
+		"-overlay=" + overlay, "-tags", "mazhost"}
 	if l.host {
 		args = append(args,
-			"-overlay="+mt.overlay, "-tags", "mazhost",
 			"-gcflags=all=-dynlink", "-asmflags=all=-dynlink",
 			"-ldflags=-linkmode=internal -dlopen-host-exports="+policy)
 	} else {
 		args = append(args,
 			"-buildmode=plugin",
 			"-ldflags=-linkmode=internal -dlopen-host-packages="+policy)
-		if l.overlay != "" {
-			args = append(args, "-overlay="+l.overlay)
-		}
 	}
 	args = append(args, l.extra...)
 	args = append(args, "-o", out, "./mazarin/mazdl/testdata/"+l.pkg)

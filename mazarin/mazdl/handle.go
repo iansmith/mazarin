@@ -31,6 +31,10 @@ type Handle struct {
 	// future cleanup.
 	segments []segment
 
+	// abi is the parsed ABI stamp (abi.go). Only the host Handle has
+	// one; it is read from the host's memory on the first Open.
+	abi map[string]string
+
 	// initArray is the raw content of the plugin's .init_array section,
 	// kept between the bind and run halves of Open.
 	initArray []byte

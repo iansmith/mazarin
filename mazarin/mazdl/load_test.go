@@ -105,7 +105,7 @@ func TestPluginBuiltAgainstChangedHostPackageIsRefusedAtLoad(t *testing.T) {
 	policy := mt.policyWith(t, dir, "hostpkg")
 
 	host := mt.mustLink(t, dir, link{arch: arch, pkg: "host", host: true, policy: policy})
-	registerFixtureHost(t, host)
+	hostHandle := registerFixtureHost(t, host)
 
 	// Control: built from the same hostpkg as the host, the plugin loads.
 	same := mt.mustLink(t, dir, link{arch: arch, pkg: "usehost", policy: policy})
@@ -126,5 +126,15 @@ func TestPluginBuiltAgainstChangedHostPackageIsRefusedAtLoad(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "hostpkg") || !strings.Contains(err.Error(), "different version") {
 		t.Fatalf("plugin refused, but not for the changed package: %v", err)
+	}
+
+	// A host that carries no stamp cannot vouch for any plugin, so the
+	// check must not pass by default.
+	modulesMu.Lock()
+	hostHandle.abi = nil
+	delete(hostHandle.exports, abiStampName)
+	modulesMu.Unlock()
+	if _, err := bindFile(t, same); err == nil || !strings.Contains(err.Error(), "no ABI stamp") {
+		t.Fatalf("with no stamp in the host, loading a plugin gave %v; want a \"no ABI stamp\" error", err)
 	}
 }

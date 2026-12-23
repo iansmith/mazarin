@@ -36,6 +36,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -249,7 +250,63 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 	// Appending to dynlib (a package-level slice drained by addexport) matches
 	// how stock cgo_import_dynamic stages libraries for later emission.
 	dynlib = append(dynlib, mazdlHostTag)
+	emitABIStamp(ctxt, p)
 	return converted
+}
+
+// The ABI stamp.
+//
+// A plugin is compiled against the export data of the host-resident
+// packages but runs against the host's copy of their code. If the two
+// were built from different versions of a package, struct layouts and
+// inlined bodies disagree and the plugin corrupts memory. Stock Go
+// guards this with go:link.pkghash symbols that glibc binds to the main
+// program's copy (runtime.plugin_lastmoduleinit compares them); under
+// mazlink a plugin defines those symbols itself, so that check compares
+// the plugin with itself.
+//
+// Instead both sides carry one data symbol, mazdlABIStampSym, listing
+// every policy package they were linked with and the fingerprint of its
+// export data (the same value the stock pkghash uses):
+//
+//	mazlink-abi-1\n
+//	<import path> <16 hex digits>\n      (sorted, one per package)
+//	\x00
+//
+// mazdl.Open reads the plugin's copy and the host's and refuses the
+// plugin unless every package the plugin lists is in the host with the
+// same fingerprint (mazarin/mazdl/abi.go parses this format; keep the
+// two in step). The fingerprint depends on build tags and overlays, so
+// host and plugins must compile the policy packages the same way.
+const (
+	mazdlABIStampSym   = "mazlink.abistamp"
+	mazdlABIStampMagic = "mazlink-abi-1"
+)
+
+// emitABIStamp creates the ABI stamp symbol and exports it. Like its
+// two callers it runs at the end of loadlib: every library's
+// fingerprint is known and deadcode has not run, so adding the symbol
+// to dynexp both roots it and puts it in .dynsym. In a host it is also
+// in .symtab, which is where the Mazarin kernel reads host exports.
+func emitABIStamp(ctxt *Link, p *HostPolicy) {
+	ldr := ctxt.loader
+	var lines []string
+	for _, l := range ctxt.Library {
+		if p.Matches(l.Pkg) {
+			lines = append(lines, fmt.Sprintf("%s %x\n", l.Pkg, l.Fingerprint[:]))
+		}
+	}
+	sort.Strings(lines)
+	blob := mazdlABIStampMagic + "\n" + strings.Join(lines, "") + "\x00"
+
+	sb := ldr.CreateSymForUpdate(mazdlABIStampSym, 0)
+	sb.SetType(sym.SRODATA)
+	sb.SetData([]byte(blob))
+	sb.SetSize(int64(len(blob)))
+	s := sb.Sym()
+	ldr.SetSymExtname(s, mazdlABIStampSym)
+	ldr.SetAttrCgoExportDynamic(s, true)
+	ctxt.dynexp = append(ctxt.dynexp, s)
 }
 
 // hostPolicyRewritable reports whether a symbol's current kind is a sensible
@@ -377,5 +434,6 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 		ctxt.dynexp = append(ctxt.dynexp, i)
 		exported++
 	}
+	emitABIStamp(ctxt, p)
 	return exported
 }

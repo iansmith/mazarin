@@ -21,8 +21,11 @@ import (
 //     p_vaddr offset.
 //  4. Apply R_*_RELATIVE. After this step intra-module pointers are
 //     valid.
-//  5. Verify DT_NEEDED is exactly ["mazarin-host"] — anything else
-//     means the plugin was built for a different host ABI.
+//  5. Verify DT_NEEDED is exactly ["mazarin-host"]. The token is a
+//     constant: it says the file is a Mazarin plugin, not which host
+//     it was built for. The plugin's ABI stamp says that: it must
+//     agree with the host's for every host-resident package the
+//     plugin was built against (abi.go).
 //  6. Resolve UNDEF relocations (.rela.dyn + .rela.plt) by looking up
 //     each referenced name in globalSyms.
 //  7. Flip per-segment page permissions to what the phdr p_flags say
@@ -175,11 +178,20 @@ func bindELF(filename string, f *elf.File) (*Handle, error) {
 		return nil, errorf("Open", filename, "", "DT_NEEDED must be exactly [%q], got %v", hostSoname, libs)
 	}
 
-	// Step 6: UNDEF resolution.
 	dynsyms, err := f.DynamicSymbols()
 	if err != nil {
 		return nil, errorf("Open", filename, "", "DynamicSymbols: %v", err)
 	}
+
+	// Step 5b: the plugin must have been built against the same version
+	// of every host-resident package as the host (abi.go). This comes
+	// before any host address is written into the plugin and long before
+	// any plugin code runs.
+	if err := checkABI(filename, relocBase, uintptr(loLoad), uintptr(hiLoad), dynsyms); err != nil {
+		return nil, err
+	}
+
+	// Step 6: UNDEF resolution.
 	if err := applySymbolRelocs(relocBase, relaDyn, dynsyms); err != nil {
 		return nil, err
 	}
