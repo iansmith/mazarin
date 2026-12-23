@@ -106,6 +106,11 @@ vars:
   KMAZARIN_ELF: '{{.BUILD_DIR}}/kmazarin.elf'
   KMAZARIN_OVERLAY_JSON: '{{.BUILD_DIR}}/kmazarin-overlay.json'
   USERSPACE_OVERLAY_JSON: '{{.BUILD_DIR}}/userspace-overlay.json'
+  # How the host-resident packages are compiled. A plugin host and every
+  # plugin must pass exactly these flags: mazlink stamps a fingerprint of
+  # those packages into both and mazdl refuses a plugin whose stamp differs
+  # from its host's.
+  MAZ_ABI_FLAGS: '-overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}} -tags mazhost'
   MAIL_MAZ: '{{.BUILD_DIR}}/mail.maz'
 
   # .maz program build artifacts
@@ -1001,6 +1006,9 @@ tasks:
       # missing from this line (MAZ-254), so add a new one here. './kmazarin/...'
       # cannot replace the list: most kernel packages do not build for the host.
       - '{{.GO}} test -v ./kmazarin/ds/ ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./kmazarin/proc/... ./kmazarin/testpkgs/ ./kmazarin/util/ ./kmazarin/vfork/'
+      # mazlink/mazdl contract tests; they need bin/mazlink, so they are their
+      # own task with the tool builds as deps (MAZ-257).
+      - task: mazarin:mazdl-test
 
   clean:
     desc: Remove build artifacts

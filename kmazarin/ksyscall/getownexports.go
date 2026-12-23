@@ -9,7 +9,7 @@ import (
 // (built during launch from its own ELF .symtab — see
 // kmazarin/ksyscall/launch.go:buildSymbolTable) into a user-supplied
 // buffer. This is what mazdl.RegisterHost uses on Mazarin to populate
-// globalSyms, replacing the Linux /proc/self/maps + debug/elf path.
+// the host Handle's exports, replacing the Linux /proc/self/maps + debug/elf path.
 //
 // arg0: bufPtr — user buffer start, or 0 to just query size
 // arg1: bufLen — buffer size in bytes

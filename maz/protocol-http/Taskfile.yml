@@ -1,14 +1,16 @@
 version: '3'
 
 # protocol-http.maz follows the same buildmode=plugin pattern as sophie.maz
-# (and the other consumer-side .maz shepherds). No -tags mazhost / no
-# dlopen-host-exports: protocol-http does not host plugins, it only calls
-# into mazarin/netclient and crypto/tls.
+# (and the other consumer-side .maz shepherds). No dlopen-host-exports:
+# protocol-http does not host plugins, it only calls into
+# mazarin/netclient and crypto/tls. Like every plugin it is compiled with
+# the host's overlay and -tags mazhost, so that it sees the host-resident
+# packages exactly as the host built them (mazdl checks this at load).
 tasks:
   arm64:
     desc: Build protocol-http.maz via mazgo (ET_DYN plugin-shape, UNDEF runtime)
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/maz/protocol-http/**/*.go'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
@@ -16,6 +18,8 @@ tasks:
       - '{{.MAZLINK_BIN}}'
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
+      - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
+      - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
     generates:
       - '{{.PROTOCOL_HTTP_MAZ}}'
@@ -25,6 +29,7 @@ tasks:
         CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
+          {{.MAZ_ABI_FLAGS}} \
           -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
           "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
           {{.GCFLAGS}} -o {{.PROTOCOL_HTTP_MAZ}} ./maz/protocol-http
@@ -33,7 +38,7 @@ tasks:
   amd64:
     desc: Build protocol-http.maz for x86_64 via mazgo (pattern parity; not gated)
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/maz/protocol-http/**/*.go'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
@@ -41,6 +46,8 @@ tasks:
       - '{{.MAZLINK_BIN}}'
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
+      - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
+      - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
     generates:
       - '{{.PROTOCOL_HTTP_MAZ_AMD64}}'
@@ -50,6 +57,7 @@ tasks:
         CGO_ENABLED=0 GOARCH=amd64 GOOS=linux \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
+          {{.MAZ_ABI_FLAGS}} \
           -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
           "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
           {{.GCFLAGS}} -o {{.PROTOCOL_HTTP_MAZ_AMD64}} ./maz/protocol-http

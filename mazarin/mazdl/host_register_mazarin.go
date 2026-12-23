@@ -11,7 +11,8 @@ import (
 // shepherd's ELF at launch (kmazarin/ksyscall/launch.go buildSymbolTable)
 // and cached every FUNC/OBJECT symbol's absolute VA in
 // proc.Shepherd.SymbolTable. SysGetOwnExports serializes that map
-// into userspace; mazdl just walks it and publishes each entry.
+// into userspace; mazdl just walks it and records each entry
+// in the host Handle's exports.
 //
 // Shepherds are ET_EXEC at fixed addresses, so every address in the
 // returned table is already absolute — there is no load-base math
@@ -41,8 +42,5 @@ func RegisterHost() (*Handle, error) {
 	}
 
 	modules[hostSoname] = h
-	for name, addr := range h.exports {
-		globalSyms[name] = symEntry{addr: addr, module: h}
-	}
 	return h, nil
 }

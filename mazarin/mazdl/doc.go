@@ -9,15 +9,16 @@
 //     the host's exported dynsym table (populated by RegisterHost() at
 //     startup), write the resolved address into the corresponding GOT/PLT
 //     slot.
-//  5. Walk DT_INIT_ARRAY. The first entry is always the linker-generated
-//     addmoduledata wrapper that registers the plugin's firstmoduledata
-//     with the host runtime; subsequent entries are user init funcs.
+//  5. Run DT_INIT_ARRAY. mazlink emits exactly one entry, the
+//     addmoduledata wrapper that registers the plugin's moduledata with
+//     the host runtime (initarray.go). The plugin's package inits are
+//     not in the array; Open runs them next (plugin_inittasks.go).
 //  6. Return a Handle whose Sym(name) returns the absolute address of any
 //     symbol the plugin DEFINED in its own dynsym.
 //
 // There is no cross-module lookup: Handle.Sym only returns this module's
-// own defined symbols. The global table is used only during Open's UNDEF
-// resolution pass, never read by user code.
+// own defined symbols, and a plugin's imports resolve against the host's
+// exports only, never against another plugin's.
 //
 // Phase 4 MVP limits:
 //   - arm64 and amd64 (R_AARCH64_{RELATIVE,GLOB_DAT,JUMP_SLOT} /
@@ -25,7 +26,8 @@
 //   - Linux only (plain mmap via syscall; no SysMapELFSegment kernel
 //     syscall yet — that lands when we integrate with the real shepherd).
 //   - Plugin DT_NEEDED must be exactly "mazarin-host".
-//   - Duplicate symbol export across modules is an error (no last-wins).
+//   - Two plugins may export the same symbol name; each Handle resolves
+//     its own.
 //
 // See design/MAZARIN-DLOPEN.md §6 for the full design.
 package mazdl

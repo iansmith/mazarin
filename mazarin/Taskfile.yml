@@ -12,3 +12,14 @@ tasks:
     deps: [':build-dir']
     cmds:
       - '{{.GO}} tool gen-overlay -type userspace -patches {{.USERSPACE_OVERLAY_DIR}} -o {{.USERSPACE_OVERLAY_JSON}}'
+
+  # Host tests of the mazlink/mazdl contract (mazarin/mazdl/*_test.go). They
+  # link fixtures with the real bin/mazgo + bin/mazlink, so the tools and the
+  # userspace overlay must be built first. Part of the root `test` task.
+  mazdl-test:
+    desc: Run the mazlink/mazdl host tests (links fixtures with bin/mazlink)
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', 'userspace-overlay']
+    cmds:
+      # -count=1: the tests run bin/mazgo and bin/mazlink, which go test's
+      # result cache does not see. A cached pass would hide a changed linker.
+      - '{{.GO}} test -count=1 -v ./mazarin/mazdl/'

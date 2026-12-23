@@ -9,7 +9,7 @@
 // want to spawn further plugins (rachel loads fontsvc, fs loads disk,
 // etc.). In plugin builds the symbols compile but resolve through GOT
 // to the shepherd's resident copy at load time, so the single
-// modules/globalSyms registry stays consistent across the process.
+// module registry stays consistent across the process.
 package mazhost
 
 import (
@@ -123,7 +123,7 @@ func runWithLargeStack(fn func()) {
 //  2. Read plugin bytes via fsclient.ReadFile.
 //  3. Hand them to mazdl.OpenBytes, which maps segments, applies
 //     relocations, runs DT_INIT_ARRAY (moduledata registration), and
-//     publishes DEFINED exports.
+//     collects the plugin's DEFINED exports for Handle.Sym.
 //  4. Look up MazarinMain (required) and MazarinShepherd (optional).
 //  5. Build funcvals and return.
 func loadMazInternal(fc fsclient.FSClient, filename string) (func(), uintptr, *merror.Error) {
