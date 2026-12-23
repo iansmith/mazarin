@@ -11,17 +11,24 @@ import (
 // A plugin is compiled against the export data of the host-resident
 // packages (mazlink-patches/policy/dlopen-host-packages.txt) and runs
 // against the host's copy of their code. mazlink stamps both with one
-// data symbol, abiStampSym, that lists each policy package it linked
-// and the fingerprint of that package's export data:
+// data symbol, abiStampSym, that names the policy it was linked with
+// and lists each policy package it linked with the fingerprint of that
+// package's export data:
 //
-//	mazlink-abi-1\n
+//	mazlink-abi-2\n
+//	policy <hex hash of the policy's entries>\n
 //	<import path> <hex fingerprint>\n      (one per package)
 //	\x00
 //
 // (emitABIStamp in mazlink-patches/cmd/link/internal/ld/mazdl.go writes
-// it; keep the two in step.) checkABI refuses a plugin unless every
-// package it lists is in the host's stamp with the same fingerprint.
-// The host may carry packages the plugin does not use.
+// it; keep the two in step.) checkABI refuses a plugin unless its
+// policy equals the host's and every package it lists is in the host's
+// stamp with the same fingerprint. The host may carry packages the
+// plugin does not use.
+//
+// The policy has to match as well as the packages: a plugin linked with
+// a policy that lacks a package the host's has would carry its own copy
+// of that package, with its own state, and would not list it.
 //
 // This replaces the check stock Go does in runtime.plugin_lastmoduleinit,
 // which cannot fire here: it compares the plugin's go:link.pkghash
@@ -29,28 +36,38 @@ import (
 // a mazlink plugin defines those symbols itself.
 const (
 	abiStampSym   = "mazlink.abistamp"
-	abiStampMagic = "mazlink-abi-1"
+	abiStampMagic = "mazlink-abi-2"
 
 	// abiStampMax bounds the scan for the stamp's terminating NUL when
 	// only its address is known (the host's). A real stamp is under 1 KB.
 	abiStampMax = 1 << 16
 )
 
-// parseABIStamp turns stamp text into import path -> fingerprint.
-func parseABIStamp(text string) (map[string]string, bool) {
+// abiStamp is a parsed ABI stamp.
+type abiStamp struct {
+	policy string            // hash of the policy the module was linked with
+	pkgs   map[string]string // import path -> export-data fingerprint
+}
+
+// parseABIStamp parses stamp text.
+func parseABIStamp(text string) (*abiStamp, bool) {
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	if lines[0] != abiStampMagic {
+	if len(lines) < 2 || lines[0] != abiStampMagic {
 		return nil, false
 	}
-	pkgs := make(map[string]string, len(lines)-1)
-	for _, line := range lines[1:] {
+	policy, ok := strings.CutPrefix(lines[1], "policy ")
+	if !ok || policy == "" {
+		return nil, false
+	}
+	st := &abiStamp{policy: policy, pkgs: make(map[string]string, len(lines)-2)}
+	for _, line := range lines[2:] {
 		pkg, fp, ok := strings.Cut(line, " ")
 		if !ok || pkg == "" || fp == "" {
 			return nil, false
 		}
-		pkgs[pkg] = fp
+		st.pkgs[pkg] = fp
 	}
-	return pkgs, true
+	return st, true
 }
 
 // cstring copies the NUL-terminated bytes at addr, up to max.
@@ -66,7 +83,7 @@ func cstring(addr uintptr, max int) (string, bool) {
 
 // hostABI returns the host's stamp, reading it on first use. Caller
 // holds modulesMu.
-func hostABI() (map[string]string, error) {
+func hostABI() (*abiStamp, error) {
 	host := modules[hostSoname]
 	if host.abi != nil {
 		return host.abi, nil
@@ -114,11 +131,14 @@ func checkABI(filename string, relocBase, loLoad, hiLoad uintptr, dynsyms []elf.
 	if !ok {
 		return errorf("Open", filename, abiStampSym, "the plugin's ABI stamp is malformed")
 	}
-	if len(plugin) == 0 {
+	if plugin.policy != host.policy {
+		return errorf("Open", filename, "", "plugin was linked with a different host-package policy than the host (plugin %s, host %s): the two would not agree on which packages live in the host", plugin.policy, host.policy)
+	}
+	if len(plugin.pkgs) == 0 {
 		return errorf("Open", filename, abiStampSym, "the plugin's ABI stamp lists no host package; every plugin uses the host's runtime")
 	}
-	for pkg, fp := range plugin {
-		hostFP, ok := host[pkg]
+	for pkg, fp := range plugin.pkgs {
+		hostFP, ok := host.pkgs[pkg]
 		if !ok {
 			return errorf("Open", filename, "", "plugin was built against host package %s, which this host does not carry", pkg)
 		}

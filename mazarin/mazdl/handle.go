@@ -33,7 +33,7 @@ type Handle struct {
 
 	// abi is the parsed ABI stamp (abi.go). Only the host Handle has
 	// one; it is read from the host's memory on the first Open.
-	abi map[string]string
+	abi *abiStamp
 
 	// initFuncs holds the plugin's DT_INIT_ARRAY entries as absolute
 	// addresses, kept between the bind and run halves of Open.

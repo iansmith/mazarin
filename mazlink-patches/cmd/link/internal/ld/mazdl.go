@@ -32,6 +32,7 @@ import (
 	"bufio"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"crypto/sha256"
 	"debug/elf"
 	"flag"
 	"fmt"
@@ -87,7 +88,7 @@ const mazdlHostTag = "mazarin-host"
 type HostPolicy struct {
 	exact    map[string]bool // import path → true
 	prefixes []string        // includes the "internal/runtime/" trailing slash; matched with HasPrefix
-	rawLines []string        // for diagnostics
+	rawLines []string        // entries as written; Hash uses them
 }
 
 // loadHostPolicy parses a policy file. Format:
@@ -289,23 +290,49 @@ func abi0NeedsSuffix(ldr *loader.Loader, name string, wasText map[loader.Sym]boo
 // mazlink a plugin defines those symbols itself, so that check compares
 // the plugin with itself.
 //
-// Instead both sides carry one data symbol, mazdlABIStampSym, listing
-// every policy package they were linked with and the fingerprint of its
-// export data (the same value the stock pkghash uses):
+// Instead both sides carry one data symbol, mazdlABIStampSym, naming
+// the policy they were linked with and listing every policy package
+// they linked with the fingerprint of its export data (the same value
+// the stock pkghash uses):
 //
-//	mazlink-abi-1\n
+//	mazlink-abi-2\n
+//	policy <16 hex digits>\n             (HostPolicy.Hash)
 //	<import path> <16 hex digits>\n      (sorted, one per package)
 //	\x00
 //
 // mazdl.Open reads the plugin's copy and the host's and refuses the
-// plugin unless every package the plugin lists is in the host with the
-// same fingerprint (mazarin/mazdl/abi.go parses this format; keep the
-// two in step). The fingerprint depends on build tags and overlays, so
-// host and plugins must compile the policy packages the same way.
+// plugin unless the policies are equal and every package the plugin
+// lists is in the host with the same fingerprint (mazarin/mazdl/abi.go
+// parses this format; keep the two in step).
+//
+// The policy line is needed because the package list only covers what
+// the plugin imported from the host. A plugin linked with a policy that
+// lacks a package the host's has would link its own copy of that
+// package (for mazdl: a second, empty module table) and not list it.
+//
+// The fingerprint depends on build tags and overlays, so host and
+// plugins must compile the policy packages the same way.
 const (
 	mazdlABIStampSym   = "mazlink.abistamp"
-	mazdlABIStampMagic = "mazlink-abi-1"
+	mazdlABIStampMagic = "mazlink-abi-2"
 )
+
+// Hash identifies the policy by its content: the sorted, de-duplicated
+// entries as written in the file, without comments or blank lines. Two
+// policy files with the same entries in another order hash the same.
+func (p *HostPolicy) Hash() string {
+	entries := append([]string(nil), p.rawLines...)
+	sort.Strings(entries)
+	h := sha256.New()
+	for i, e := range entries {
+		if i > 0 && e == entries[i-1] {
+			continue
+		}
+		h.Write([]byte(e))
+		h.Write([]byte{'\n'})
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)[:8])
+}
 
 // emitABIStamp creates the ABI stamp symbol and exports it. Like its
 // two callers it runs at the end of loadlib: every library's
@@ -321,7 +348,7 @@ func emitABIStamp(ctxt *Link, p *HostPolicy) {
 		}
 	}
 	sort.Strings(lines)
-	blob := mazdlABIStampMagic + "\n" + strings.Join(lines, "") + "\x00"
+	blob := mazdlABIStampMagic + "\n" + "policy " + p.Hash() + "\n" + strings.Join(lines, "") + "\x00"
 
 	sb := ldr.CreateSymForUpdate(mazdlABIStampSym, 0)
 	sb.SetType(sym.SRODATA)
