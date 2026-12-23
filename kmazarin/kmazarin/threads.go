@@ -139,9 +139,13 @@ func topHalfGCWakeImpl() {
 	for i := 0; i < ReservedKernelThreads; i++ {
 		t := threadList.ReservedGet(i)
 		if t != nil && t.State == ThreadSleeping {
-			t.State = ThreadReady
+			// Through the handshake, not straight to Ready: this runs in
+			// the timer interrupt, and the interrupted thread can be the
+			// sleeper itself, marked Sleeping and waiting in
+			// waitForNextOrOwnWakeSchedLockHeld, which looks for a parked
+			// wake and would not notice a bare state change.
 			sleepingQueue.Pluck(t.TID)
-			enqueueReadySchedLockHeld(t)
+			wakeOrPark(t, WakeKindNoMutate) // MAZ-204
 		}
 	}
 }
@@ -250,6 +254,7 @@ const (
 )
 
 var parkedWakeApplied uint64 // MAZ-204 diag: incremented when applyParkedWake fires
+var ownWakeTaken uint64      // MAZ-279 diag: a futex/sleep block ended by the caller's own parked wake
 var readerDeadCount uint64   // MAZ-204: incremented when uring reader exits with error
 
 // MaxThreads is the maximum number of threads supported
@@ -501,7 +506,9 @@ type Thread struct {
 	// 1 follows on every way out of it. The SVC block paths qualify: their
 	// callers hand the returned context to the system-call exit, which saves
 	// through doContextSwitchImpl. A path whose context is saved BEFORE it
-	// blocks (SaveThread0AndYield) stores 1.
+	// blocks (SaveThread0AndYield) stores 1. Futex wait and sleep can end
+	// without a switch, when the caller's own wake arrives while it waits in
+	// place for a thread to run; takeOwnWakeSchedLockHeld then stores 1 again.
 	// kmazarin/proc's sched_wake_sites_test.go lists the paths.
 	ContextSaved uint32
 	// PendingWakeKind: what the wake should do when ContextSaved transitions
@@ -3223,18 +3230,28 @@ func stealWorkFromOtherCPUs() *Thread {
 // SVC operation. Must be called with schedulerLock held and IRQs disabled.
 //
 // This is the single implementation of the "find next thread" fallback chain
-// used by all blocking SVC paths (mailbox, delegate, io_uring, softIRQ, etc.).
+// used by all blocking SVC paths (mailbox, delegate, io_uring, softIRQ, and,
+// through waitForNextOrOwnWakeSchedLockHeld, futex wait and sleep).
 // Having one copy eliminates the bug class where individual callers forget to
-// wake sleeping thread 0, causing WFI death loops inside SVC handlers.
+// wake sleeping thread 0, causing WFI death loops inside SVC handlers. The
+// futex and sleep paths used to carry their own copies, without step 4
+// (MAZ-279).
 //
 // Search order:
 //  1. Pluck current thread from ready queues (safety: prevent finding self)
-//  2. Prefer userspace threads (if caller is userspace)
-//  3. Process static deadlines (nanosleep/futex) to wake sleeping threads
-//  4. Fall back to any ready thread (including kernel thread 0)
-//  5. Wake sleeping thread 0 as last resort — thread 0 normally sleeps with
-//     short (~4ms) deadlines in the idle loop; without this step callers fall
-//     through to WFI loops where svcDepth>0 blocks timer preemption
+//  2. A ready thread, by readyThreadForSchedLockHeld's preference
+//  3. Process static deadlines (nanosleep/futex) to wake sleeping threads,
+//     then step 2 again
+//  4. Wake sleeping thread 0 as last resort — thread 0 normally sleeps with
+//     a deadline of one preemption interval in the idle loop; without this
+//     step callers fall through to WFI loops where svcDepth>0 blocks timer
+//     preemption
+//
+// A caller that has ALREADY marked current blocked and armed its deadline
+// (futex wait, sleep) can have its own wake recorded by step 3: the deadline
+// expires, wakeOrPark finds ContextSaved == 0 and parks the wake. Such a
+// caller must go through waitForNextOrOwnWakeSchedLockHeld, which takes that
+// wake back when this function returns nil.
 //
 // Returns nil if no thread is available (caller should undo and return 0).
 //
@@ -3242,29 +3259,18 @@ func stealWorkFromOtherCPUs() *Thread {
 func findNextThreadForBlockSchedLockHeld(current *Thread) *Thread {
 	pluckFromAllQueues(current.TID)
 
-	var next *Thread
-	if current.PageTableL0PA != 0 {
-		next = findReadyUserspaceThreadSchedLockHeld(-1)
-	} else {
-		next = findReadyThreadSchedLockHeld()
-	}
+	next := readyThreadForSchedLockHeld(current)
 	if next == nil {
 		processStaticDeadlinesSchedLockHeld()
-		if current.PageTableL0PA != 0 {
-			next = findReadyUserspaceThreadSchedLockHeld(-1)
-		} else {
-			next = findReadyThreadSchedLockHeld()
-		}
-	}
-	if next == nil && current.PageTableL0PA != 0 {
-		next = findReadyThreadSchedLockHeld()
+		next = readyThreadForSchedLockHeld(current)
 	}
 	if next == nil && current.TID != 0 {
 		t0 := threadLookupByTID(0)
 		if t0 != nil && t0.State == ThreadSleeping {
-			t0.State = ThreadReady
+			// Through the handshake like any other wake. Thread 0's yield
+			// leaves ContextSaved at 1, so this readies it at once.
 			pluckFromAllQueues(t0.TID)
-			enqueueReadySchedLockHeld(t0)
+			wakeOrPark(t0, WakeKindNoMutate) // MAZ-204
 			next = findReadyThreadSchedLockHeld()
 		} else if t0 != nil && t0.State == ThreadReady {
 			pluckFromAllQueues(t0.TID)
@@ -3272,6 +3278,23 @@ func findNextThreadForBlockSchedLockHeld(current *Thread) *Thread {
 		}
 	}
 	return next
+}
+
+// readyThreadForSchedLockHeld pops the ready thread that should run when
+// current gives up the CPU. A userspace caller (PID > 0) prefers a userspace
+// thread and falls back to any thread, kernel thread 0 included; a kernel
+// caller prefers a thread of another shepherd. PID > 0 is the test, not
+// PageTableL0PA != 0: on AMD64 kernel threads have a page table too.
+//
+//go:nosplit
+func readyThreadForSchedLockHeld(current *Thread) *Thread {
+	if current.PID > 0 {
+		if next := findReadyUserspaceThreadSchedLockHeld(-1); next != nil {
+			return next
+		}
+		return findReadyThreadSchedLockHeld()
+	}
+	return findReadyThreadPreferDifferentShepherdSchedLockHeld(current.PID)
 }
 
 // findReadyThreadSchedLockHeld finds the next READY thread using per-CPU queues with work stealing.
@@ -3468,12 +3491,15 @@ func ThreadFindReady() uintptr {
 	return uintptr(unsafe.Pointer(&t.Context))
 }
 
-// ThreadBlockFutex marks current thread as blocked on futex and finds next thread
-// Returns CONTEXT POINTER of next thread to run, or 0 (nil) if none
+// ThreadBlockFutex marks current thread as blocked on futex and finds next thread.
+// deadline is the absolute counter value at which a timed wait gives up, or 0
+// for an untimed one.
 //
-// CRITICAL: Only marks thread as blocked if there's another thread to switch to.
-// If no ready thread exists, returns 0 WITHOUT marking current thread as blocked.
-// This prevents busy-wait loops where futex returns success but thread can't block.
+// Returns (context pointer of the next thread, true) when the thread blocked
+// and the caller must switch; (0, true) when the thread blocked and was woken
+// again before any other thread became ready (the caller returns to its own
+// system call: the wait is over); (0, false) when the futex value had changed
+// (the caller returns EAGAIN).
 //
 // NOTE: Returns context pointer (not index) so 0 unambiguously means "no switch".
 // Thread index 0 is valid and would return a non-zero context pointer.
@@ -3485,65 +3511,94 @@ func ThreadFindReady() uintptr {
 //  3. Thread A marks itself blocked (will never be woken)
 //
 // By re-checking under the lock, we ensure the check and block are atomic.
-// Returns 0 if value changed (caller should return EAGAIN).
 //
 //go:nosplit
-func ThreadBlockFutex(futexAddr uint64, expectedVal uint32) uintptr {
-	return threadBlockFutexImpl(&NormalSchedulerFunc, futexAddr, expectedVal)
+func ThreadBlockFutex(futexAddr uint64, expectedVal uint32, deadline uint64) (uintptr, bool) {
+	return threadBlockFutexImpl(&NormalSchedulerFunc, futexAddr, expectedVal, deadline)
 }
 
-// idleWaitForReadyThread is the single-CPU idle loop for the scheduler.
-// When a futex_wait caller blocks and no other thread is ready, this function
-// yields the CPU via WFI (Wait For Interrupt) until the timer tick wakes a
-// thread. The 4ms timer ISR fires during WFI, processes the deadline queue
-// (waking threads whose nanosleep timeouts have expired, e.g. sysmon), and
-// we re-check the ready queue.
+// waitForNextOrOwnWakeSchedLockHeld is the common tail of the two block paths
+// that may have to idle inside the caller's own system call: futex wait and
+// sleep. The caller has marked t blocked (ThreadBlockedFutex or
+// ThreadSleeping, on its queue, ContextSaved = 0) and armed its deadline, all
+// under this same hold of schedulerLock.
 //
-// This is the equivalent of Linux's idle task. On Linux, futex_wait removes
-// the thread from the run queue and the CPU runs the idle task until an
-// interrupt (timer, device) makes a thread runnable. Here, we do the same
-// thing inline: block the caller, WFI, process deadlines, check for ready
-// threads.
+// It returns the thread to switch to. When none is ready it waits for an
+// interrupt and looks again: this is the single-CPU idle loop, the equivalent
+// of Linux's idle task, run inline in the blocked caller. (Spinning on EAGAIN
+// instead keeps QEMU's IO thread from delivering the timer interrupt, so
+// deadline wakes would never fire.)
 //
-// Without this, the last thread would spin on EAGAIN from futex_wait. The
-// tight spin prevents QEMU's IO thread from delivering timer interrupts,
-// so deadline-based wakeups (nanosleep, timed futex) never fire.
+// It returns nil when t ITSELF was woken first. While t is the running thread
+// its context is not saved, so a wake of t (its own deadline expiring in the
+// scan findNextThreadForBlockSchedLockHeld does, or in the timer interrupt
+// that ended the wait; a signal) cannot make it Ready: wakeOrPark records it
+// in PendingWakeKind for the context save to apply. If t never switches away
+// there is no context save, and nothing else would ever apply that wake: t
+// would wait in this loop until some OTHER thread happened to become ready,
+// which on a quiet machine is never. So the loop takes the wake itself and
+// hands the CPU back to t, which returns to its own system call.
 //
-// Must be called with schedulerLock held.
-// Returns with schedulerLock held.
+// Must be called with schedulerLock held; returns with it held.
 //
 //go:nosplit
-func idleWaitForReadyThread(sf *SchedulerFunc, savedDAIF uint64, callerSID ShepherdId) (*Thread, uint64) {
+func waitForNextOrOwnWakeSchedLockHeld(sf *SchedulerFunc, t *Thread, savedDAIF uint64) (*Thread, uint64) {
 	for {
+		if next := findNextThreadForBlockSchedLockHeld(t); next != nil {
+			// A wake of t recorded meanwhile is applied by the context
+			// save of the switch to next (doContextSwitchImpl).
+			return next, savedDAIF
+		}
+		if takeOwnWakeSchedLockHeld(t) {
+			return nil, savedDAIF
+		}
 		schedulerLock.Unlock()
 		sf.EnableAndRestoreDAIF(savedDAIF)
 		EnableIRQs()
 		WaitForInterrupt()
 		savedDAIF = sf.DisableAndSaveDAIF()
 		schedulerLock.Lock()
-		processStaticDeadlinesSchedLockHeld()
-		var next *Thread
-		if callerSID > 0 {
-			next = findReadyUserspaceThreadSchedLockHeld(-1)
-			if next == nil {
-				next = findReadyThreadSchedLockHeld()
-			}
-		} else {
-			next = findReadyThreadPreferDifferentShepherdSchedLockHeld(callerSID)
-		}
-		if next != nil {
-			return next, savedDAIF
-		}
 	}
+}
+
+// takeOwnWakeSchedLockHeld undoes the block of the RUNNING thread t when a
+// wake was recorded for it before it switched away (see
+// waitForNextOrOwnWakeSchedLockHeld). It reports whether there was one; then
+// t is Running again, on no wait queue and with no deadline.
+//
+// Only futex wait and sleep come here, and every wake of those two states is
+// WakeKindNoMutate (deadline, futex wake, signal): there is no context change
+// to carry out, which is as well, since t's context is live, not saved.
+//
+// ContextSaved goes back to 1, the value it had before the block path cleared
+// it: the block path's promise that a save would follow was not kept, so the
+// clear is withdrawn. Nothing reads it while t runs; the next block clears it
+// again.
+//
+//go:nosplit
+func takeOwnWakeSchedLockHeld(t *Thread) bool {
+	if atomic.LoadUint32(&t.PendingWakeKind) == WakeKindNone {
+		return false
+	}
+	atomic.StoreUint32(&t.PendingWakeKind, WakeKindNone)
+	atomic.StoreUint32(&t.ContextSaved, 1)
+	atomic.AddUint64(&ownWakeTaken, 1)
+	t.FutexAddr = 0
+	blockedQueue.Pluck(t.TID)
+	sleepingQueue.Pluck(t.TID)
+	staticDeadlineQueue.Remove(int16(t.TID))
+	pluckFromAllQueues(t.TID)
+	t.State = ThreadRunning
+	return true
 }
 
 // threadBlockFutexImpl is the internal implementation with sf for testing
 //
 //go:nosplit
-func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint32) uintptr {
+func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint32, deadline uint64) (uintptr, bool) {
 	t := GetCurrentThread()
 	if t == nil {
-		return 0
+		return 0, false
 	}
 
 	// BEGIN CRITICAL SECTION - protect thread state modification
@@ -3557,7 +3612,7 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 	if !ok {
 		schedulerLock.Unlock()
 		sf.EnableAndRestoreDAIF(savedDAIF)
-		return 0
+		return 0, false
 	}
 	if currentVal != expectedVal {
 		// Value changed - a wake likely happened, don't block
@@ -3566,57 +3621,31 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 		}
 		schedulerLock.Unlock()
 		sf.EnableAndRestoreDAIF(savedDAIF)
-		return 0
+		return 0, false
 	}
 
-	// Pluck current thread from ready queue if it's there
-	// (It might not be if it was already running and not re-queued)
-	pluckFromAllQueues(t.TID)
-
-	// Find next ready thread. If current thread is userspace (PID > 0),
-	// pick the next userspace thread in FIFO order (pass PID -1 to disable
-	// shepherd preference — see timer preemption comment for rationale).
-	// Fall back to any thread (including kernel thread 0).
-	// NOTE: Use PID > 0 (not PageTableL0PA != 0) — see checkThreadPreemptionImpl.
-	var next *Thread
-	if t.PID > 0 {
-		next = findReadyUserspaceThreadSchedLockHeld(-1)
-		if next == nil {
-			next = findReadyThreadSchedLockHeld()
-		}
-	} else {
-		next = findReadyThreadPreferDifferentShepherdSchedLockHeld(t.PID)
-	}
-	if next == nil {
-		// No ready thread — process nanosleep/futex deadlines while we hold
-		// the scheduler lock. This can wake sleeping threads (e.g. sysmon)
-		// immediately, avoiding a round-trip through WFI.
-		processStaticDeadlinesSchedLockHeld()
-		if t.PID > 0 {
-			next = findReadyUserspaceThreadSchedLockHeld(-1)
-			if next == nil {
-				next = findReadyThreadSchedLockHeld()
-			}
-		} else {
-			next = findReadyThreadPreferDifferentShepherdSchedLockHeld(t.PID)
-		}
-	}
 	// Block unconditionally — match Linux futex_wait behavior.
 	// The thread blocks and the scheduler picks the next ready thread
 	// regardless of PID. Timer preemption ensures the lock holder
 	// (which was preempted into the ready queue) eventually runs,
 	// releases the lock, and calls futex_wake to wake us.
+	//
+	// Order matters (MAZ-279): the thread is marked blocked and its deadline
+	// armed BEFORE the next thread is looked for, because that search scans
+	// the deadline queue. An entry that expires while its thread is still
+	// Running is thrown away, and the wait would then have no timeout.
 	t.State = ThreadBlockedFutex
 	t.FutexAddr = futexAddr
 	atomic.StoreUint32(&t.ContextSaved, 0) // MAZ-204
 	blockedQueue.PushNoDuplicate(t.TID)
-
-	if next == nil {
-		if sf.StateCheck != nil {
-			sf.StateCheck("futex-block-no-next")
-		}
-		next, savedDAIF = idleWaitForReadyThread(sf, savedDAIF, t.PID)
+	if deadline != 0 {
+		// Remove first: a thread woken by futex_wake before an earlier
+		// timed wait expired still has that entry.
+		staticDeadlineQueue.Remove(int16(t.TID))
+		staticDeadlineQueue.Insert(int16(t.TID), deadline)
 	}
+
+	next, savedDAIF := waitForNextOrOwnWakeSchedLockHeld(sf, t, savedDAIF)
 
 	if sf.StateCheck != nil {
 		sf.StateCheck("futex-block-complete")
@@ -3626,8 +3655,12 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 	schedulerLock.Unlock()
 	sf.EnableAndRestoreDAIF(savedDAIF)
 
+	if next == nil {
+		// Woken before any other thread became ready: the wait is over.
+		return 0, true
+	}
 	// Return context pointer for context switch to the next thread
-	return uintptr(unsafe.Pointer(&next.Context))
+	return uintptr(unsafe.Pointer(&next.Context)), true
 }
 
 // ThreadWakeFutex wakes threads blocked on the given futex address
@@ -3745,17 +3778,26 @@ func threadWakeFutexImpl(sf *SchedulerFunc, futexAddr uint64, maxWake int16) int
 }
 
 // ThreadBlockSleep marks current thread as sleeping and context-switches
-// to the next ready thread. The caller (SyscallNanosleep) must have already
-// added a deadline to the static queue before calling this.
+// to the next ready thread. deadline is the absolute counter value at which
+// the sleep ends, or 0 for a sleep that only an explicit wake ends (an
+// untimed epoll wait).
 //
-// The thread is unconditionally marked sleeping. If no ready thread exists,
-// idleWaitForReadyThread WFI-loops until the timer ISR wakes a thread
-// (typically via the caller's own nanosleep deadline or sysmon's).
+// The deadline is armed HERE, under the same hold of schedulerLock that marks
+// the thread sleeping, and not by the caller beforehand (MAZ-279). Armed
+// beforehand, a short sleep's entry had expired by the time this function
+// scanned the deadline queue for a thread to run: the entry was popped while
+// the caller was still Running, fell into processStaticDeadlinesSchedLockHeld's
+// "unexpected state, dropped" branch, and the caller then slept with no
+// deadline, for good. A timer interrupt between the two calls did the same.
+// The Go runtime's sysmon sleeps 20 µs at a time; without it a thread blocked
+// in a system call keeps its P and the program stops.
 //
-// Returns CONTEXT POINTER of next thread to run (always non-zero).
+// Returns the context pointer of the next thread to run, or 0 when the sleep
+// ended before any other thread became ready: the caller then returns to its
+// own system call without a switch.
 //
 //go:nosplit
-func ThreadBlockSleep(sf *SchedulerFunc) uintptr {
+func ThreadBlockSleep(sf *SchedulerFunc, deadline uint64) uintptr {
 	t := GetCurrentThread()
 	if t == nil {
 		return 0
@@ -3765,50 +3807,23 @@ func ThreadBlockSleep(sf *SchedulerFunc) uintptr {
 	savedDAIF := sf.DisableAndSaveDAIF()
 	schedulerLock.Lock()
 
-	// Pluck current thread from ready queue if it's there
-	// (It might not be if it was already running and not re-queued)
-	pluckFromAllQueues(t.TID)
-
-	// Find next ready thread. If the current thread is userspace (PID > 0),
-	// prefer userspace threads first, then fall back to any thread (including
-	// kernel thread 0). The SVC return path handles EL0→EL1 transitions
-	// correctly via DoContextSwitch + SPSR in the target ThreadContext.
-	// NOTE: Use PID > 0 (not PageTableL0PA != 0) — see checkThreadPreemptionImpl.
-	var next *Thread
-	if t.PID > 0 {
-		next = findReadyUserspaceThreadSchedLockHeld(-1)
-		if next == nil {
-			next = findReadyThreadSchedLockHeld()
-		}
-	} else {
-		next = findReadyThreadPreferDifferentShepherdSchedLockHeld(t.PID)
-	}
-	if next == nil {
-		// No ready thread — process nanosleep/futex deadlines while we hold
-		// the scheduler lock. This can wake sleeping threads (e.g. sysmon)
-		// immediately, avoiding a round-trip through WFI.
-		processStaticDeadlinesSchedLockHeld()
-		if t.PID > 0 {
-			next = findReadyUserspaceThreadSchedLockHeld(-1)
-			if next == nil {
-				next = findReadyThreadSchedLockHeld()
-			}
-		} else {
-			next = findReadyThreadPreferDifferentShepherdSchedLockHeld(t.PID)
-		}
-	}
-	// Block unconditionally — the caller has already added a deadline.
-	// Mark sleeping so the timer ISR can process the deadline and wake us.
+	// Mark sleeping and arm the deadline first, then look for the next
+	// thread: see the function comment for why the order matters.
 	t.State = ThreadSleeping
 	atomic.StoreUint32(&t.ContextSaved, 0) // MAZ-204
 	sleepingQueue.PushNoDuplicate(t.TID)
-
-	if next == nil {
-		if sf.StateCheck != nil {
-			sf.StateCheck("sleep-block-no-next")
-		}
-		next, savedDAIF = idleWaitForReadyThread(sf, savedDAIF, t.PID)
+	if deadline != 0 {
+		// Remove any existing deadline for this thread to prevent duplicates.
+		// A thread can accumulate multiple entries if woken by futex before its
+		// previous deadline fires, then calls nanosleep/futex_wait again.
+		staticDeadlineQueue.Remove(int16(t.TID))
+		staticDeadlineQueue.Insert(int16(t.TID), deadline)
 	}
+
+	// The SVC return path handles EL0→EL1 transitions correctly via
+	// DoContextSwitch + SPSR in the target ThreadContext, so the next thread
+	// may be kernel thread 0.
+	next, savedDAIF := waitForNextOrOwnWakeSchedLockHeld(sf, t, savedDAIF)
 
 	if sf.StateCheck != nil {
 		sf.StateCheck("sleep-block-complete")
@@ -3818,6 +3833,10 @@ func ThreadBlockSleep(sf *SchedulerFunc) uintptr {
 	schedulerLock.Unlock()
 	sf.EnableAndRestoreDAIF(savedDAIF)
 
+	if next == nil {
+		// The sleep is already over; no switch.
+		return 0
+	}
 	// Return context pointer (not index) - allows switching to thread 0
 	return uintptr(unsafe.Pointer(&next.Context))
 }
@@ -3847,10 +3866,9 @@ func ThreadWakeSleeper(sf *SchedulerFunc, tidParam uintptr) {
 	}
 
 	if t.State == ThreadSleeping {
-		t.State = ThreadReady
 		// Pluck first to prevent duplicates
 		pluckFromAllQueues(ThreadId(tid))
-		enqueueReadySchedLockHeld(t)
+		wakeOrPark(t, WakeKindNoMutate) // MAZ-204
 	}
 
 	if sf.StateCheck != nil {

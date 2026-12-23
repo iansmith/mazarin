@@ -113,8 +113,8 @@ func cloneThreadForKsyscall(stack, returnAddr, spsr, mp, gp, fn uint64) int16 {
 //
 //go:linkname threadBlockSleepForKsyscall mazzy/kmazarin/ksyscall.ThreadBlockSleep
 //go:nosplit
-func threadBlockSleepForKsyscall() uintptr {
-	return ThreadBlockSleep(&NormalSchedulerFunc)
+func threadBlockSleepForKsyscall(deadline uint64) uintptr {
+	return ThreadBlockSleep(&NormalSchedulerFunc, deadline)
 }
 
 // GetCurrentThread wrapper - returns pointer to current thread
