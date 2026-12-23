@@ -129,47 +129,25 @@ var modulesMu sync.Mutex
 // without either seeing the other's.
 var modules = map[string]*Handle{}
 
-// resolveImport looks up an UND symbol name in the host's exports, trying
-// both the plain name and the ".abi0"-suffixed variant in either
-// direction. Background:
+// resolveImport looks up an UND symbol name in the host's exports. The
+// match is exact.
 //
-//   - mazlink's host-export pass publishes the ABI0 copy of a function
-//     under name+".abi0" when an ABIInternal counterpart is also
-//     present, to avoid dynsym name collisions.
-//   - mazlink's plugin-side rewrite tags a plugin UND with ".abi0" when
-//     the reloc targets the ABI0 body (e.g. stack-based calls into
-//     assembly-declared functions like internal/runtime/syscall/linux.
-//     Syscall6), so PLT/JUMP_SLOT binds to the host's ABI0 entry point.
+// A function can exist under two calling conventions: ABIInternal
+// (arguments in registers) and ABI0 (arguments on the stack). mazlink
+// spells a reference to the ABI0 one name+".abi0" when both exist and
+// uses the plain name otherwise, by the same rule in the host and in
+// the plugin (see rewriteHostSymsAsDynimport and emitHostExportsDynsym
+// in mazlink-patches/cmd/link/internal/ld/mazdl.go). So a name that
+// misses is a symbol the host does not have.
 //
-// The two cases don't always agree on which spelling is exported:
-//
-//   1. Plain-name plugin UND + host exports ABIInternal at plain name
-//      → direct hit.
-//   2. ".abi0"-tagged plugin UND + host has both ABIs and so exports
-//      name+".abi0" → direct hit.
-//   3. Plain-name plugin UND + host's ABIInternal was deadcoded, so only
-//      name+".abi0" exists → fall through to the ".abi0" lookup.
-//   4. ".abi0"-tagged plugin UND + host has ABI0 only, published at the
-//      plain name → fall through to the name-without-".abi0" lookup.
-//
-// All four paths converge on the correct symbol without the host having
-// to emit duplicate aliases. See
-// mazlink-patches/cmd/link/internal/ld/mazdl.go for the matching
-// emission logic.
+// This function used to retry a miss under the other spelling (plain
+// to ".abi0" and back). That binds a call to a body with the other
+// calling convention, which runs with garbled arguments and results; a
+// missing symbol must be an "unresolved symbol" error instead. No
+// import of any built plugin needed either retry.
 func resolveImport(name string) (uintptr, bool) {
-	host := modules[hostSoname].exports
-	if addr, ok := host[name]; ok {
-		return addr, true
-	}
-	if addr, ok := host[name+".abi0"]; ok {
-		return addr, true
-	}
-	if stripped, found := strings.CutSuffix(name, ".abi0"); found {
-		if addr, ok := host[stripped]; ok {
-			return addr, true
-		}
-	}
-	return 0, false
+	addr, ok := modules[hostSoname].exports[name]
+	return addr, ok
 }
 
 // hostSoname is the sentinel DT_NEEDED token stamped into every plugin by
