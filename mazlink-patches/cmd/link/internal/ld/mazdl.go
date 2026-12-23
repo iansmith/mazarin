@@ -395,12 +395,13 @@ func hostPolicyRewritable(k sym.SymKind) bool {
 // required, symtab sizing, STT_FUNC vs STT_OBJECT, reachability assert).
 //
 // Must run at the same place as rewriteHostSymsAsDynimport — end of
-// loadlib — so all package symbols exist. Reachability is established
-// later (deadcode); addexport checks AttrReachable when it drains dynexp.
-// Anything on the policy list that the host doesn't actually reference
-// would therefore be dropped by deadcode before export — which is fine,
-// because a plugin that needs such a symbol could not have been built
-// against this host anyway (the host lacks the code).
+// loadlib — so all package symbols exist, and before deadcode, because
+// every entry of ctxt.dynexp is a deadcode root (deadcode.go marks them
+// all). So a policy symbol is kept and exported whether or not the host
+// itself references it: a plugin may be the only caller. What a host
+// does not export is a policy package it never links, and the symbols
+// this function skips below (closures, hashed type helpers).
+// emitABIStamp relies on the same rooting for the stamp symbol.
 func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 	ldr := ctxt.loader
 	// Force dynamic-linking mode on the output binary. Stock Go's linksetup

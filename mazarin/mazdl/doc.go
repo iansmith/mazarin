@@ -9,9 +9,10 @@
 //     the host's exported dynsym table (populated by RegisterHost() at
 //     startup), write the resolved address into the corresponding GOT/PLT
 //     slot.
-//  5. Walk DT_INIT_ARRAY. The first entry is always the linker-generated
-//     addmoduledata wrapper that registers the plugin's firstmoduledata
-//     with the host runtime; subsequent entries are user init funcs.
+//  5. Run DT_INIT_ARRAY. mazlink emits exactly one entry, the
+//     addmoduledata wrapper that registers the plugin's moduledata with
+//     the host runtime (initarray.go). The plugin's package inits are
+//     not in the array; Open runs them next (plugin_inittasks.go).
 //  6. Return a Handle whose Sym(name) returns the absolute address of any
 //     symbol the plugin DEFINED in its own dynsym.
 //
