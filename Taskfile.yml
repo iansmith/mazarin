@@ -989,7 +989,10 @@ tasks:
 
   test:
     desc: Run Go tests
-    deps: [check-env]
+    # kmazarin:arm64 because kmazarin/proc's ERET guard disassembles
+    # build/kmazarin.elf and fails when it is absent (MAZ-254). That task
+    # fingerprints the kernel's sources, so the ELF the guard reads is current.
+    deps: [check-env, 'kmazarin:arm64']
     cmds:
       - '{{.GO}} tool go-echo "Running tests..."'
       - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/'
