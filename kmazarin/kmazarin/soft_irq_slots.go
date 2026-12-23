@@ -580,23 +580,13 @@ func PushTimerEventAndWake(sec, nsec uint64) {
 	}
 	slot.blockedTID = -1
 	slot.blockedThreadPtr = 0
-	if atomic.LoadUint32(&t.ContextSaved) == 0 {
-		atomic.StoreUint32(&t.PendingWakeKind, WakeKindRewind) // MAZ-204
-		return
-	}
-	t.Context.RewindToSyscall()
-	t.Context.RestoreSyscallArg0(t.SoftIRQSlotArg)
-	t.Context.RestoreSyscallNum(t.SoftIRQSyscallNum)
-	t.State = ThreadReady
-	// Push to HEAD of queue so the timer goroutine is scheduled promptly.
+	// To the HEAD of the queue so the timer goroutine is scheduled promptly.
 	// processStaticDeadlinesSchedLockHeld processes futex deadlines before
 	// the timer deadline, filling the queue with futex-cycling runtime Ms.
 	// Without head-push, the timer thread is at the back and gets starved.
-	targetCPU := t.HomeCPU
-	if targetCPU < 0 || targetCPU >= int8(GetCPUCount()) {
-		targetCPU = int8(GetCPUID())
+	if !wakeOrParkHead(t, WakeKindRewind) { // MAZ-204
+		return
 	}
-	GetPerCPUByID(uint64(targetCPU)).LocalReadyQueue.PushHeadNoDuplicate(t.TID)
 	asm.Dsb() // Memory barrier to ensure enqueue is visible
 	dbgLastTimerWakeTID = int32(tid)
 }

@@ -167,14 +167,21 @@ func TestWakeHandshakeHasOneImplementation(t *testing.T) {
 	k := parseKernelDir(t, "kmazarin")
 	requireOnly(t, "store to Thread.PendingWakeKind",
 		keys(k.fieldAccessors("StoreUint32", "PendingWakeKind")),
-		"wakeOrPark", "wakeOrParkPriority", "applyParkedWake", "takeOwnWakeSchedLockHeld", "SaveThread0AndYield")
+		"wakeOrPark", "wakeOrParkHead", "applyParkedWake", "takeOwnWakeSchedLockHeld", "SaveThread0AndYield")
 	requireOnly(t, "load of Thread.ContextSaved",
 		keys(k.fieldAccessors("LoadUint32", "ContextSaved")),
-		"wakeOrPark", "wakeOrParkPriority")
+		"wakeOrPark", "wakeOrParkHead")
 	requireOnly(t, "call of enqueueReadyPrioritySchedLockHeld",
-		k.callersOf("enqueueReadyPrioritySchedLockHeld"), "wakeOrParkPriority")
+		k.callersOf("enqueueReadyPrioritySchedLockHeld"), "readyThreadWithKind")
 	requireOnly(t, "call of RewindToSyscall (a wake's context change)",
-		k.callersOf("RewindToSyscall"), "readyThreadWithKind", "wakeOrParkPriority")
+		k.callersOf("RewindToSyscall"), "readyThreadWithKind")
+	// A blocked thread is made Ready by the handshake or not at all. These
+	// three used to set ThreadReady themselves.
+	for _, fn := range []string{"ThreadWakeSleeper", "topHalfGCWakeImpl", "BlockForUringRecv"} {
+		if contains(k.callersOf("enqueueReadySchedLockHeld"), fn) {
+			t.Errorf("%s readies a blocked thread itself (enqueueReadySchedLockHeld); it must go through wakeOrPark", fn)
+		}
+	}
 }
 
 // A path that stores ContextSaved = 0 promises that a context save follows and

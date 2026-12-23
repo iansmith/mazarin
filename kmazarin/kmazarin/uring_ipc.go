@@ -486,19 +486,9 @@ func UringSendKernel(senderSID, targetSID int16, ringIdx uint8, msgKVA uintptr) 
 	if slot.BlockedTID >= 0 {
 		t := (*Thread)(unsafe.Pointer(slot.BlockedPtr))
 		if t != nil && t.State == ThreadBlockedUringRecv {
-			t.PriorityWoken = true
 			slot.BlockedTID = -1
 			slot.BlockedPtr = 0
-			if atomic.LoadUint32(&t.ContextSaved) == 0 {
-				atomic.StoreUint32(&t.PendingWakeKind, WakeKindRewind) // MAZ-204
-			} else {
-				t.Context.RewindToSyscall()
-				t.Context.RestoreSyscallArg0(t.SoftIRQSlotArg)
-				t.Context.RestoreSyscallNum(t.SoftIRQSyscallNum)
-				t.State = ThreadReady
-				enqueueReadyPrioritySchedLockHeld(t)
-			}
-			if atomic.LoadUint32(&t.ContextSaved) == 1 {
+			if wakeOrParkPriority(t, WakeKindRewind) { // MAZ-204
 				wokenCtx = uintptr(unsafe.Pointer(&t.Context))
 			}
 			asm.Dsb()
@@ -537,18 +527,9 @@ func wakeBlockedSenderSchedLockHeld(slot *UringIPCSlot) uintptr {
 	staticDeadlineQueue.Remove(int16(t.TID))
 	t.UringSendBlockedSlotPtr = 0
 	atomic.StoreUint32(&t.UringSendDeadlineExpired, 0)
-	t.PriorityWoken = true
-	if atomic.LoadUint32(&t.ContextSaved) == 0 {
-		atomic.StoreUint32(&t.PendingWakeKind, WakeKindRewind) // MAZ-204
-	} else {
-		t.Context.RewindToSyscall()
-		t.Context.RestoreSyscallArg0(t.SoftIRQSlotArg)
-		t.Context.RestoreSyscallNum(t.SoftIRQSyscallNum)
-		t.State = ThreadReady
-		enqueueReadyPrioritySchedLockHeld(t)
-	}
+	readied := wakeOrParkPriority(t, WakeKindRewind) // MAZ-204
 	asm.Dsb()
-	if atomic.LoadUint32(&t.ContextSaved) == 0 {
+	if !readied {
 		return 0
 	}
 	return uintptr(unsafe.Pointer(&t.Context))
@@ -656,17 +637,9 @@ func KernelWriteToRingFromIRQ(targetSID int16, msg *ipc.UringIPCMsg) {
 	if slot.BlockedTID >= 0 {
 		t := (*Thread)(unsafe.Pointer(slot.BlockedPtr))
 		if t != nil && t.State == ThreadBlockedUringRecv {
-			t.PriorityWoken = true
 			slot.BlockedTID = -1
 			slot.BlockedPtr = 0
-			if atomic.LoadUint32(&t.ContextSaved) == 0 {
-				atomic.StoreUint32(&t.PendingWakeKind, WakeKindRewind) // MAZ-204
-			} else {
-				t.Context.RewindToSyscall()
-				t.Context.RestoreSyscallArg0(t.SoftIRQSlotArg)
-				t.Context.RestoreSyscallNum(t.SoftIRQSyscallNum)
-				t.State = ThreadReady
-				enqueueReadyPrioritySchedLockHeld(t)
+			if wakeOrParkPriority(t, WakeKindRewind) { // MAZ-204
 				// MAZ-135: RecvWithRing is always P-released (entersyscallblock).
 				if fastWakeAllowedForWaiter(t.PReleasedWaiter) {
 					atomic.StoreUint32(&priorityWakePending, 1)
@@ -813,8 +786,9 @@ func BlockForUringRecv(shepherdIdx int, ringIdx int, bufPtr uint64) uintptr {
 	if shepherdIdx >= 0 && shepherdIdx < proc.MaxLiveShepherds && ringIdx >= 0 && ringIdx < ipc.MaxRingsPerShepherd {
 		prev := (*Thread)(unsafe.Pointer(uringIPCSlots[shepherdIdx][ringIdx].BlockedPtr))
 		if prev != nil && prev.State == ThreadBlockedUringRecv {
-			prev.State = ThreadReady
-			enqueueReadySchedLockHeld(prev)
+			// No rewind, as before: prev's receive returns the EAGAIN it
+			// blocked with and its caller retries.
+			wakeOrPark(prev, WakeKindNoMutate) // MAZ-204
 		}
 	}
 

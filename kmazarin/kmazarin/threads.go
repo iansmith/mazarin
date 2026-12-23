@@ -1211,13 +1211,8 @@ func processStaticDeadlinesSchedLockHeld() {
 					if waiterTID != 0 && int32(tid) != waiterTID {
 						wt := threadLookupByTID(waiterTID)
 						if wt != nil && wt.State == ThreadSleeping {
-							if atomic.LoadUint32(&wt.ContextSaved) == 0 {
-								atomic.StoreUint32(&wt.PendingWakeKind, WakeKindNoMutate)
-							} else {
-								wt.State = ThreadReady
-								sleepingQueue.Pluck(ThreadId(int16(waiterTID)))
-								enqueueReadySchedLockHeld(wt)
-							}
+							sleepingQueue.Pluck(ThreadId(int16(waiterTID)))
+							wakeOrPark(wt, WakeKindNoMutate) // MAZ-204
 						}
 					}
 				}
@@ -3702,8 +3697,9 @@ func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 		if t.FutexAddr == futexAddr && t.PID == callerSID {
 			t.FutexAddr = 0
 			pluckFromAllQueues(tid)
-			wakeOrPark(t, WakeKindNoMutate) // MAZ-204
-			if firstWoken == nil {
+			// The switch target is the first thread made Ready; one whose
+			// wake was parked has no saved context to switch to.
+			if wakeOrPark(t, WakeKindNoMutate) && firstWoken == nil { // MAZ-204
 				firstWoken = t
 			}
 			woken++
@@ -3718,7 +3714,7 @@ func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 	schedulerLock.Unlock()
 	sf.EnableAndRestoreDAIF(savedDAIF)
 
-	if firstWoken != nil && atomic.LoadUint32(&firstWoken.ContextSaved) == 1 {
+	if firstWoken != nil {
 		return woken, uintptr(unsafe.Pointer(&firstWoken.Context))
 	}
 	return woken, 0
@@ -4458,12 +4454,13 @@ func doContextSwitchImpl(sf *SchedulerFunc, framePtr uintptr, targetIdx int32) *
 }
 
 // readyThreadWithKind applies kind's context mutation (if any) to t, then
-// marks it Ready and enqueues it on the regular (non-priority) ready queue.
+// marks it Ready and enqueues it: at the head of its ready queue when head is
+// set, at the tail otherwise.
 // The caller must hold schedulerLock and know t.ContextSaved != 0 — t's
 // context is only valid to mutate once doContextSwitchImpl has saved it.
 //
 //go:nosplit
-func readyThreadWithKind(t *Thread, kind uint32) {
+func readyThreadWithKind(t *Thread, kind uint32, head bool) {
 	switch kind {
 	case WakeKindRewind:
 		t.Context.RewindToSyscall()
@@ -4473,35 +4470,74 @@ func readyThreadWithKind(t *Thread, kind uint32) {
 		t.Context.SetReturnValue(uint64(t.PendingWakeRetVal))
 	}
 	t.State = ThreadReady
-	enqueueReadySchedLockHeld(t)
+	if head {
+		enqueueReadyPrioritySchedLockHeld(t)
+	} else {
+		enqueueReadySchedLockHeld(t)
+	}
 }
 
 // applyParkedWake applies a wake that arrived before the context was saved.
 // Called under schedulerLock from doContextSwitchImpl after SaveContextFromFrame.
 // The thread's context is now valid, so we can safely apply the mutation and
-// ready the thread.
+// ready the thread. It goes to the tail of the queue whichever kind of wake
+// parked it; a priority wake has left PriorityWoken set, which the scheduler's
+// priority pass honours wherever the thread is queued.
 //
 //go:nosplit
 func applyParkedWake(t *Thread, kind uint32) {
 	atomic.AddUint64(&parkedWakeApplied, 1)
 	atomic.StoreUint32(&t.PendingWakeKind, WakeKindNone)
-	readyThreadWithKind(t, kind)
+	readyThreadWithKind(t, kind, false)
 }
 
 // wakeOrPark is the publish→save race fix's core primitive: if t's context
-// has not yet been saved (t is mid context-switch on another CPU), the wake
-// is recorded as a pending kind for doContextSwitchImpl/applyParkedWake to
-// apply once the context is valid. Otherwise it's safe to apply the wake
+// has not yet been saved (t is mid context-switch on another CPU, or is the
+// running thread that has marked itself blocked and not switched away yet),
+// the wake is recorded as a pending kind for doContextSwitchImpl/applyParkedWake
+// to apply once the context is valid. Otherwise it's safe to apply the wake
 // immediately. Caller must hold schedulerLock. kind is WakeKindNoMutate,
 // WakeKindRewind, or WakeKindRetVal (with t.PendingWakeRetVal already set).
 //
+// It reports whether t is Ready now (false: the wake is parked).
+//
+// This function and its two variants below are the ONLY code that may decide
+// between applying and parking a wake (MAZ-279). The decision used to be
+// written out by hand at seven wake sites, and two more readied a thread
+// without it; kmazarin/proc's TestWakeHandshakeHasOneImplementation keeps it
+// in one place.
+//
 //go:nosplit
-func wakeOrPark(t *Thread, kind uint32) {
+func wakeOrPark(t *Thread, kind uint32) bool {
 	if atomic.LoadUint32(&t.ContextSaved) == 0 {
 		atomic.StoreUint32(&t.PendingWakeKind, kind)
-		return
+		return false
 	}
-	readyThreadWithKind(t, kind)
+	readyThreadWithKind(t, kind, false)
+	return true
+}
+
+// wakeOrParkHead is wakeOrPark for a thread that should run before the ones
+// already queued: it goes to the head of its ready queue.
+//
+//go:nosplit
+func wakeOrParkHead(t *Thread, kind uint32) bool {
+	if atomic.LoadUint32(&t.ContextSaved) == 0 {
+		atomic.StoreUint32(&t.PendingWakeKind, kind)
+		return false
+	}
+	readyThreadWithKind(t, kind, true)
+	return true
+}
+
+// wakeOrParkPriority is wakeOrParkHead for a thread woken from a blocking IPC
+// state (uring recv or send, io_uring): it also sets PriorityWoken, which the
+// scheduler's priority pass looks for (see the field's comment).
+//
+//go:nosplit
+func wakeOrParkPriority(t *Thread, kind uint32) bool {
+	t.PriorityWoken = true
+	return wakeOrParkHead(t, kind)
 }
 
 // GetThreadContext returns a pointer to a thread's context by index
