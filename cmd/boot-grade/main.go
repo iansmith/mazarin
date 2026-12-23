@@ -173,23 +173,45 @@ func cleanLine(raw []byte) string {
 }
 
 // skipEscape returns the index just past the escape sequence starting at
-// raw[i] (which is ESC). CSI sequences (ESC [ parameters final) are skipped
-// whole; any other escape is taken as ESC plus one byte.
+// raw[i] (which is ESC):
+//   - CSI, ESC [ ... final byte 0x40-0x7E (colours, cursor moves);
+//   - OSC, ESC ] ... ended by BEL or by ST (ESC \) (window titles). An OSC
+//     with no end on its line is taken as just ESC ], so that one stray byte
+//     pair in binary noise cannot hide the rest of the line;
+//   - any other escape: ESC, intermediate bytes 0x20-0x2F, one final byte
+//     (ESC ( B selects a character set, ESC c resets).
 func skipEscape(raw []byte, i int) int {
 	i++ // ESC
 	if i >= len(raw) {
 		return i
 	}
-	if raw[i] != '[' {
+	switch raw[i] {
+	case '[':
+		i++
+		for i < len(raw) {
+			c := raw[i]
+			i++
+			if c >= 0x40 && c <= 0x7e { // final byte
+				break
+			}
+		}
+		return i
+	case ']':
+		for j := i + 1; j < len(raw); j++ {
+			if raw[j] == 0x07 {
+				return j + 1
+			}
+			if raw[j] == 0x1b && j+1 < len(raw) && raw[j+1] == '\\' {
+				return j + 2
+			}
+		}
 		return i + 1
 	}
-	i++
-	for i < len(raw) {
-		c := raw[i]
+	for i < len(raw) && raw[i] >= 0x20 && raw[i] <= 0x2f {
 		i++
-		if c >= 0x40 && c <= 0x7e { // final byte
-			break
-		}
+	}
+	if i < len(raw) {
+		i++ // final byte
 	}
 	return i
 }
