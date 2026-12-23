@@ -31,8 +31,8 @@ import (
 //  7. Flip per-segment page permissions to what the phdr p_flags say
 //     (R, RX, RW). Any slot we need to patch later is covered by the
 //     RW segment; executable regions become RX now.
-//  8. Run DT_INIT_ARRAY (first entry = linker's addmoduledata wrapper,
-//     remainder = user inits).
+//  8. Run DT_INIT_ARRAY (mazlink emits one entry, the addmoduledata
+//     wrapper), then the plugin's package inits.
 //  9. Record the module under its SONAME (the filename). Its DEFINED
 //     dynsym entries are reachable through Handle.Sym only; they are
 //     never offered to another plugin's imports.
@@ -213,12 +213,11 @@ func bindELF(filename string, f *elf.File) (*Handle, error) {
 		}
 	}
 
-	// Step 8a input: the raw .init_array bytes. We find the section by
-	// name because debug/elf doesn't expose DT_INIT_ARRAY via its public
-	// API; ET_DYN Go plugins always emit a .init_array section at the
-	// same location, so name-based lookup is reliable here.
-	if ia, err := sectionBytes(f, ".init_array"); err == nil && len(ia) > 0 {
-		h.initArray = ia
+	// Step 8a input: the DT_INIT_ARRAY entries, read from the relocated
+	// image (initarray.go).
+	h.initFuncs, err = readInitArray(filename, f, relocBase, uintptr(loLoad), uintptr(hiLoad))
+	if err != nil {
+		return nil, err
 	}
 
 	// Collect DEFINED exports for Handle.Sym.
@@ -247,9 +246,7 @@ func runModuleInit(filename string, h *Handle) error {
 	// the addmoduledata wrapper — which registers the plugin's
 	// firstmoduledata with the host runtime but does NOT run any
 	// Go-level init funcs.
-	if len(h.initArray) > 0 {
-		runInitArray(h.base, h.initArray)
-	}
+	runInitArray(h.initFuncs)
 
 	// Step 8b: run the plugin's package-init chain. plugin_lastmoduleinit
 	// walks the moduledata chain for the newest entry (the one we just

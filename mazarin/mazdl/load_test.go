@@ -190,3 +190,40 @@ func TestTwoPluginsExportingTheSameNameEachResolveTheirOwn(t *testing.T) {
 		t.Fatalf("%s, exported by a plugin, resolves as an import for later plugins", shared)
 	}
 }
+
+// The init-array entry is read from the relocated image and is the
+// address of the plugin's own addmoduledata wrapper.
+func TestInitArrayEntryIsTheRelocatedAddmoduledataWrapper(t *testing.T) {
+	mt := tools(t)
+	arch := runtime.GOARCH
+	dir := t.TempDir()
+	host := mt.mustLink(t, dir, link{arch: arch, pkg: "host", host: true})
+	registerFixtureHost(t, host)
+	path := mt.mustLink(t, dir, link{arch: arch, pkg: "plain"})
+	h, err := bindFile(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want uintptr
+	for _, s := range syms {
+		if s.Name == "go:link.addmoduledata" {
+			want = h.base + uintptr(s.Value)
+		}
+	}
+	if want == 0 {
+		t.Fatalf("%s has no go:link.addmoduledata symbol", path)
+	}
+	if len(h.initFuncs) != 1 || h.initFuncs[0] != want {
+		t.Fatalf("init array = %#x; want one entry, %#x (go:link.addmoduledata)", h.initFuncs, want)
+	}
+}
