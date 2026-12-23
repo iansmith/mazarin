@@ -487,6 +487,21 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 			return true
 		}
 
+		if *ld.FlagDlopenHostExports != "" && !target.IsPIE() && targType != sym.SDYNIMPORT {
+			// mazlink: a -dlopen-host-exports host is a fixed-address
+			// executable (ET_EXEC). dynrelocsym sends every one of
+			// its relocations here so that the GOT cases above can
+			// rewrite what -dynlink emitted, and this R_ADDR would
+			// fall into the block below and get an R_AARCH64_RELATIVE,
+			// as in a PIE. Nothing may apply that relocation: the
+			// address is final and relocsym writes it. The Mazarin
+			// kernel applies none, so there the entries were dead
+			// weight (760 KB in shepherd.elf), but ld.so does apply
+			// them, to read-only memory, and a host run on Linux by
+			// the smoke test died in the dynamic loader (MAZ-258).
+			return false
+		}
+
 		if target.IsElf() {
 			// Generate R_AARCH64_RELATIVE relocations for best
 			// efficiency in the dynamic linker.
