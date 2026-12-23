@@ -924,10 +924,13 @@ tasks:
       - '{{.GO}} tool go-sleep 0.5'
 
   stop:
-    desc: Stop all running QEMU instances
+    desc: Stop all running QEMU instances (ARM64 + x86_64)
     cmds:
-      # Send quit command to QEMU monitor if it's listening
-      - cmd: '{{.GO}} tool go-nc -w 1s -c quit 127.0.0.1 4444'
+      # Quit every monitor we actually bind: 4446 (ARM64), 4445 (x86_64).
+      # Port 4444 was the pre-multi-arch monitor and is bound by nothing.
+      - cmd: '{{.GO}} tool go-nc -w 1s -c quit 127.0.0.1 4446'
+        ignore_error: true
+      - cmd: '{{.GO}} tool go-nc -w 1s -c quit 127.0.0.1 4445'
         ignore_error: true
       - '{{.GO}} tool go-sleep 0.5'
 
@@ -936,11 +939,12 @@ tasks:
   # ===========================================================================
 
   qemu-console:
-    desc: "Send command to QEMU monitor (CMD='info registers' or other QEMU command)"
+    desc: "Send command to QEMU monitor (CMD='info registers', PORT=4446 ARM64 / 4445 x86_64)"
     vars:
       CMD: '{{.CMD | default "info registers"}}'
+      PORT: '{{.PORT | default "4446"}}'
     cmds:
-      - '{{.GO}} tool go-nc -c "{{.CMD}}" 127.0.0.1 4444'
+      - '{{.GO}} tool go-nc -c "{{.CMD}}" 127.0.0.1 {{.PORT}}'
 
   show:
     desc: "Show serial output using safe-serial-read with pagination"
