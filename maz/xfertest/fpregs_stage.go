@@ -15,17 +15,30 @@ import (
 // MAZ-226 stage: the kernel must give a thread back its floating-point and
 // SIMD registers after a timer preemption, a page fault, a system call and a
 // signal. Each case holds known values in every register in assembly
-// (package fpregs) on several threads at once, each thread with its own
-// values, so a register that leaks from one thread to another, or from the
-// kernel, shows as a mismatch.
+// (package fpregs) on several threads, each thread with its own values, so a
+// register that leaks from another thread, or from the kernel, shows as a
+// mismatch.
+//
+// Two limits, both because the probe is assembly the Go scheduler cannot see
+// into, and this process has one Go processor (the machine has one CPU):
+//
+//   - The workers take turns. While one is in the probe the others are parked
+//     inside the Go runtime, so what a worker is switched against is the
+//     kernel, the other processes' threads and this process's runtime threads,
+//     not another worker in the probe.
+//   - A worker that never comes back from a system call made inside the probe
+//     keeps the processor, and then the goroutine that enforces fpDeadline
+//     cannot run either: no FAIL line is printed and the boot is red by its
+//     missing [fpregs] and [xfertest] markers. Seen once in a soak of 20
+//     boots: the signal case, a nanosleep that did not return, in a boot
+//     where the fti shepherd also never became ready.
 const (
 	fpTag = "[fpregs] "
 
-	// fpWorkers threads hold registers at the same time in every case.
+	// fpWorkers threads, each with its own values, run every case.
 	fpWorkers = 4
-	// fpSpinFor is how long each worker spins in the preempt and signal
-	// cases. The machine has one CPU, so the workers only make progress by
-	// being preempted in turn: 300 ms is tens of timer quanta each.
+	// fpSpinFor is how long each worker spins in the preempt case: three
+	// of the kernel's 100 ms quanta, shared with every other thread.
 	fpSpinFor = 300 * time.Millisecond
 	// One Hold call in the spin cases: fpSpinSteps checks, fpSpinTurns loop
 	// turns between two checks. A call lasts a few milliseconds, which is
