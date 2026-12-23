@@ -241,12 +241,16 @@ func hasWordFAIL(line string) bool { return failWord.MatchString(line) }
 // is a goroutine trace (`goroutine N [running]:`): the linux shepherd prints
 // one from debug.Stack() on boots that are otherwise good.
 //
-// The arm64 dump for a data abort nobody handled is `FAIL EL=n`; it holds
-// the word FAIL and is listed with the FAIL lines.
+// The arm64 dump for a data abort nobody handled is `FAIL EL=n`
+// (exceptions_arm64.s). Like the other kernel dumps it is written byte by
+// byte with no newline first, so it can follow the letters of a
+// half-written line, where the whole-word FAIL check misses it; it is
+// matched anywhere, as are the amd64 dumps, whose 16-hex-digit shape is
+// specific enough without a word boundary.
 var crashLine = regexp.MustCompile(`^panic: |^fatal error: |\bPANIC\b|\bFATAL\b` +
 	`|\[KILLED\] shepherd PID=` +
-	`|E:[0-9A-F]{2} EL=[0-3]` +
-	`|\bF:[0-9A-F]{16}@[0-9A-F]{16}|\bKX=[0-9A-F]{16}`)
+	`|E:[0-9A-F]{2} EL=[0-3]|FAIL EL=[0-3]` +
+	`|F:[0-9A-F]{16}@[0-9A-F]{16}|KX=[0-9A-F]{16}`)
 
 func isCrashLine(line string) bool { return crashLine.MatchString(line) }
 
