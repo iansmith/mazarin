@@ -17,7 +17,7 @@
 #   QEMU_X86_64=/path/to/qemu-system-x86_64  # QEMU x86_64 for diplomat
 #   OVMF=/path/to/edk2-x86_64-code.fd     # OVMF firmware for diplomat
 #   GOTOOLCHAIN=auto                      # Required
-#   DEBUG=1                               # Optional: disable optimizations
+#   DEBUG=1                               # Optional: debug build of the whole tree (-N -l)
 
 version: '3'
 
@@ -98,9 +98,22 @@ vars:
   # If the constant changes, check-env will fail with a clear error message.
   KMAZARIN_LOAD_ADDR: "0x45800000"
 
-  # Debug build: disable optimizations and inlining
-  # Usage: DEBUG=1 task kmazarin-arm64
-  GCFLAGS: '{{if eq .DEBUG "1"}}-gcflags=all=-N -l{{end}}'
+  # Debug build: DEBUG=1 turns off optimization and inlining (-N -l).
+  # Usage: DEBUG=1 task all
+  # DEBUG applies to the whole tree, not to one target. -N -l changes what the
+  # compiler exports for the host-resident packages, so a plugin host and its
+  # plugins must be built the same way; mazdl refuses a plugin whose ABI stamp
+  # differs from its host's.
+  #
+  # Each value is ONE quoted argument. Unquoted, "-gcflags=all=-N -l" reaches
+  # the go command as two arguments and it rejects "-l" (MAZ-256).
+  #
+  # GCFLAGS is for every build but a plugin host: kernel, full ELFs, plugins.
+  GCFLAGS: '{{if eq .DEBUG "1"}}"-gcflags=all=-N -l"{{end}}'
+  # A plugin host is compiled with -dynlink. It cannot also take GCFLAGS:
+  # when two -gcflags match a package the go command uses the last one, and
+  # -dynlink would be dropped in debug mode. So the host's flags are one value.
+  MAZ_HOST_COMPILE_FLAGS: '"-gcflags=all=-dynlink{{if eq .DEBUG "1"}} -N -l{{end}}" "-asmflags=all=-dynlink"'
 
   # Output files
   KMAZARIN_ELF: '{{.BUILD_DIR}}/kmazarin.elf'

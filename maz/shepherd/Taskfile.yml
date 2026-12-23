@@ -23,9 +23,9 @@ tasks:
         CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           {{.MAZ_ABI_FLAGS}} \
-          "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
           {{.MAZ_HOST_LINK_FLAGS}} \
-          {{.GCFLAGS}} -o {{.SHEPHERD_ELF}} ./maz/shepherd
+          -o {{.SHEPHERD_ELF}} ./maz/shepherd
       - '{{.GO}} tool go-echo "Shepherd ARM64 built at {{.SHEPHERD_ELF}}"'
 
   x86_64:
@@ -50,7 +50,7 @@ tasks:
         CGO_ENABLED=0 GOARCH=amd64 GOOS=linux \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           {{.MAZ_ABI_FLAGS}} \
-          "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
           {{.MAZ_HOST_LINK_FLAGS}} \
-          {{.GCFLAGS}} -o {{.SHEPHERD_AMD64_ELF}} ./maz/shepherd
+          -o {{.SHEPHERD_AMD64_ELF}} ./maz/shepherd
       - '{{.GO}} tool go-echo "Shepherd x86_64 built at {{.SHEPHERD_AMD64_ELF}}"'

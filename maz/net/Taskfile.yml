@@ -31,9 +31,9 @@ tasks:
         CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           {{.MAZ_ABI_FLAGS}} \
-          "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
           {{.MAZ_HOST_LINK_FLAGS}} \
-          {{.GCFLAGS}} -o {{.NET_ELF}} ./maz/net
+          -o {{.NET_ELF}} ./maz/net
       - '{{.GO}} tool go-echo "Net ARM64 built at {{.NET_ELF}}"'
 
   x86_64:
@@ -59,7 +59,7 @@ tasks:
         CGO_ENABLED=0 GOARCH=amd64 GOOS=linux \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           {{.MAZ_ABI_FLAGS}} \
-          "-gcflags=all=-dynlink" "-asmflags=all=-dynlink" \
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
           {{.MAZ_HOST_LINK_FLAGS}} \
-          {{.GCFLAGS}} -o {{.NET_AMD64_ELF}} ./maz/net
+          -o {{.NET_AMD64_ELF}} ./maz/net
       - '{{.GO}} tool go-echo "Net x86_64 built at {{.NET_AMD64_ELF}}"'
