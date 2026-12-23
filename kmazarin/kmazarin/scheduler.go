@@ -94,7 +94,7 @@ var NormalSchedulerFunc = SchedulerFunc{
 }
 
 // Scheduler is a stateless type providing scheduler operations.
-// All state lives in global variables (threadList, readyQueue, etc.).
+// All state lives in global variables (threadList, the per-CPU ready queues, etc.).
 // Methods take a *SchedulerFunc to allow testing with fake implementations.
 type Scheduler struct{}
 
