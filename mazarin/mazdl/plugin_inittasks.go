@@ -34,8 +34,14 @@ type initTask struct{}
 
 // runPluginInitTasks is called from Open after runInitArray. It must
 // be called exactly once per successful plugin load. Errors returned
-// by plugin_lastmoduleinit (e.g. "plugin already loaded" or a pkghash
-// mismatch) are surfaced as mazdl errors.
+// by plugin_lastmoduleinit (e.g. "plugin already loaded") are surfaced
+// as mazdl errors.
+//
+// plugin_lastmoduleinit also compares package hashes, but that check
+// cannot fail here: it compares the plugin's link-time hash of each
+// package with *runtimehash, and under mazlink runtimehash points at
+// the plugin's own go:link.pkghash symbol, not the host's. Version skew
+// between host and plugin is caught earlier, by checkABI (abi.go).
 func runPluginInitTasks(filename string) error {
 	_, _, initTasks, errstr := pluginLastmoduleinit()
 	if errstr != "" {

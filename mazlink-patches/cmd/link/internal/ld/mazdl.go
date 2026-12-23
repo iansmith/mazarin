@@ -32,10 +32,12 @@ import (
 	"bufio"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"crypto/sha256"
 	"debug/elf"
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -86,7 +88,7 @@ const mazdlHostTag = "mazarin-host"
 type HostPolicy struct {
 	exact    map[string]bool // import path → true
 	prefixes []string        // includes the "internal/runtime/" trailing slash; matched with HasPrefix
-	rawLines []string        // for diagnostics
+	rawLines []string        // entries as written; Hash uses them
 }
 
 // loadHostPolicy parses a policy file. Format:
@@ -174,6 +176,9 @@ func (p *HostPolicy) Matches(importPath string) bool {
 // (*Link).loadlib is the right place.
 func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 	ldr := ctxt.loader
+	// rewrittenText records the text symbols converted so far; see the
+	// extname rule below.
+	rewrittenText := map[loader.Sym]bool{}
 	for i := loader.Sym(1); i < loader.Sym(ldr.NSym()); i++ {
 		pkg := ldr.SymPkg(i)
 		if !p.Matches(pkg) {
@@ -221,18 +226,26 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 		// ABI-aware extname. A plugin reloc against an ABI0 text symbol
 		// (e.g. internal/runtime/syscall/linux.Syscall6 — declared in
 		// assembly, stack-based calling convention) MUST bind to the
-		// host's ABI0 body, not an ABIInternal wrapper. The host's
-		// emitHostExportsDynsym publishes ABIInternal at the plain name
-		// and ABI0 at name+".abi0"; mirror that choice here so the
-		// PLT/JUMP_SLOT resolves to the correct entry point. Without
-		// this, the plugin stores args on the stack but the wrapper it
-		// hits reads them from registers (happens to work — regs still
-		// hold the values) and returns results in registers R0-R2,
-		// while the plugin reads results from stack [sp+64/72/80] —
-		// garbled return values.
+		// host's ABI0 body, not an ABIInternal wrapper: the two pass
+		// arguments and results differently, so a call bound across ABIs
+		// runs with garbled values.
+		//
+		// The host names a function's ABI0 symbol name+".abi0" exactly
+		// when an ABIInternal text symbol of the same name exists, and
+		// plain otherwise (symtab.go mangleABIName for .symtab,
+		// emitHostExportsDynsym below for .dynsym). Apply the same rule
+		// here. Host and plugin load the same objects for a policy
+		// package (mazdl's ABI stamp check holds them to that), so the
+		// two spellings agree and mazdl binds by exact name, with no
+		// fallback from one ABI's name to the other's. The ABIInternal
+		// symbol may already have been rewritten by this loop, so it
+		// counts whether it is still text or was text.
 		extname := ldr.SymName(i)
-		if wasText && ldr.SymVersion(i) == sym.SymVerABI0 {
-			extname += ".abi0"
+		if wasText {
+			rewrittenText[i] = true
+			if ldr.SymVersion(i) == sym.SymVerABI0 && abi0NeedsSuffix(ldr, extname, rewrittenText) {
+				extname += ".abi0"
+			}
 		}
 		ldr.SetSymExtname(i, extname)
 		ldr.SetSymDynimpvers(i, "")
@@ -249,7 +262,104 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 	// Appending to dynlib (a package-level slice drained by addexport) matches
 	// how stock cgo_import_dynamic stages libraries for later emission.
 	dynlib = append(dynlib, mazdlHostTag)
+	emitABIStamp(ctxt, p)
 	return converted
+}
+
+// abi0NeedsSuffix reports whether the ABI0 text symbol called name is
+// spelled name+".abi0" in a dynamic symbol table: it is exactly when an
+// ABIInternal text symbol of the same name exists. A host's exports and
+// a plugin's imports must be named by this one rule, since mazdl binds
+// by exact name. wasText holds symbols that were text before
+// rewriteHostSymsAsDynimport converted them; a host link passes nil.
+func abi0NeedsSuffix(ldr *loader.Loader, name string, wasText map[loader.Sym]bool) bool {
+	alt := ldr.Lookup(name, sym.SymVerABIInternal)
+	return alt != 0 && (ldr.SymType(alt).IsText() || wasText[alt])
+}
+
+// The ABI stamp.
+//
+// A plugin is compiled against the export data of the host-resident
+// packages but runs against the host's copy of their code. If the two
+// were built from different versions of a package, struct layouts and
+// inlined bodies disagree and the plugin corrupts memory. Stock Go
+// guards this with go:link.pkghash symbols that glibc binds to the main
+// program's copy (runtime.plugin_lastmoduleinit compares them); under
+// mazlink a plugin defines those symbols itself, so that check compares
+// the plugin with itself.
+//
+// Instead both sides carry one data symbol, mazdlABIStampSym, naming
+// the policy they were linked with and listing every policy package
+// they linked with the fingerprint of its export data (the same value
+// the stock pkghash uses):
+//
+//	mazlink-abi-2\n
+//	policy <16 hex digits>\n             (HostPolicy.Hash)
+//	<import path> <16 hex digits>\n      (sorted, one per package)
+//	\x00
+//
+// mazdl.Open reads the plugin's copy and the host's and refuses the
+// plugin unless the policies are equal and every package the plugin
+// lists is in the host with the same fingerprint (mazarin/mazdl/abi.go
+// parses this format; keep the two in step).
+//
+// The policy line is needed because the package list only covers what
+// the plugin imported from the host. A plugin linked with a policy that
+// lacks a package the host's has would link its own copy of that
+// package (for mazdl: a second, empty module table) and not list it.
+//
+// A fingerprint depends on build tags, overlays and, for packages
+// outside GOROOT, the absolute path of their sources (export data
+// records file positions; the compiler writes GOROOT files as
+// $GOROOT/... and everything else as an absolute name unless -trimpath
+// is given, which this build does not use). So host and plugins must
+// compile the policy packages the same way, from one tree at one path.
+const (
+	mazdlABIStampSym   = "mazlink.abistamp"
+	mazdlABIStampMagic = "mazlink-abi-2"
+)
+
+// Hash identifies the policy by its content: the sorted, de-duplicated
+// entries as written in the file, without comments or blank lines. Two
+// policy files with the same entries in another order hash the same.
+func (p *HostPolicy) Hash() string {
+	entries := append([]string(nil), p.rawLines...)
+	sort.Strings(entries)
+	h := sha256.New()
+	for i, e := range entries {
+		if i > 0 && e == entries[i-1] {
+			continue
+		}
+		h.Write([]byte(e))
+		h.Write([]byte{'\n'})
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)[:8])
+}
+
+// emitABIStamp creates the ABI stamp symbol and exports it. Like its
+// two callers it runs at the end of loadlib: every library's
+// fingerprint is known and deadcode has not run, so adding the symbol
+// to dynexp both roots it and puts it in .dynsym. In a host it is also
+// in .symtab, which is where the Mazarin kernel reads host exports.
+func emitABIStamp(ctxt *Link, p *HostPolicy) {
+	ldr := ctxt.loader
+	var lines []string
+	for _, l := range ctxt.Library {
+		if p.Matches(l.Pkg) {
+			lines = append(lines, fmt.Sprintf("%s %x\n", l.Pkg, l.Fingerprint[:]))
+		}
+	}
+	sort.Strings(lines)
+	blob := mazdlABIStampMagic + "\n" + "policy " + p.Hash() + "\n" + strings.Join(lines, "") + "\x00"
+
+	sb := ldr.CreateSymForUpdate(mazdlABIStampSym, 0)
+	sb.SetType(sym.SRODATA)
+	sb.SetData([]byte(blob))
+	sb.SetSize(int64(len(blob)))
+	s := sb.Sym()
+	ldr.SetSymExtname(s, mazdlABIStampSym)
+	ldr.SetAttrCgoExportDynamic(s, true)
+	ctxt.dynexp = append(ctxt.dynexp, s)
 }
 
 // hostPolicyRewritable reports whether a symbol's current kind is a sensible
@@ -283,12 +393,19 @@ func hostPolicyRewritable(k sym.SymKind) bool {
 // required, symtab sizing, STT_FUNC vs STT_OBJECT, reachability assert).
 //
 // Must run at the same place as rewriteHostSymsAsDynimport — end of
-// loadlib — so all package symbols exist. Reachability is established
-// later (deadcode); addexport checks AttrReachable when it drains dynexp.
-// Anything on the policy list that the host doesn't actually reference
-// would therefore be dropped by deadcode before export — which is fine,
-// because a plugin that needs such a symbol could not have been built
-// against this host anyway (the host lacks the code).
+// loadlib — so all package symbols exist, and before deadcode, because
+// every entry of ctxt.dynexp is a deadcode root (deadcode.go marks them
+// all). So a policy symbol is kept and exported whether or not the host
+// itself references it: a plugin may be the only caller. What a host
+// does not export is a policy package it never links, and the symbols
+// this function skips below: hashed type helpers, and every name that
+// contains ".func". That filter is meant for closures but also drops
+// ordinary functions such as runtime.funcline1. A host whose exports come
+// from .dynsym (the Linux smoke host) never offers those. Mazarin serves
+// plugin imports from the host's whole .symtab, so they are offered there
+// when the host itself reaches them; but they are not deadcode roots, so
+// one that only a plugin calls is dropped.
+// emitABIStamp relies on the same rooting for the stamp symbol.
 func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 	ldr := ctxt.loader
 	// Force dynamic-linking mode on the output binary. Stock Go's linksetup
@@ -318,7 +435,7 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 		name := ldr.SymName(i)
 		// Don't export hashed anonymous-type descriptors. Plugins keep their
 		// own local `type:.<hash>` copies (see rewriteHostSymsAsDynimport),
-		// so these would go unused in globalSyms and only inflate dynsym.
+		// so these would go unused by mazdl and only inflate dynsym.
 		// Note we do still export *named* types like `type:runtime.mspan` —
 		// only the mangled `type:.<b64hash>` form is skipped.
 		if strings.HasPrefix(name, "type:.") {
@@ -340,24 +457,17 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 		// SymName. The static symtab disambiguates by appending ".abi0" to
 		// the wrapper name (see symtab.go:mangleABIName); dynsym emission
 		// uses SymExtname verbatim, so two entries would otherwise land in
-		// .dynsym under identical names. mazdl.Open populates globalSyms
-		// keyed by name, so whichever write lands second wins — and if the
-		// ABI0 wrapper wins, a plugin's ABIInternal call (arg in R0) hits
-		// the wrapper's "load arg from stack" prologue and garbles the
-		// argument.
+		// .dynsym under identical names, and a plugin's ABIInternal call
+		// (arg in R0) could bind to the ABI0 wrapper, whose prologue loads
+		// the argument from the stack.
 		//
-		// Plan: ABIInternal gets the plain name, ABI0 gets the ".abi0"
-		// suffix. Plugins ask for the plain name (mazgo emits UND entries
-		// by SymName without ABI mangling, since SDYNIMPORT isn't text and
-		// mangleABIName skips non-text), so they naturally bind to the
-		// ABIInternal wrapper when both are present. When the ABIInternal
-		// wrapper is absent or unreachable (e.g. runtime.morestack_noctxt —
-		// assembly-only, nothing calls it by ABIInternal name so deadcode
-		// drops the alt), the plugin's plain lookup misses; the mazdl
-		// loader then falls back to a `.abi0` suffix lookup in globalSyms.
-		// See mazarin/mazdl/reloc_*.go and host_register.go.
+		// So, as in .symtab: when both exist, ABIInternal keeps the plain
+		// name and ABI0 gets the ".abi0" suffix; a function with only an
+		// ABI0 body keeps the plain name. rewriteHostSymsAsDynimport names
+		// a plugin's imports by the same rule, and mazdl binds by exact
+		// name.
 		if st.IsText() && ldr.SymVersion(i) == sym.SymVerABI0 {
-			if alt := ldr.Lookup(name, sym.SymVerABIInternal); alt != 0 && ldr.SymType(alt).IsText() {
+			if abi0NeedsSuffix(ldr, name, nil) {
 				// Both variants present. Rename this one with the .abi0
 				// suffix so the ABIInternal copy keeps the plain name.
 				ldr.SetSymExtname(i, name+".abi0")
@@ -366,8 +476,8 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 				exported++
 				continue
 			}
-			// ABI0-only: export under the plain name so plugin UND
-			// references resolve directly. Falls through to the default
+			// ABI0-only: export under the plain name, which is also what
+			// a plugin asks for. Falls through to the default
 			// SetSymExtname-to-SymName path below.
 		}
 		if ldr.SymExtname(i) == "" {
@@ -377,5 +487,6 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 		ctxt.dynexp = append(ctxt.dynexp, i)
 		exported++
 	}
+	emitABIStamp(ctxt, p)
 	return exported
 }

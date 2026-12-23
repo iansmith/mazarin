@@ -457,6 +457,23 @@ func (ctxt *Link) addexport() {
 				ctxt.dynexp = append(ctxt.dynexp, target)
 			}
 		}
+		// Mazlink: a Mazarin plugin (-dlopen-host-packages) is started
+		// through its exported MazarinMain function; mazhost looks the
+		// name up right after loading. Without it the .maz can only fail
+		// at boot, so refuse to link it.
+		if *flagDlopenHostPackages != "" {
+			name := objabi.PathToPrefix(*flagPluginPath) + ".MazarinMain"
+			found := false
+			for _, s := range ctxt.dynexp {
+				if ldr.SymName(s) == name && ldr.SymType(s).IsText() {
+					found = true
+					break
+				}
+			}
+			if !found {
+				Errorf("mazlink: plugin does not export a function named MazarinMain (%s); mazhost cannot start it", name)
+			}
+		}
 	}
 
 	// Add dynamic symbols.

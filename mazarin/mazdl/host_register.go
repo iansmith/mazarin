@@ -115,8 +115,5 @@ func RegisterHost() (*Handle, error) {
 	}
 
 	modules[hostSoname] = h
-	for name, addr := range h.exports {
-		globalSyms[name] = symEntry{addr: addr, module: h}
-	}
 	return h, nil
 }

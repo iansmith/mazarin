@@ -30,6 +30,14 @@ type Handle struct {
 	// munmap them. Unused in MVP (Close is a no-op) but recorded for
 	// future cleanup.
 	segments []segment
+
+	// abi is the parsed ABI stamp (abi.go). Only the host Handle has
+	// one; it is read from the host's memory on the first Open.
+	abi *abiStamp
+
+	// initFuncs holds the plugin's DT_INIT_ARRAY entries as absolute
+	// addresses, kept between the bind and run halves of Open.
+	initFuncs []uintptr
 }
 
 type segment struct {
@@ -105,67 +113,40 @@ func Funcval[T any](addr uintptr) T {
 	return *(*T)(unsafe.Pointer(&fv))
 }
 
-// modulesMu guards both modules and globalSyms. Open is fully serialized
-// under this mutex; Sym takes it briefly for the map lookup.
+// modulesMu guards modules. Open is fully serialized under this mutex;
+// Sym takes it briefly for the map lookup.
 var modulesMu sync.Mutex
 
 // modules maps SONAME → Handle for every module currently loaded,
 // including the host itself (keyed "mazarin-host"). Populated by
 // RegisterHost and Open.
+//
+// There is no cross-module symbol table. A plugin imports only symbols
+// of the host-resident packages, and those come from the host: the
+// host Handle's exports are the whole import namespace. A plugin's own
+// exports serve Handle.Sym and nothing else, so two plugins may define
+// the same name (every plugin carries its own type:string, for one)
+// without either seeing the other's.
 var modules = map[string]*Handle{}
 
-// globalSyms is the flat, cross-module symbol table used only during
-// Open's UNDEF resolution pass. It is keyed by symbol name; each entry
-// records the defining module and the resolved absolute address.
-// Publishing to this map is the final step of Open, after relocations
-// have completed.
-var globalSyms = map[string]symEntry{}
-
-type symEntry struct {
-	addr   uintptr
-	module *Handle
-}
-
-// resolveGlobal looks up an UND symbol name in the global table, trying
-// both the plain name and the ".abi0"-suffixed variant in either
-// direction. Background:
+// resolveImport looks up an UND symbol name in the host's exports. The
+// match is exact.
 //
-//   - mazlink's host-export pass publishes the ABI0 copy of a function
-//     under name+".abi0" when an ABIInternal counterpart is also
-//     present, to avoid dynsym name collisions.
-//   - mazlink's plugin-side rewrite tags a plugin UND with ".abi0" when
-//     the reloc targets the ABI0 body (e.g. stack-based calls into
-//     assembly-declared functions like internal/runtime/syscall/linux.
-//     Syscall6), so PLT/JUMP_SLOT binds to the host's ABI0 entry point.
+// A function can exist under two calling conventions: ABIInternal
+// (arguments in registers) and ABI0 (arguments on the stack). mazlink
+// spells a reference to the ABI0 one name+".abi0" when both exist and
+// uses the plain name otherwise, by the same rule in the host and in
+// the plugin (see rewriteHostSymsAsDynimport and emitHostExportsDynsym
+// in mazlink-patches/cmd/link/internal/ld/mazdl.go). So a name that
+// misses is a symbol the host does not have.
 //
-// The two cases don't always agree on which spelling is exported:
-//
-//   1. Plain-name plugin UND + host exports ABIInternal at plain name
-//      → direct hit.
-//   2. ".abi0"-tagged plugin UND + host has both ABIs and so exports
-//      name+".abi0" → direct hit.
-//   3. Plain-name plugin UND + host's ABIInternal was deadcoded, so only
-//      name+".abi0" exists → fall through to the ".abi0" lookup.
-//   4. ".abi0"-tagged plugin UND + host has ABI0 only, published at the
-//      plain name → fall through to the name-without-".abi0" lookup.
-//
-// All four paths converge on the correct symbol without the host having
-// to emit duplicate aliases. See
-// mazlink-patches/cmd/link/internal/ld/mazdl.go for the matching
-// emission logic.
-func resolveGlobal(name string) (symEntry, bool) {
-	if e, ok := globalSyms[name]; ok {
-		return e, true
-	}
-	if e, ok := globalSyms[name+".abi0"]; ok {
-		return e, true
-	}
-	if stripped, found := strings.CutSuffix(name, ".abi0"); found {
-		if e, ok := globalSyms[stripped]; ok {
-			return e, true
-		}
-	}
-	return symEntry{}, false
+// A miss is never retried under the other spelling (plain to ".abi0" or
+// back): that would bind a call to a body with the other calling
+// convention, which runs with garbled arguments and results. A missing
+// symbol is an "unresolved symbol" error.
+func resolveImport(name string) (uintptr, bool) {
+	addr, ok := modules[hostSoname].exports[name]
+	return addr, ok
 }
 
 // hostSoname is the sentinel DT_NEEDED token stamped into every plugin by

@@ -34,9 +34,3 @@ func mprotectSegment(base, length uintptr, perms uint8) error {
 	_ = perms
 	return nil
 }
-
-const (
-	segPermR uint8 = 1 << 0
-	segPermW uint8 = 1 << 1
-	segPermX uint8 = 1 << 2
-)

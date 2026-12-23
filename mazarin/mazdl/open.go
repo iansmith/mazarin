@@ -9,8 +9,8 @@ import (
 // Open loads the .maz plugin at filename into the current address space
 // and returns a Handle through which the caller can reach the plugin's
 // exported symbols. Open is fully serialized — two concurrent loads
-// block each other — because globalSyms publication must be atomic with
-// respect to another load's UNDEF resolution.
+// block each other — because the module table and the runtime's module
+// list are shared by every load.
 //
 // Pipeline (each step gated by the previous succeeding):
 //
@@ -21,17 +21,22 @@ import (
 //     p_vaddr offset.
 //  4. Apply R_*_RELATIVE. After this step intra-module pointers are
 //     valid.
-//  5. Verify DT_NEEDED is exactly ["mazarin-host"] — anything else
-//     means the plugin was built for a different host ABI.
+//  5. Verify DT_NEEDED is exactly ["mazarin-host"]. The token is a
+//     constant: it says the file is a Mazarin plugin, not which host
+//     it was built for. The plugin's ABI stamp says that: its
+//     policy must equal the host's, and it must agree with the
+//     host's for every host-resident package the plugin was built
+//     against (abi.go).
 //  6. Resolve UNDEF relocations (.rela.dyn + .rela.plt) by looking up
-//     each referenced name in globalSyms.
+//     each referenced name in the host's exports.
 //  7. Flip per-segment page permissions to what the phdr p_flags say
 //     (R, RX, RW). Any slot we need to patch later is covered by the
 //     RW segment; executable regions become RX now.
-//  8. Run DT_INIT_ARRAY (first entry = linker's addmoduledata wrapper,
-//     remainder = user inits).
-//  9. Publish the plugin's DEFINED dynsym to globalSyms under its
-//     SONAME (or filename if no SONAME set).
+//  8. Run DT_INIT_ARRAY (mazlink emits one entry, the addmoduledata
+//     wrapper), then the plugin's package inits.
+//  9. Record the module under its SONAME (the filename). Its DEFINED
+//     dynsym entries are reachable through Handle.Sym only; they are
+//     never offered to another plugin's imports.
 //
 // On any step's failure the partial state is left in place — MVP does
 // not roll back; the caller should treat a failed Open as a terminal
@@ -62,6 +67,23 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 	modulesMu.Lock()
 	defer modulesMu.Unlock()
 
+	h, err := bindELF(filename, f)
+	if err != nil {
+		return nil, err
+	}
+	if err := runModuleInit(filename, h); err != nil {
+		return nil, err
+	}
+	modules[h.soname] = h
+	return h, nil
+}
+
+// bindELF is the half of Open that only moves data: it maps the
+// plugin's segments, applies every relocation, tightens page
+// permissions and collects the plugin's DEFINED exports. It runs none
+// of the plugin's code, which is what lets the host tests drive it on a
+// machine that cannot execute a Mazarin plugin. Caller holds modulesMu.
+func bindELF(filename string, f *elf.File) (*Handle, error) {
 	if _, ok := modules[hostSoname]; !ok {
 		return nil, errorf("Open", filename, "", "RegisterHost must be called before Open")
 	}
@@ -157,11 +179,20 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 		return nil, errorf("Open", filename, "", "DT_NEEDED must be exactly [%q], got %v", hostSoname, libs)
 	}
 
-	// Step 6: UNDEF resolution.
 	dynsyms, err := f.DynamicSymbols()
 	if err != nil {
 		return nil, errorf("Open", filename, "", "DynamicSymbols: %v", err)
 	}
+
+	// Step 5b: the plugin must have been linked with the host's policy
+	// and built against the same version of every host-resident package
+	// as the host (abi.go). This comes before any host address is written
+	// into the plugin and long before any plugin code runs.
+	if err := checkABI(filename, relocBase, uintptr(loLoad), uintptr(hiLoad), dynsyms); err != nil {
+		return nil, err
+	}
+
+	// Step 6: UNDEF resolution.
 	if err := applySymbolRelocs(relocBase, relaDyn, dynsyms); err != nil {
 		return nil, err
 	}
@@ -183,26 +214,14 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 		}
 	}
 
-	// Step 8a: DT_INIT_ARRAY. We find it by section name (".init_array")
-	// because debug/elf doesn't expose DT_INIT_ARRAY via its public API;
-	// ET_DYN Go plugins always emit a .init_array section at the same
-	// location, so name-based lookup is reliable here. The only entry
-	// Go emits in .init_array is the addmoduledata wrapper — which
-	// registers the plugin's firstmoduledata with the host runtime but
-	// does NOT run any Go-level init funcs.
-	if ia, err := sectionBytes(f, ".init_array"); err == nil && len(ia) > 0 {
-		runInitArray(relocBase, ia)
-	}
-
-	// Step 8b: run the plugin's package-init chain. plugin_lastmoduleinit
-	// walks the moduledata chain for the newest entry (the one we just
-	// registered) and returns its initTasks; runtime.doInit runs them.
-	// Mirrors the two-step sequence in src/plugin/plugin_dlopen.go.
-	if err := runPluginInitTasks(filename); err != nil {
+	// Step 8a input: the DT_INIT_ARRAY entries, read from the relocated
+	// image (initarray.go).
+	h.initFuncs, err = readInitArray(filename, f, relocBase, uintptr(loLoad), uintptr(hiLoad))
+	if err != nil {
 		return nil, err
 	}
 
-	// Step 9: publish DEFINED exports.
+	// Collect DEFINED exports for Handle.Sym.
 	for _, s := range dynsyms {
 		if s.Section == elf.SHN_UNDEF {
 			continue
@@ -214,25 +233,27 @@ func openFromELF(filename string, f *elf.File) (*Handle, error) {
 		if t != elf.STT_FUNC && t != elf.STT_OBJECT {
 			continue
 		}
-		addr := relocBase + uintptr(s.Value)
-		h.exports[s.Name] = addr
-		// Duplicate-name handling: the plugin's dynsym includes its own
-		// copies of compiler-generated type descriptors (type:uint8,
-		// type:int, itabs, etc.) that the host has already published from
-		// its -dlopen-host-exports policy. The plugin's own GLOB_DAT for
-		// those symbols resolves intra-module (see applySymbolRelocs) so
-		// we don't need to overwrite globalSyms. Skipping the duplicate
-		// keeps the host as the canonical owner and prevents a later
-		// plugin from binding against this plugin's type copies. h.Sym
-		// still works because we've already written h.exports above.
-		if _, dup := globalSyms[s.Name]; !dup {
-			globalSyms[s.Name] = symEntry{addr: addr, module: h}
-		}
+		h.exports[s.Name] = relocBase + uintptr(s.Value)
 	}
 
-	modules[h.soname] = h
-
 	return h, nil
+}
+
+// runModuleInit is the half of Open that runs the plugin's code: the
+// DT_INIT_ARRAY entries, then the package-init chain. Caller holds
+// modulesMu.
+func runModuleInit(filename string, h *Handle) error {
+	// Step 8a: DT_INIT_ARRAY. The only entry Go emits in .init_array is
+	// the addmoduledata wrapper — which registers the plugin's
+	// firstmoduledata with the host runtime but does NOT run any
+	// Go-level init funcs.
+	runInitArray(h.initFuncs)
+
+	// Step 8b: run the plugin's package-init chain. plugin_lastmoduleinit
+	// walks the moduledata chain for the newest entry (the one we just
+	// registered) and returns its initTasks; runtime.doInit runs them.
+	// Mirrors the two-step sequence in src/plugin/plugin_dlopen.go.
+	return runPluginInitTasks(filename)
 }
 
 // sectionBytes returns the raw bytes of a named section, or an empty
@@ -252,8 +273,16 @@ func elfSoname(_ *elf.File, filename string) string {
 	return filename
 }
 
+// The permission bitfield that phdrPerms builds and each platform's
+// mprotectSegment decodes.
+const (
+	segPermR uint8 = 1 << 0
+	segPermW uint8 = 1 << 1
+	segPermX uint8 = 1 << 2
+)
+
 // phdrPerms converts an ELF p_flags value (PF_R/PF_W/PF_X bits) into
-// the mmap_linux.go permission bitfield (segPermR/W/X).
+// the segPermR/W/X permission bitfield.
 func phdrPerms(flags elf.ProgFlag) uint8 {
 	var p uint8
 	if flags&elf.PF_R != 0 {
@@ -269,6 +298,10 @@ func phdrPerms(flags elf.ProgFlag) uint8 {
 }
 
 const pageSize = 4096
+
+// inImage reports whether [v, v+n) lies within [lo, hi]. It does not
+// compute v+n, which a corrupt file can choose so that the sum wraps.
+func inImage(v, n, lo, hi uintptr) bool { return v >= lo && v <= hi && n <= hi-v }
 
 func pageDown(v uintptr) uintptr { return v &^ (pageSize - 1) }
 func pageUp(v uintptr) uintptr   { return (v + pageSize - 1) &^ (pageSize - 1) }

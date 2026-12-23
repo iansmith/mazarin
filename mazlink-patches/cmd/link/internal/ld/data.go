@@ -999,8 +999,27 @@ func dynrelocsym(ctxt *Link, s loader.Sym) {
 		// cmd/link only calls Adddynrel here for SDYNIMPORT targets because
 		// it assumes external linking handles plugin mode; let our patched
 		// arch Adddynrel see local-target GOT relocs and rewrite them.
+		//
+		// Unlike PIE, a plugin has imports whose bodies are not in the
+		// image (-dlopen-host-packages), and relocsym's "unhandled
+		// relocation" backstop is off for it (IsDynlinkingGo). So a
+		// relocation that Adddynrel leaves alone and that still targets
+		// an import would be resolved against a symbol with no address.
+		// Report it here, as the stock branch below does.
+		//
+		// R_METHODOFF and R_ADDROFF are left to relocsym, which has its
+		// own handling for an import: a method that deadcode dropped gets
+		// the -1 "not present" offset, and a reachable import is the
+		// error "cannot target DYNIMPORT sym in section-relative reloc".
+		// Every plugin has such relocations: it keeps its own descriptor
+		// of each host type it names, and that descriptor's method table
+		// points at host methods.
 		if ctxt.BuildMode == BuildModePlugin && ctxt.LinkMode == LinkInternal {
-			thearch.Adddynrel(target, ldr, syms, s, r, ri)
+			if !thearch.Adddynrel(target, ldr, syms, s, r, ri) &&
+				rSym != 0 && ldr.SymType(rSym) == sym.SDYNIMPORT &&
+				r.Type() != objabi.R_METHODOFF && r.Type() != objabi.R_ADDROFF {
+				ctxt.Errorf(s, "unsupported dynamic relocation for symbol %s (type=%d (%s) stype=%d (%s))", ldr.SymName(rSym), r.Type(), sym.RelocName(ctxt.Arch, r.Type()), ldr.SymType(rSym), ldr.SymType(rSym))
+			}
 			continue
 		}
 		// mazlink: host with -dlopen-host-exports compiled with -gcflags=-dynlink
