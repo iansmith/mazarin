@@ -227,3 +227,34 @@ func TestInitArrayEntryIsTheRelocatedAddmoduledataWrapper(t *testing.T) {
 		t.Fatalf("init array = %#x; want one entry, %#x (go:link.addmoduledata)", h.initFuncs, want)
 	}
 }
+
+// A plugin linked with another policy file than the host's must not
+// load. The policy decides which packages a plugin takes from the host;
+// a plugin linked with a narrower one carries a private copy of a
+// package the host also has (here hostpkg, with its own Count), and its
+// stamp lists only the packages it did import, which all match.
+func TestPluginLinkedWithAnotherPolicyIsRefusedAtLoad(t *testing.T) {
+	mt := tools(t)
+	arch := runtime.GOARCH
+	dir := t.TempDir()
+	hostPolicy := mt.policyWith(t, dir, "hostpkg")
+	host := mt.mustLink(t, dir, link{arch: arch, pkg: "host", host: true, policy: hostPolicy})
+	registerFixtureHost(t, host)
+
+	// Control: linked with the host's policy, the plugin loads.
+	same := mt.mustLink(t, dir, link{arch: arch, pkg: "usehost", policy: hostPolicy})
+	if _, err := bindFile(t, same); err != nil {
+		t.Fatalf("a plugin linked with the host's policy was refused: %v", err)
+	}
+
+	// The repo's policy does not list hostpkg.
+	narrowDir := t.TempDir()
+	narrow := mt.mustLink(t, narrowDir, link{arch: arch, pkg: "usehost"})
+	_, err := bindFile(t, narrow)
+	if err == nil {
+		t.Fatalf("a plugin linked with a policy that lacks a host-resident package loaded; want mazdl to refuse it")
+	}
+	if !strings.Contains(err.Error(), "policy") {
+		t.Fatalf("plugin refused, but not for its policy: %v", err)
+	}
+}
