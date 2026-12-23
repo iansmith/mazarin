@@ -4,7 +4,7 @@ tasks:
   arm64:
     desc: Build sharetest.maz via mazgo (ET_DYN plugin-shape, UNDEF runtime)
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/maz/sharetest/**/*.go'
       - '{{.ROOT_DIR}}/maz/internal/sharepayload/**/*.go'
@@ -13,6 +13,8 @@ tasks:
       - '{{.MAZLINK_BIN}}'
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
+      - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
+      - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
     generates:
       - '{{.SHARETEST_MAZ}}'
@@ -22,6 +24,8 @@ tasks:
         CGO_ENABLED=0 GOARCH={{.TARGET_GOARCH}} GOOS={{.TARGET_GOOS}} \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
+          -overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}} \
+          -tags mazhost \
           -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
           "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
           {{.GCFLAGS}} -o {{.SHARETEST_MAZ}} ./maz/sharetest
@@ -30,7 +34,7 @@ tasks:
   amd64:
     desc: Build sharetest.maz for x86_64 via mazgo
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/maz/sharetest/**/*.go'
       - '{{.ROOT_DIR}}/maz/internal/sharepayload/**/*.go'
@@ -39,6 +43,8 @@ tasks:
       - '{{.MAZLINK_BIN}}'
       - '{{.MAZGO_BIN}}'
       - '{{.MAZGO_TOOLEXEC_BIN}}'
+      - '{{.USERSPACE_OVERLAY_DIR}}/**/*'
+      - '{{.USERSPACE_OVERLAY_JSON}}'
       - '{{.DLOPEN_HOST_POLICY}}'
     generates:
       - '{{.SHARETEST_MAZ_AMD64}}'
@@ -48,6 +54,8 @@ tasks:
         CGO_ENABLED=0 GOARCH=amd64 GOOS=linux \
         {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
           -buildmode=plugin \
+          -overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}} \
+          -tags mazhost \
           -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}}" \
           "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}" \
           {{.GCFLAGS}} -o {{.SHARETEST_MAZ_AMD64}} ./maz/sharetest
