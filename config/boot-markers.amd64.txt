@@ -1,0 +1,26 @@
+# boot-markers.amd64.txt — what a good x86_64 boot prints on the serial console.
+#
+# Read by `go tool boot-grade config/boot-markers.amd64.txt <serial-log>`,
+# which the run-x86_64 task calls last. The boot fails when a marker below is
+# on no line of the log, or when any line holds the upper-case word FAIL.
+#
+# Format: one marker per line; blank lines and lines starting with '#' are
+# ignored. A marker is plain text that must appear inside one log line.
+#
+# Keep this list in step with config/startup.amd64.toml. Only forkexectest is
+# listed, because it is the only test program on the x86_64 disk image:
+# xfertest, transfertest and sharetest are not bundled there (MAZ-277). Add
+# their markers from boot-markers.arm64.txt when they are.
+#
+# How long to boot: under TCG forkexectest printed its last line about 7 s
+# after the kernel took over, 36 s after QEMU started (measured 2026-12-23).
+# TIMEOUT=100 leaves room.
+#
+# Not listed: sophie, for the reason given in boot-markers.arm64.txt.
+
+# forkexectest: fork + exec + wait4
+[forkexectest] PASS single child
+[forkexectest] PASS in-child intent
+[forkexectest] PASS concurrent
+[forkexectest] PASS clean failure
+[forkexectest] PASS all checks done

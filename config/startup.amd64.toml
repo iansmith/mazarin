@@ -1,4 +1,8 @@
 # startup.amd64.toml — x86_64 shepherd launch sequence (read by fs from disk)
+#
+# The test programs launched here are graded by `go tool boot-grade` against
+# config/boot-markers.amd64.txt. When you add or remove a test program, or
+# change a PASS line it prints, change that list too.
 # NOTE: linux and rachel are launched explicitly by fs in bootSequence
 # (linux first, then rachel) before this config is read.
 
