@@ -16,10 +16,10 @@
 # is noticed.
 #
 # How long to boot: under HVF, `[xfertest] PASS all checks done` is the last
-# marker and came 4 to 14 s after the kernel took over (measured 2026-12-23).
-# The bootloader before that took 8 to 13 s on a quiet host, so TIMEOUT=45
-# leaves room. On a host busy with other work the bootloader alone took over
-# 30 s; give such a run 75 s or more.
+# marker and came 10 to 14 s after the kernel took over (measured 2026-12-23,
+# on a busy host). The bootloader before that took 8 to 14 s at the lowest
+# load seen, so TIMEOUT=45 leaves room. On a host busy with other work the
+# bootloader alone took over 30 s; give such a run 75 s or more.
 #
 # Not listed: sophie. Its one check calls the paid Anthropic API with a key
 # that is not in the repository; it prints SKIP when there is no key. When it
