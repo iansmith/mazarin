@@ -45,8 +45,7 @@ const (
 	// On ARM64 the PID is also the live TLB ASID (kmem.SwitchTTBR0WithASID); the range
 	// fits the 16-bit ASID field. x86_64 does NOT currently tag TLB entries with the
 	// PID (CR3 zeroes the PCID bits, see kmem/asm_barriers_amd64.s), but the range also
-	// fits the 12-bit PCID field for if/when that is wired — arch divergence, flagged
-	// per CLAUDE.md.
+	// fits the 12-bit PCID field for if/when that is wired — an arch divergence.
 	//
 	// This shortens the monotonic runway to MaxLiveShepherds-MinPID spawns before the
 	// cursor wraps. MAZ-152 slot-maps the raw-indexed arrays to restore the full range

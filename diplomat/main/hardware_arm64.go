@@ -92,10 +92,12 @@ func queryCPUCount() uint64 {
 		return 1
 	}
 
-	if numProcs == 0 {
+	// NumberOfProcessors also counts processors the firmware has disabled,
+	// which can never be started. Hand the kernel the enabled ones.
+	if numEnabled == 0 {
 		return 1
 	}
-	return numProcs
+	return numEnabled
 }
 
 // EFI_MEMORY_DESCRIPTOR for ARM64 (40 bytes with default descriptor size)

@@ -12,9 +12,9 @@ import (
 	"unsafe"
 )
 
-// getCPUCountForAffinity returns the number of CPUs configured
+// getCPUCountForAffinity returns the number of CPUs that are online
 //
-//go:linkname getCPUCountForAffinity main.GetCPUCount
+//go:linkname getCPUCountForAffinity main.GetOnlineCPUCount
 func getCPUCountForAffinity() uint64
 
 // madviseDiagCount limits madvise userspace diagnostic log volume.

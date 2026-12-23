@@ -92,37 +92,39 @@ func StartSecondaryCPUs() int {
 	// deadline. A CPU whose wake call failed is not waited for.
 	timeoutTicks := uint64(ktimer.Frequency()) * secondaryOnlineTimeoutMs / 1000
 	start := ktimer.ReadCounter()
-	secondariesOnline := 0
 	for cpuID := uint64(1); cpuID < cpuCount; cpuID++ {
 		if !woken[cpuID] {
 			continue
 		}
 		for !IsCPUOnline(cpuID) && ktimer.ReadCounter()-start < timeoutTicks {
 		}
-		if IsCPUOnline(cpuID) {
-			secondariesOnline++
-		} else {
+		if !IsCPUOnline(cpuID) {
 			print("[SMP] CPU ")
 			print(uint64String(cpuID))
 			print(" did not come online\n")
 		}
 	}
 
-	// The count includes CPU 0, which is always online.
+	// Count from the Online flags, not from this call's wakes, so a CPU that
+	// was already running is counted. CPU 0 is always online.
+	online := GetOnlineCPUCount()
 	print("[SMP] ")
-	print(uint64String(uint64(secondariesOnline + 1)))
+	print(uint64String(online))
 	print(" of ")
 	print(uint64String(cpuCount))
 	print(" CPUs online\n")
 
-	return secondariesOnline
+	return int(online) - 1
 }
 
-// GetOnlineCPUCount returns the number of CPUs currently online.
+// GetOnlineCPUCount returns the number of CPUs currently online. The affinity
+// syscalls report this to userspace (linkname from ksyscall), not the count
+// the firmware gave, so a Go runtime sizes itself for CPUs that exist to run
+// it.
 //
 //go:nosplit
-func GetOnlineCPUCount() int {
-	count := 0
+func GetOnlineCPUCount() uint64 {
+	count := uint64(0)
 	for i := 0; i < MaxCPUs; i++ {
 		if atomic.LoadUint32(&perCPUData[i].Online) != 0 {
 			count++

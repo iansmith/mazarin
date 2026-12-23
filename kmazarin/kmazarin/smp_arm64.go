@@ -170,7 +170,11 @@ func platformSMPAvailable() bool {
 //
 //go:nosplit
 func platformWakeCPU(cpuID uint64, entryPoint uintptr, contextID uint64) int64 {
-	return WakeCPU(cpuID, entryPoint, contextID)
+	result := WakeCPU(cpuID, entryPoint, contextID)
+	if result == PsciAlreadyOn {
+		return PsciSuccess // already running: wait for it like any woken CPU
+	}
+	return result
 }
 
 // platformWakeErrorString returns a human-readable string for a wake error code.
