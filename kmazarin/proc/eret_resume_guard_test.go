@@ -2,6 +2,7 @@ package proc
 
 import (
 	"bufio"
+	"debug/elf"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,8 +13,7 @@ import (
 	"testing"
 )
 
-// MAZ-197 Phase 0 — structural red test for the ARM64 asm pre-ERET resume
-// guard.
+// MAZ-197 — structural test for the ARM64 asm pre-ERET resume guard.
 //
 // Honest scope: MAZ-196 gave the resume-guard predicate a host-testable
 // pure-Go definition (proc.BadResumeARM64, pinned by resume_guard_test.go)
@@ -33,7 +33,7 @@ import (
 // harness can trigger. What IS feasible, and what this test pins, is DoD
 // item 2 itself: "a guard sequence referencing vectorBlobLo/vectorBlobHi
 // precedes every ERET." This test builds the real ARM64 kmazarin.elf's
-// disassembly (via bin/target-objdump), locates each of the five ERET
+// disassembly (via `go tool objdump -gnu`), locates each of the five ERET
 // instructions kmazarin executes (four inside the woven
 // main.ExceptionVectorTable blob — sync_return, irq_return, the el0_not_svc
 // inline ERET, el0_return — and one in main.YieldToReadyThread.abi0), and
@@ -45,9 +45,9 @@ import (
 // by a b.cond, or a cbz/cbnz/tbz/tbnz directly on such a register — so a
 // guard that loads the bounds but never actually compares and branches on
 // them does not get credit (the windows already contain unrelated
-// conditional branches, so mere branch presence proves nothing). On current (unguarded) code
-// this is false for all five sites — that is the red this phase
-// establishes. It does not, and cannot, prove the SPSR mask comparison or
+// conditional branches, so mere branch presence proves nothing). Before the
+// MAZ-197 guard landed this was false for all five sites; it holds for each
+// now, and this test keeps it so. It does not, and cannot, prove the SPSR mask comparison or
 // the halt routing are wired correctly; that part of the DoD (no false halt
 // on any legitimate resume) is signed off by the 10x180s soak called for in
 // the ticket, not by this structural probe, and the true-positive property
@@ -61,16 +61,23 @@ import (
 // neither is restored from a saved ThreadContext/exception frame, so it
 // cannot carry the poisoned-context corruption this ticket targets.
 //
-// Environment dependency, documented rather than hidden: this test shells
-// out to the project's prebuilt ARM64 cross-toolchain (bin/target-objdump,
-// bin/target-nm) and reads the last-built build/kmazarin.elf. It does not
-// invoke `$GO tool task` itself — rebuilding the kernel from a Go test
-// would violate the project's own build-pipeline rules (no bare go build,
-// always through the Taskfile's overlay/gen-overlay steps) — so it trusts
-// whatever ELF is already on disk. If any of the three paths is absent
-// (e.g. a fresh checkout before the first `$GO tool task` build), the test
-// skips cleanly rather than failing on an environment gap it did not
-// create; run `$GO tool task` first to exercise it for real.
+// Environment dependency, documented rather than hidden: this test reads
+// the last-built build/kmazarin.elf. It does not build the kernel itself —
+// that goes through the Taskfile's overlay steps, never a bare go build — so
+// the root Taskfile's `test` task depends on the ARM64 kernel build
+// (kmazarin:arm64). That task fingerprints every source that feeds the ELF,
+// so under `task test` the ELF is present and current by construction; the
+// test has no staleness check of its own (the one it had compared the mtimes
+// of two source files out of hundreds, and would fail falsely after a
+// checkout that changes mtimes but not content). When the ELF is absent the
+// test FAILS; it must not skip, because a guard that skips checks nothing
+// (MAZ-254: it had skipped on every run).
+//
+// The disassembly comes from `go tool objdump -gnu` and the symbol addresses
+// from debug/elf, both part of the Go toolchain every checkout already
+// needs. Until MAZ-254 the test called bin/target-objdump and bin/target-nm,
+// untracked symlinks to an ARM toolchain outside the repository that only
+// one main checkout had — which is why it skipped everywhere else.
 
 const (
 	vectorBlobLoSym = "main.vectorBlobLo"
@@ -103,9 +110,9 @@ func repoRootFromPackageDir(t *testing.T) string {
 	return root
 }
 
-// asmLine is one parsed line of objdump -d output: either an instruction
-// (addr/mnemonic/operands set, isLabel false) or a function/symbol label
-// (addr/name set, isLabel true).
+// asmLine is one parsed line of objdump output: either an instruction
+// (addr/mnemonic/operands set, isLabel false) or the start of a function
+// (label set, isLabel true).
 type asmLine struct {
 	addr     uint64
 	mnemonic string
@@ -115,10 +122,16 @@ type asmLine struct {
 }
 
 var (
-	instrLineRe = regexp.MustCompile(`^\s*([0-9a-fA-F]+):\s+[0-9a-fA-F]+\s+(\S+)\s*(.*)$`)
-	labelLineRe = regexp.MustCompile(`^([0-9a-fA-F]+)\s+<([^>]+)>:\s*$`)
-	nmLineRe    = regexp.MustCompile(`^([0-9a-fA-F]+)\s+\S\s+(\S+)\s*$`)
-	adrpRe      = regexp.MustCompile(`^(x[0-9]+|sp)\s*,\s*([0-9a-fA-F]+)\b`)
+	// `go tool objdump -gnu` prints one instruction per line as
+	//   <file>:<line> TAB 0x<addr> TAB <encoding> TAB <Go syntax> // <GNU syntax>
+	// and one `TEXT <symbol>(SB) <file>` line at the start of each function.
+	// An encoding it cannot decode prints `?` and no GNU part.
+	instrLineRe = regexp.MustCompile(`^\s+\S+\s+0x([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+(.*)$`)
+	// The symbol of a generic instantiation can contain spaces.
+	labelLineRe = regexp.MustCompile(`^TEXT\s+(.+)\(SB\)`)
+	// ADRP's target prints relative to the instruction's own page
+	// (`adrp x27, .+0x5b9000`), as a 64-bit two's-complement hex number.
+	adrpRe = regexp.MustCompile(`^(x[0-9]+|sp)\s*,\s*\.\+0x([0-9a-fA-F]+)`)
 	// Immediates accept both decimal and hex: this objdump prints LDR/STR
 	// offsets in decimal but ADD immediates in hex (#0xf28), so a
 	// decimal-only pattern silently mis-parses ADRP+ADD address
@@ -127,62 +140,72 @@ var (
 	addImmRe  = regexp.MustCompile(`^(x[0-9]+|sp)\s*,\s*(x[0-9]+|sp)\s*,\s*#(-?(?:0x[0-9a-fA-F]+|\d+))`)
 )
 
-// resolveSymbolAddr runs bin/target-nm over the ELF and returns the address
-// of the named symbol, or 0 if not found.
-func resolveSymbolAddr(t *testing.T, nmBin, elf, symbol string) uint64 {
+// resolveSymbolAddr reads the ELF's symbol table and returns the address of
+// the named symbol, or 0 if not found.
+func resolveSymbolAddr(t *testing.T, elfPath, symbol string) uint64 {
 	t.Helper()
-	out, err := exec.Command(nmBin, elf).Output()
+	f, err := elf.Open(elfPath)
 	if err != nil {
-		t.Fatalf("%s %s: %v", nmBin, elf, err)
+		t.Fatalf("opening %s: %v", elfPath, err)
 	}
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		m := nmLineRe.FindStringSubmatch(sc.Text())
-		if m == nil {
-			continue
-		}
-		if m[2] == symbol {
-			addr, err := strconv.ParseUint(m[1], 16, 64)
-			if err != nil {
-				t.Fatalf("nm: bad address %q for %s: %v", m[1], symbol, err)
-			}
-			return addr
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatalf("reading the symbol table of %s: %v", elfPath, err)
+	}
+	for _, sym := range syms {
+		if sym.Name == symbol {
+			return sym.Value
 		}
 	}
 	return 0
 }
 
-// disassemble runs bin/target-objdump -d over the ELF and returns the
-// parsed instruction/label stream in file order.
-func disassemble(t *testing.T, objdump, elf string) []asmLine {
-	t.Helper()
-	out, err := exec.Command(objdump, "-d", elf).Output()
-	if err != nil {
-		t.Fatalf("%s -d %s: %v", objdump, elf, err)
-	}
+// parseDisassembly turns `go tool objdump -gnu` output into the
+// instruction/label stream, in file order. Mnemonic and operands are the GNU
+// ones (`ldr` / `x3, [x27,#304]`).
+func parseDisassembly(out string) ([]asmLine, error) {
 	var lines []asmLine
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		text := sc.Text()
 		if m := labelLineRe.FindStringSubmatch(text); m != nil {
-			addr, err := strconv.ParseUint(m[1], 16, 64)
-			if err != nil {
-				continue
-			}
-			lines = append(lines, asmLine{addr: addr, isLabel: true, label: m[2]})
+			lines = append(lines, asmLine{isLabel: true, label: m[1]})
 			continue
 		}
-		if m := instrLineRe.FindStringSubmatch(text); m != nil {
-			addr, err := strconv.ParseUint(m[1], 16, 64)
-			if err != nil {
-				continue
-			}
-			lines = append(lines, asmLine{addr: addr, mnemonic: m[2], operands: strings.TrimSpace(m[3])})
+		m := instrLineRe.FindStringSubmatch(text)
+		if m == nil {
+			continue
 		}
+		addr, err := strconv.ParseUint(m[1], 16, 64)
+		if err != nil {
+			continue
+		}
+		// No GNU part means objdump could not decode the word. Keep the
+		// line, so instruction counts and windows stay true, under a
+		// mnemonic nothing matches.
+		mnemonic, operands := "?", ""
+		if _, gnu, ok := strings.Cut(m[2], "// "); ok {
+			mnemonic, operands, _ = strings.Cut(strings.TrimSpace(gnu), " ")
+		}
+		lines = append(lines, asmLine{addr: addr, mnemonic: mnemonic, operands: strings.TrimSpace(operands)})
 	}
-	if err := sc.Err(); err != nil {
+	return lines, sc.Err()
+}
+
+// disassemble runs `go tool objdump -gnu` over the ELF and returns the
+// parsed instruction/label stream in file order. `go test` puts the
+// toolchain's own bin directory first on PATH, so "go" here is the go that
+// runs this test.
+func disassemble(t *testing.T, elfPath string) []asmLine {
+	t.Helper()
+	out, err := exec.Command("go", "tool", "objdump", "-gnu", elfPath).Output()
+	if err != nil {
+		t.Fatalf("go tool objdump -gnu %s: %v", elfPath, err)
+	}
+	lines, err := parseDisassembly(string(out))
+	if err != nil {
 		t.Fatalf("scanning objdump output: %v", err)
 	}
 	return lines
@@ -363,9 +386,10 @@ func findGuardRefsBeforeErets(lines []asmLine, erets []eretSite, blobLo, blobHi 
 			switch mn {
 			case "adrp":
 				if m := adrpRe.FindStringSubmatch(l.operands); m != nil {
-					page, err := strconv.ParseUint(m[2], 16, 64)
+					rel, err := strconv.ParseUint(m[2], 16, 64)
 					if err == nil {
-						regPage[m[1]] = page
+						// Unsigned wraparound does the signed add.
+						regPage[m[1]] = l.addr&^0xfff + rel
 					}
 				}
 			case "ldr", "str", "ldrb", "strb", "ldrh", "strh":
@@ -437,46 +461,20 @@ func findGuardRefsBeforeErets(lines []asmLine, erets []eretSite, blobLo, blobHi 
 // above for what this test does and does not prove.
 func TestEretSitesGuardedByVectorBlobBounds(t *testing.T) {
 	root := repoRootFromPackageDir(t)
-	objdump := filepath.Join(root, "bin", "target-objdump")
-	nmBin := filepath.Join(root, "bin", "target-nm")
-	elf := filepath.Join(root, "build", "kmazarin.elf")
+	elfPath := filepath.Join(root, "build", "kmazarin.elf")
 
-	for _, p := range []string{objdump, nmBin, elf} {
-		if _, err := os.Stat(p); err != nil {
-			t.Skipf("MAZ-197: prebuilt path %s not present (%v) — run `$GO tool task` to build ARM64 kmazarin.elf first, then re-run this test", p, err)
-		}
+	// Fail, never skip: see the comment at the top of this file.
+	if _, err := os.Stat(elfPath); err != nil {
+		t.Fatalf("MAZ-197: %s is not present (%v) — the guard cannot run. Run the tests with `$GO tool task test`, which builds the ARM64 kernel first", elfPath, err)
 	}
 
-	// Staleness guard: this test's verdict is only as fresh as the ELF it
-	// disassembles. A kmazarin.elf older than the asm sources it was built
-	// from would silently grade yesterday's kernel (this repo has shipped
-	// exactly that failure before — see feedback_runtime_overlay_verify).
-	// Fail loudly, don't skip: a stale ELF mid-development is an actionable
-	// error, not a missing environment.
-	elfInfo, err := os.Stat(elf)
-	if err != nil {
-		t.Fatalf("os.Stat(%s): %v", elf, err)
-	}
-	for _, src := range []string{
-		filepath.Join(root, "kmazarin", "kmazarin", "exceptions_arm64.s"),
-		filepath.Join(root, "kmazarin", "kmazarin", "abi_stubs_arm64.s"),
-	} {
-		srcInfo, err := os.Stat(src)
-		if err != nil {
-			t.Fatalf("os.Stat(%s): %v", src, err)
-		}
-		if elfInfo.ModTime().Before(srcInfo.ModTime()) {
-			t.Fatalf("MAZ-197: build/kmazarin.elf (%s) is OLDER than %s (%s) — the disassembly would grade a stale kernel. Rebuild with `$GO tool task` and re-run", elfInfo.ModTime().Format("2006-01-02 15:04:05"), src, srcInfo.ModTime().Format("2006-01-02 15:04:05"))
-		}
-	}
-
-	blobLo := resolveSymbolAddr(t, nmBin, elf, vectorBlobLoSym)
-	blobHi := resolveSymbolAddr(t, nmBin, elf, vectorBlobHiSym)
+	blobLo := resolveSymbolAddr(t, elfPath, vectorBlobLoSym)
+	blobHi := resolveSymbolAddr(t, elfPath, vectorBlobHiSym)
 	if blobLo == 0 || blobHi == 0 || blobHi <= blobLo {
-		t.Fatalf("MAZ-197: could not resolve %s/%s addresses from %s (lo=%#x hi=%#x) — has resume_guard_arm64.go moved or been renamed?", vectorBlobLoSym, vectorBlobHiSym, elf, blobLo, blobHi)
+		t.Fatalf("MAZ-197: could not resolve %s/%s addresses from %s (lo=%#x hi=%#x) — has resume_guard_arm64.go moved or been renamed?", vectorBlobLoSym, vectorBlobHiSym, elfPath, blobLo, blobHi)
 	}
 
-	lines := disassemble(t, objdump, elf)
+	lines := disassemble(t, elfPath)
 	erets := findErets(lines)
 	if len(erets) != wantEretCount {
 		var got []string
@@ -499,5 +497,58 @@ func TestEretSitesGuardedByVectorBlobBounds(t *testing.T) {
 			t.Errorf("MAZ-197: ERET at %#x (in %s) loads %s/%s but no conditional branch is data-flow-linked to them (cmp/subs/cmn/ccmp on a bounds-holding register followed by b.cond, or cbz/cbnz/tbz/tbnz directly on one) — the bounds are materialized but never compared and acted on; a guard that cannot fire is not a guard",
 				e.addr, e.fn, vectorBlobLoSym, vectorBlobHiSym)
 		}
+	}
+}
+
+// TestGuardParserOnKnownDisassembly runs the parser and the guard-credit
+// logic over a fixed piece of `go tool objdump -gnu` output, so they are
+// checked without a kernel ELF and a change in what they accept shows up
+// here first. The sample is YieldToReadyThread's guard as built on
+// 2026-12-23, cut short: both bounds loaded through ADRP+LDR, compared, and
+// a b.cc taken on the result. vectorBlobLo is at 0x45ed0128 and vectorBlobHi
+// at 0x45ed0130 in it.
+func TestGuardParserOnKnownDisassembly(t *testing.T) {
+	const blobLo, blobHi = 0x45ed0128, 0x45ed0130
+	const head = `TEXT main.YieldToReadyThread.abi0(SB) /src/kmazarin/kmazarin/abi_stubs_arm64.s
+  abi_stubs_arm64.s:297	0x45917768		f100149f		CMP $5, R4                           // cmp x4, #0x5
+  abi_stubs_arm64.s:298	0x4591776c		b0002ddb		ADRP 6000640(PC), R27                // adrp x27, .+0x5b9000
+  abi_stubs_arm64.s:298	0x45917770		f9409b63		MOVD 304(R27), R3                    // ldr x3, [x27,#304]
+  abi_stubs_arm64.s:299	0x45917774		fa401864		CCMP NE, R3, $0, $4                  // ccmp x3, #0x0, #0x4, ne
+  abi_stubs_arm64.s:300	0x45917778		b0002ddb		ADRP 6000640(PC), R27                // adrp x27, .+0x5b9000
+  abi_stubs_arm64.s:300	0x4591777c		f9409762		MOVD 296(R27), R2                    // ldr x2, [x27,#296]
+  abi_stubs_arm64.s:301	0x45917780		fa421000		CCMP NE, R0, R2, $0                  // ccmp x0, x2, #0x0, ne
+  abi_stubs_arm64.s:302	0x45917784		fa432002		CCMP HS, R0, R3, $2                  // ccmp x0, x3, #0x2, cs
+`
+	const branch = `  abi_stubs_arm64.s:303	0x45917788		54000423		BCC 33(PC)                           // b.cc .+0x84
+`
+	const tail = `  abi_stubs_arm64.s:315	0x4591779c		d508751f		?
+  abi_stubs_arm64.s:349	0x459177f8		d5033f9f		DSB $15                              // dsb sy
+  abi_stubs_arm64.s:351	0x45917800		d69f03e0		ERET                                 // eret
+`
+	check := func(name, disasm string, lo, hi uint64, wantLo, wantHi, wantBranch bool) []asmLine {
+		t.Helper()
+		lines, err := parseDisassembly(disasm)
+		if err != nil {
+			t.Fatalf("%s: parseDisassembly: %v", name, err)
+		}
+		erets := findErets(lines)
+		if len(erets) != 1 || erets[0].addr != 0x45917800 || erets[0].fn != "main.YieldToReadyThread.abi0" {
+			t.Fatalf("%s: found ERETs %+v, want one at 0x45917800 in main.YieldToReadyThread.abi0", name, erets)
+		}
+		refs := findGuardRefsBeforeErets(lines, erets, lo, hi)[erets[0].addr]
+		if refs.sawLo != wantLo || refs.sawHi != wantHi || refs.branchAfter != wantBranch {
+			t.Errorf("%s: sawLo=%v sawHi=%v branchAfter=%v, want %v %v %v", name, refs.sawLo, refs.sawHi, refs.branchAfter, wantLo, wantHi, wantBranch)
+		}
+		return lines
+	}
+	lines := check("guarded", head+branch+tail, blobLo, blobHi, true, true, true)
+	// The bounds are loaded and compared, but nothing branches on the result.
+	check("no branch", head+tail, blobLo, blobHi, true, true, false)
+	// The same code with the bounds elsewhere: the loads are not blob loads,
+	// so the compare-and-branch earns nothing.
+	check("bounds elsewhere", head+branch+tail, blobLo+0x1000, blobHi+0x1000, false, false, false)
+	// An undecodable word stays in the stream as one instruction.
+	if n := len(lines); n != 13 {
+		t.Errorf("parsed %d lines from the sample, want 13 (1 label + 12 instructions)", n)
 	}
 }

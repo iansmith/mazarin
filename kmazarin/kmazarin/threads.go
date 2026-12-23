@@ -654,8 +654,6 @@ func clearSoftIRQSlotForTID(tid ThreadId) {
 var threadListData [threadArraySize]Thread // Stores Thread VALUES (not pointers)
 var threadListInUse [threadArraySize]bool  // false = available (zero value)
 // Shepherd storage lives in proc.Shepherds (sparse PID-keyed) + proc.KernelShepherd (PID 0).
-var readyQueueData [threadArraySize]ThreadId    // Stores TIDs (unique thread IDs)
-var readyQueueInUse [threadArraySize]bool       // Tracks holes in ready queue
 var blockedQueueData [threadArraySize]ThreadId  // Stores TIDs (unique thread IDs)
 var blockedQueueInUse [threadArraySize]bool     // Tracks holes in blocked queue
 var sleepingQueueData [threadArraySize]ThreadId // Stores TIDs (unique thread IDs)
@@ -680,8 +678,6 @@ var nextKernelThreadId ThreadId = 0
 // Data structures - will be initialized in InitThreads()
 // DO NOT initialize slices here - Go's initialization order causes them to be length 0!
 var threadList ds.StaticList[*Thread, Thread] // StaticList stores Thread VALUES, returns pointers
-
-var readyQueue ds.StaticQueue[ThreadId]
 
 var blockedQueue ds.StaticQueue[ThreadId]
 
@@ -713,7 +709,7 @@ var shepherdIdAllocator proc.PIDAllocator             // Monotonic shepherd PID 
 // ========== Scheduler Lock ==========
 
 // schedulerLock protects ALL scheduler structures:
-// - threadList, readyQueue, blockedQueue, sleepingQueue
+// - threadList, the per-CPU ready queues (PerCPU.LocalReadyQueue), blockedQueue, sleepingQueue
 // - threadIdAllocator, shepherdIdAllocator
 // - CurrentThread (via atomic operations)
 // - All thread state transitions
@@ -1001,8 +997,6 @@ func InitThreads() {
 	// Must be done here, NOT as global initializers (Go init order issue)
 	threadList.Data = threadListData[:]
 	threadList.InUse = threadListInUse[:]
-	readyQueue.Data = readyQueueData[:]
-	readyQueue.InUse = readyQueueInUse[:]
 	blockedQueue.Data = blockedQueueData[:]
 	blockedQueue.InUse = blockedQueueInUse[:]
 	sleepingQueue.Data = sleepingQueueData[:]
@@ -1158,8 +1152,8 @@ func AddDeadlineStatic(deadline uint64, tid int16) {
 // All operations are nosplit-safe — no interface dispatch, no heap allocation.
 //
 // For each expired deadline, the thread is moved directly to the ready queue:
-// - ThreadBlockedFutex → clear FutexAddr, pluck from blockedQueue, push to readyQueue
-// - ThreadSleeping → pluck from sleepingQueue, push to readyQueue
+// - ThreadBlockedFutex → clear FutexAddr, pluck from blockedQueue, push to the ready queue
+// - ThreadSleeping → pluck from sleepingQueue, push to the ready queue
 //
 //go:nosplit
 func processStaticDeadlinesSchedLockHeld() {
@@ -2074,7 +2068,7 @@ func ReapVforkTransient(tid int16) bool {
 // CloneThread creates a new thread for Go runtime's clone syscall.
 // Uses static allocation - NO heap allocation.
 //
-// CRITICAL SECTION: Modifies threadList, nextTID, readyQueue. Protected by both
+// CRITICAL SECTION: Modifies threadList, nextTID, the ready queue. Protected by both
 // DAIF and schedulerLock for multi-core safety.
 //
 //go:nosplit
@@ -2897,7 +2891,7 @@ func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, p
 //go:nosplit
 func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, intent []proc.CloneExecIntentOp, cwd []byte, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
 	// BEGIN CRITICAL SECTION - protect all scheduling data structures:
-	// shepherdIdAllocator, proc.Shepherds, threadList, readyQueue
+	// shepherdIdAllocator, proc.Shepherds, threadList, the ready queue
 	savedDAIF := sf.DisableAndSaveDAIF()
 	schedulerLock.Lock()
 

@@ -5,9 +5,9 @@ import "unsafe"
 // Spinlock implements a simple spinlock with calibrated backoff.
 //
 // Lock acquisition strategy:
-// - Try CAS 5 times with 500ns backoff between attempts
-// - Total wait: 4 × 500ns = 2 microseconds
-// - Panic if unable to acquire after 5 attempts
+// - Try CAS SpinAttempts (5000) times with 500ns backoff between attempts
+// - Total wait before giving up: about 2.5 milliseconds
+// - If the lock is still held then, report it on the UART and halt
 //
 // Timing (at 62.5MHz QEMU default):
 // - SpinBackoffTicks = 31 = 500 nanoseconds
@@ -85,8 +85,28 @@ func (s *Spinlock) Init(casFunc func(addr *uint32, old, new uint32) uint64, wait
 
 // Lock acquires the spinlock.
 //
-// Makes 5 attempts to acquire the lock, waiting 500ns between each attempt.
-// Panics if unable to acquire after all attempts (total ~2μs wait).
+// Makes SpinAttempts attempts, waiting SpinBackoffTicks (500ns) between them.
+// If the lock is still held after the last one (about 2.5ms), calls
+// spinlockDeadHandler, which reports it on the UART and halts.
+//
+//go:nosplit
+func (s *Spinlock) Lock() {
+	if s.tryAcquire() {
+		return
+	}
+
+	// Failed to acquire after all attempts — call dead handler instead of panic.
+	// Panic in nosplit/IRQ context causes triple fault on x86_64.
+	// Pass the lock's address so the handler can print which lock deadlocked.
+	spinlockDeadHandler(uintptr(unsafe.Pointer(&s.locked)))
+}
+
+// tryAcquire is Lock's retry loop: up to SpinAttempts CAS attempts with a
+// SpinBackoffTicks wait between them. It reports whether the lock was taken.
+//
+// It is separate from Lock so a host test can drive the give-up path: Lock
+// answers a failure with spinlockDeadHandler, which writes to the kernel's
+// UART mapping and halts, and a host process cannot survive that.
 //
 // Uses function pointers if set via Init(), otherwise uses default assembly functions.
 // This allows testing with stub implementations while production code uses real atomics.
@@ -95,20 +115,8 @@ func (s *Spinlock) Init(casFunc func(addr *uint32, old, new uint32) uint64, wait
 // - 0 indicates failure
 // - Non-zero indicates success (elapsed time in ticks)
 //
-// Flow:
-//   Attempt 1: CAS
-//   Wait 500ns
-//   Attempt 2: CAS
-//   Wait 500ns
-//   Attempt 3: CAS
-//   Wait 500ns
-//   Attempt 4: CAS
-//   Wait 500ns
-//   Attempt 5: CAS
-//   → Panic if failed
-//
 //go:nosplit
-func (s *Spinlock) Lock() {
+func (s *Spinlock) tryAcquire() bool {
 	// Use custom functions if set, otherwise use defaults
 	casFunc := s.casFunc
 	if casFunc == nil {
@@ -123,7 +131,7 @@ func (s *Spinlock) Lock() {
 		elapsed := casFunc(&s.locked, 0, 1)
 		if elapsed != 0 {
 			// Success (elapsed is non-zero)
-			return
+			return true
 		}
 
 		// Failed - wait before next attempt (except after last attempt)
@@ -131,11 +139,7 @@ func (s *Spinlock) Lock() {
 			waitFunc(SpinBackoffTicks)
 		}
 	}
-
-	// Failed to acquire after all attempts — call dead handler instead of panic.
-	// Panic in nosplit/IRQ context causes triple fault on x86_64.
-	// Pass the lock's address so the handler can print which lock deadlocked.
-	spinlockDeadHandler(uintptr(unsafe.Pointer(&s.locked)))
+	return false
 }
 
 // IsLocked reports whether the lock is currently held. Non-mutating; for

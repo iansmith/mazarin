@@ -3,6 +3,7 @@
 package ds
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -37,13 +38,15 @@ func TestSpinlockBasic(t *testing.T) {
 	s.Unlock()
 }
 
-// TestSpinlockConcurrent tests multiple goroutines contending for the lock
-// Note: Minimal contention test because spinlock has 2μs timeout (kernel-appropriate)
+// TestSpinlockConcurrent tests mutual exclusion with goroutines contending for
+// the lock. It retries tryAcquire instead of calling Lock: Lock gives up after
+// a few milliseconds and halts the kernel, and a host can deschedule the
+// goroutine that holds the lock for longer than that.
 func TestSpinlockConcurrent(t *testing.T) {
 	var s Spinlock
 	var counter int64
-	const numGoroutines = 2 // Minimal contention for 2μs timeout
-	const increments = 50   // Minimal iterations to reduce contention
+	const numGoroutines = 2
+	const increments = 50
 
 	var wg sync.WaitGroup
 	wg.Add(numGoroutines)
@@ -52,8 +55,9 @@ func TestSpinlockConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < increments; j++ {
-				s.Lock()
-				// Critical section - keep it very short
+				for !s.tryAcquire() {
+					runtime.Gosched()
+				}
 				counter++
 				s.Unlock()
 			}
@@ -69,30 +73,20 @@ func TestSpinlockConcurrent(t *testing.T) {
 }
 
 
-// TestNanoWait verifies nanoWait timing accuracy
+// TestNanoWait checks the one promise nanoWait makes: it does not return
+// until the counter has advanced by the ticks asked for. The counter is read
+// with CurrentTime(0), the same one nanoWait spins on, so the check holds at
+// any tick rate: QEMU's 62.5MHz or a host's 1GHz. There is no upper bound,
+// because a host may deschedule the test at any moment.
 func TestNanoWait(t *testing.T) {
-	// Test that nanoWait actually waits
-	// We can't test exact timing in a unit test (Go scheduler, OS jitter),
-	// but we can verify it takes at least some time
-
-	const ticks = 31 // 500ns at 62.5MHz
-
-	start := time.Now()
-	nanoWait(ticks)
-	elapsed := time.Since(start)
-
-	// Should take at least 100ns (very conservative, actual is 500ns)
-	// Allow for measurement overhead and timer resolution
-	if elapsed < 100*time.Nanosecond {
-		t.Errorf("nanoWait(%d) took %v, expected >= 100ns", ticks, elapsed)
+	for _, ticks := range []uint64{1, 31, 1000, 100000} {
+		start := CurrentTime(0)
+		nanoWait(ticks)
+		elapsed := CurrentTime(0) - start
+		if elapsed < ticks {
+			t.Errorf("nanoWait(%d) returned after %d ticks, want at least %d", ticks, elapsed, ticks)
+		}
 	}
-
-	// Should not take an unreasonably long time (> 100μs)
-	if elapsed > 100*time.Microsecond {
-		t.Errorf("nanoWait(%d) took %v, expected < 100μs", ticks, elapsed)
-	}
-
-	t.Logf("nanoWait(%d ticks) took %v", ticks, elapsed)
 }
 
 // TestCompareAndSwapUint32 tests the CAS primitive directly
@@ -193,33 +187,104 @@ func BenchmarkSpinlockContended(b *testing.B) {
 // Test stub verification tests
 // ==============================================================================
 
-// TestSpinlockWin verifies the SpinlockWin stub always succeeds
-func TestSpinlockWin(t *testing.T) {
-	var s Spinlock
-	s.Init(SpinlockWin, NanoWaitStub)
-
-	// Should succeed immediately without waiting (no panic)
-	// Note: SpinlockWin returns true but doesn't modify s.locked
-	// (it's a stub for testing logic flow, not actual lock state)
-	s.Lock()
-
-	// Lock() returned without panic, so SpinlockWin worked
-	// We can't check s.locked because the stub doesn't modify it
-	t.Log("SpinlockWin allowed Lock() to succeed immediately")
+// countingStubs returns a CAS function and a wait function for Init that
+// count their calls. The CAS fails for the first failures calls and then does
+// a real compare-and-swap.
+func countingStubs(failures int, casCalls, waitCalls *int, waitTicks *[]uint64) (func(addr *uint32, old, new uint32) uint64, func(ticks uint64)) {
+	cas := func(addr *uint32, old, new uint32) uint64 {
+		*casCalls++
+		if *casCalls <= failures {
+			return SpinlockLose(addr, old, new)
+		}
+		return CompareAndSwapUint32(addr, old, new)
+	}
+	wait := func(ticks uint64) {
+		*waitCalls++
+		if waitTicks != nil {
+			*waitTicks = append(*waitTicks, ticks)
+		}
+	}
+	return cas, wait
 }
 
-// TestSpinlockLose verifies the SpinlockLose stub always fails
+// TestSpinlockWin verifies that a CAS which succeeds at once takes the lock
+// with one attempt and no backoff wait.
+func TestSpinlockWin(t *testing.T) {
+	var s Spinlock
+	var casCalls, waitCalls int
+	cas, wait := countingStubs(0, &casCalls, &waitCalls, nil)
+	s.Init(cas, wait)
+
+	s.Lock()
+
+	if casCalls != 1 || waitCalls != 0 {
+		t.Errorf("uncontended Lock made %d CAS attempts and %d waits, want 1 and 0", casCalls, waitCalls)
+	}
+	if s.locked != 1 {
+		t.Errorf("after Lock(): expected locked=1, got %d", s.locked)
+	}
+
+	// The SpinlockWin stub reports success without touching the lock word.
+	var stub Spinlock
+	stub.Init(SpinlockWin, NanoWaitStub)
+	if !stub.tryAcquire() {
+		t.Error("tryAcquire with SpinlockWin reported failure")
+	}
+	if stub.locked != 0 {
+		t.Errorf("SpinlockWin changed the lock word to %d", stub.locked)
+	}
+}
+
+// TestSpinlockRetriesUntilFree verifies that Lock keeps trying while the CAS
+// fails, waits SpinBackoffTicks between attempts, and takes the lock on the
+// first attempt that succeeds.
+func TestSpinlockRetriesUntilFree(t *testing.T) {
+	var s Spinlock
+	var casCalls, waitCalls int
+	var waitTicks []uint64
+	cas, wait := countingStubs(3, &casCalls, &waitCalls, &waitTicks)
+	s.Init(cas, wait)
+
+	s.Lock()
+
+	if casCalls != 4 || waitCalls != 3 {
+		t.Errorf("Lock after 3 failed attempts made %d CAS attempts and %d waits, want 4 and 3", casCalls, waitCalls)
+	}
+	for i, ticks := range waitTicks {
+		if ticks != SpinBackoffTicks {
+			t.Errorf("wait %d was for %d ticks, want SpinBackoffTicks (%d)", i, ticks, SpinBackoffTicks)
+		}
+	}
+	if s.locked != 1 {
+		t.Errorf("after Lock(): expected locked=1, got %d", s.locked)
+	}
+}
+
+// TestSpinlockLose verifies the give-up path: when every CAS fails, the lock
+// makes exactly SpinAttempts attempts, waits between them but not after the
+// last, and reports failure without taking the lock.
+//
+// It drives tryAcquire, not Lock. Lock answers the failure with
+// spinlockDeadHandler, which writes to the kernel's UART mapping and halts;
+// on a host that write is a SIGSEGV that kills the test binary.
 func TestSpinlockLose(t *testing.T) {
 	var s Spinlock
-	s.Init(SpinlockLose, NanoWaitStub)
+	var casCalls, waitCalls int
+	cas, wait := countingStubs(SpinAttempts, &casCalls, &waitCalls, nil)
+	s.Init(cas, wait)
 
-	// Should panic after all attempts fail (no actual wait due to NanoWaitStub)
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("Expected panic when all CAS attempts fail")
-		}
-	}()
-	s.Lock()
+	if s.tryAcquire() {
+		t.Fatal("tryAcquire reported success although every CAS failed")
+	}
+	if casCalls != SpinAttempts {
+		t.Errorf("made %d CAS attempts before giving up, want SpinAttempts (%d)", casCalls, SpinAttempts)
+	}
+	if waitCalls != SpinAttempts-1 {
+		t.Errorf("waited %d times, want %d: once between attempts, not after the last", waitCalls, SpinAttempts-1)
+	}
+	if s.locked != 0 {
+		t.Errorf("a lock that was never acquired has locked=%d", s.locked)
+	}
 }
 
 // TestNanoWaitStub verifies the NanoWaitStub does nothing
@@ -262,12 +327,11 @@ func TestInitOverridesDefaults(t *testing.T) {
 	s.Lock()
 	s.Unlock()
 
-	// After Init with SpinlockLose, should panic
+	// After Init with SpinlockLose, every attempt fails. tryAcquire is
+	// called here because Lock would halt in spinlockDeadHandler (see
+	// TestSpinlockLose).
 	s.Init(SpinlockLose, NanoWaitStub)
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("Expected panic after Init with SpinlockLose")
-		}
-	}()
-	s.Lock()
+	if s.tryAcquire() {
+		t.Error("tryAcquire succeeded after Init with SpinlockLose")
+	}
 }
