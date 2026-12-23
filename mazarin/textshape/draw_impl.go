@@ -1555,7 +1555,15 @@ func (dc *DrawContextImpl) compositeGlyph(g PositionedGlyph, dx, dy int32, blend
 // isPixelCoord reports whether v can be the device coordinate of something
 // drawn: finite, and near enough for integer pixel arithmetic on it not to
 // overflow. Text whose origin is not draws nothing.
-func isPixelCoord(v float64) bool { return math.Abs(v) < 1<<30 }
+func isPixelCoord(v float64) bool { return math.Abs(v) < maxPixelCoord }
+
+const maxPixelCoord = 1 << 30
+
+// clampToInt converts v to an int within [lo, hi], bounded first because a
+// float out of int's range does not convert.
+func clampToInt(v float64, lo, hi int) int {
+	return int(min(max(v, float64(lo)), float64(hi)))
+}
 
 // glyphBlend selects the arithmetic that composites a glyph mask. DrawText
 // and DrawTextWithFeatures have always rounded differently, and each keeps
@@ -1974,14 +1982,10 @@ func (dc *DrawContextImpl) drawImageHomography(im image.Image, h [9]float64, alp
 		minY, maxY = math.Min(minY, Y), math.Max(maxY, Y)
 	}
 	if allFront {
-		// Clamp in float space before converting so a near-plane-adjacent
-		// corner (tiny W, huge coordinates) cannot overflow int.
-		clamp := func(v float64, lo, hi int) int {
-			return int(min(max(v, float64(lo)), float64(hi)))
-		}
+		// A near-plane-adjacent corner (tiny W) has huge coordinates.
 		dr = image.Rect(
-			clamp(math.Floor(minX), dr.Min.X, dr.Max.X), clamp(math.Floor(minY), dr.Min.Y, dr.Max.Y),
-			clamp(math.Ceil(maxX)+1, dr.Min.X, dr.Max.X), clamp(math.Ceil(maxY)+1, dr.Min.Y, dr.Max.Y),
+			clampToInt(math.Floor(minX), dr.Min.X, dr.Max.X), clampToInt(math.Floor(minY), dr.Min.Y, dr.Max.Y),
+			clampToInt(math.Ceil(maxX)+1, dr.Min.X, dr.Max.X), clampToInt(math.Ceil(maxY)+1, dr.Min.Y, dr.Max.Y),
 		)
 	}
 	if dr.Empty() {

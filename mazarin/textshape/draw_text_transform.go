@@ -190,21 +190,17 @@ func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affin
 }
 
 // fillGlyphOutlines fills the outlines of a run as paths, and returns the
-// glyphs that have a colour bitmap instead. The strike for deviceSize, the
-// text's on the device, must have the bitmap too: where it does not, Skia goes
-// on to mask the outline, which looks the same but here has no size limit.
+// glyphs that are drawn from a colour bitmap instead. Where the strike for
+// deviceSize lacks the bitmap, Skia goes on to mask the outline, which looks the
+// same but here has no size limit.
 func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs, deviceSize float32) (rest placedGlyphs) {
-	isBitmap := func(gid uint32, size float32) bool {
-		_, _, ok := of.glyphPNG(gid, size)
-		return ok
-	}
 	dc.withScratchPath(func() {
 		saved := dc.gs
 		dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
 		dc.gs.fillRule = FillRuleWinding
 		dc.gs.antiAlias = true
 		for i, gid := range run.glyphs {
-			if isBitmap(gid, outlineTextSize) && isBitmap(gid, deviceSize) {
+			if of.hasBitmapAsPath(gid, deviceSize) {
 				rest.add(run, i)
 				continue
 			}
@@ -412,15 +408,7 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid
 	g := &transformedGlyph{color: of.colorGlyph(gid, size, m)}
 	cost := transformedGlyphEntryBytes
 	if g.color != nil {
-		w, h := g.color.bounds.Dx(), g.color.bounds.Dy()
-		if w > 0 && h <= (transformedGlyphCacheBytes-cost)/4/w { // 4*w*h can overflow
-			g.color.pixels = g.color.draw(g.color.bounds)
-			if g.color.pixels != nil {
-				cost += len(g.color.pixels.Pix)
-			} else {
-				g.color.bounds = image.Rectangle{} // a bad PNG, not to be decoded again
-			}
-		}
+		cost += g.color.rasterize(transformedGlyphCacheBytes - cost)
 	} else {
 		var info *GlyphInfo
 		scale := size / float32(of.face.Upem())

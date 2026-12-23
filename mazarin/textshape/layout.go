@@ -209,7 +209,7 @@ func (tl *HarfBuzzTextLayout) registerOpenedFont(metrics FontMetrics, size int32
 		metrics: metrics,
 		face:    face,
 		size:    size,
-		strikes: face.BitmapSizes(),
+		strikes: reachableStrikes(face.BitmapSizes()),
 	}
 	if of != nil {
 		// After the new font is in place, so that a run shaped meanwhile
@@ -317,9 +317,13 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 // ink. The mask is grid-fitted to whole pixels (RenderGlyph), so rounding the
 // pen is the caller's part.
 func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (PositionedGlyph, error) {
-	if of := tl.openedFont(fontID); of != nil {
-		if _, _, ok := of.glyphPNG(gid, float32(of.size)); ok {
-			g := tl.transformedGlyph(of, float32(of.size), gid, identityGlyphMatrix).color
+	if of := tl.openedFont(fontID); of != nil && len(of.strikes) > 0 {
+		size, hasBitmap := float32(of.size), of.hasBitmap
+		if shouldDrawAsPath(of.size, IdentityMatrix()) {
+			hasBitmap = of.hasBitmapAsPath
+		}
+		if hasBitmap(gid, size) {
+			g := tl.transformedGlyph(of, size, gid, identityGlyphMatrix).color
 			if g.bounds.Empty() {
 				return PositionedGlyph{}, nil
 			}
@@ -398,17 +402,22 @@ func (tl *HarfBuzzTextLayout) GlyphBounds(fontID int32, gid uint32) RectF {
 	if of == nil {
 		return RectF{}
 	}
-	return of.glyphBounds(gid)
+	// Text drawn as paths is measured so too (SkStrikeSpec::MakeCanonicalized,
+	// src/core/SkStrikeSpec.cpp:69-89, for SkFont::getWidthsBounds,
+	// src/core/SkFont.cpp:245 @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
+	if shouldDrawAsPath(of.size, IdentityMatrix()) {
+		return of.glyphBounds(gid, outlineTextSize)
+	}
+	return of.glyphBounds(gid, float32(of.size))
 }
 
 // glyphBounds is the box of glyph gid at the font's size, y down, relative to
-// its origin: in whole pixels for a colour bitmap.
-func (of *openedFont) glyphBounds(gid uint32) RectF {
-	if g := of.colorGlyph(gid, float32(of.size), identityGlyphMatrix); g != nil {
-		return RectF{
-			X: float64(g.bounds.Min.X), Y: float64(g.bounds.Min.Y),
-			Width: float64(g.bounds.Dx()), Height: float64(g.bounds.Dy()),
-		}
+// its origin. That of a colour bitmap is in whole pixels at strikeSize pixels
+// per em, scaled to the font's size.
+func (of *openedFont) glyphBounds(gid uint32, strikeSize float32) RectF {
+	if g := of.colorGlyph(gid, strikeSize, identityGlyphMatrix); g != nil {
+		px := func(pixels int) float64 { return float64(pixels) * float64(of.size) / float64(strikeSize) }
+		return RectF{X: px(g.bounds.Min.X), Y: px(g.bounds.Min.Y), Width: px(g.bounds.Dx()), Height: px(g.bounds.Dy())}
 	}
 	outline, ok := glyphOutline(of.face, goFont.GID(gid))
 	if !ok {

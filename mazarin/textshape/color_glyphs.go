@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"slices"
 
 	goFont "github.com/go-text/typesetting/font"
 )
@@ -95,6 +96,35 @@ func (of *openedFont) strikeGlyph(gid uint32, size float32) (strikeGlyph, bool) 
 	return g, true
 }
 
+// hasBitmap reports whether glyph gid of the font has a colour bitmap in the
+// strike for size pixels per em.
+func (of *openedFont) hasBitmap(gid uint32, size float32) bool {
+	_, _, ok := of.glyphPNG(gid, size)
+	return ok
+}
+
+// hasBitmapAsPath is hasBitmap for text drawn as paths. Skia first looks for an
+// outline at outlineTextSize, and only a glyph with a bitmap in the strike for
+// that size has none.
+func (of *openedFont) hasBitmapAsPath(gid uint32, size float32) bool {
+	return of.hasBitmap(gid, outlineTextSize) && of.hasBitmap(gid, size)
+}
+
+// reachableStrikes returns the strikes of a font that go-text can be asked for.
+// It tells them apart by the larger ppem alone, and answers from the first of
+// that size.
+func reachableStrikes(strikes []goFont.BitmapSize) []goFont.BitmapSize {
+	seen := make(map[uint16]bool, len(strikes))
+	return slices.DeleteFunc(strikes, func(s goFont.BitmapSize) bool {
+		ppem := max(s.XPpem, s.YPpem)
+		if seen[ppem] {
+			return true
+		}
+		seen[ppem] = true
+		return false
+	})
+}
+
 // strikePNG returns the PNG of glyph gid in one strike.
 func (of *openedFont) strikePNG(gid uint32, strike goFont.BitmapSize) ([]byte, bool) {
 	bitmap, ok := strikeFace(of.face, strike).GlyphDataBitmap(uint16(gid))
@@ -159,7 +189,8 @@ func (of *openedFont) colorGlyph(gid uint32, size float32, m glyphMatrix) *color
 }
 
 // roundOut returns the whole pixels that an image of the given size touches
-// under m: none for an empty image, or one past what pixel arithmetic takes.
+// under m, as far as pixel arithmetic goes: none for an empty image, or one
+// that does not map to numbers.
 func roundOut(m Matrix, size image.Point) image.Rectangle {
 	if size.X == 0 || size.Y == 0 {
 		return image.Rectangle{}
@@ -174,10 +205,11 @@ func roundOut(m Matrix, size image.Point) image.Rectangle {
 		minX, maxX = min(minX, x), max(maxX, x)
 		minY, maxY = min(minY, y), max(maxY, y)
 	}
-	if !isPixelCoord(minX) || !isPixelCoord(minY) || !isPixelCoord(maxX) || !isPixelCoord(maxY) {
+	if math.IsNaN(minX) || math.IsNaN(minY) { // then so is the maximum
 		return image.Rectangle{}
 	}
-	return image.Rect(int(math.Floor(minX)), int(math.Floor(minY)), int(math.Ceil(maxX)), int(math.Ceil(maxY)))
+	whole := func(v float64) int { return clampToInt(v, -maxPixelCoord, maxPixelCoord) }
+	return image.Rect(whole(math.Floor(minX)), whole(math.Floor(minY)), whole(math.Ceil(maxX)), whole(math.Ceil(maxY)))
 }
 
 // draw returns the part of the glyph in the given box, which is relative to
@@ -188,11 +220,37 @@ func (g *colorGlyph) draw(within image.Rectangle) *image.RGBA {
 	if within = within.Intersect(g.bounds); within.Empty() {
 		return nil
 	}
-	decoded, err := png.Decode(bytes.NewReader(g.bitmap.png))
-	if err != nil {
+	source, ok := g.bitmap.decode()
+	if !ok {
 		return nil
 	}
-	source := premultiplied(decoded)
+	return g.drawFrom(source, within)
+}
+
+// rasterize draws the whole glyph into pixels if they take no more than limit
+// bytes, and returns how many they take. A glyph of which nothing can be drawn
+// loses its bounds: it has no ink, and is not to be decoded again.
+func (g *colorGlyph) rasterize(limit int) int {
+	if g.bounds.Empty() {
+		return 0
+	}
+	source, ok := g.bitmap.decode()
+	if !ok {
+		g.bounds = image.Rectangle{}
+		return 0
+	}
+	if g.bounds.Dy() > limit/4/g.bounds.Dx() { // the product can overflow
+		return 0
+	}
+	if g.pixels = g.drawFrom(source, g.bounds); g.pixels == nil {
+		g.bounds = image.Rectangle{}
+		return 0
+	}
+	return len(g.pixels.Pix)
+}
+
+// drawFrom is draw for a box within the glyph's bounds, given the decoded PNG.
+func (g *colorGlyph) drawFrom(source *image.RGBA, within image.Rectangle) *image.RGBA {
 	level := mipmapLevel(source, math.Sqrt(math.Abs(g.toDevice.XX*g.toDevice.YY-g.toDevice.XY*g.toDevice.YX)))
 	toLevel, ok := toBitmap(g.toDevice, g.bounds.Min, g.bitmap.size, level.Rect.Size())
 	if !ok {
@@ -226,6 +284,15 @@ func (g *colorGlyph) draw(within image.Rectangle) *image.RGBA {
 	}
 	pixels.Rect = within
 	return pixels
+}
+
+// decode returns the pixels of the PNG, false when it is bad.
+func (g strikeGlyph) decode() (*image.RGBA, bool) {
+	decoded, err := png.Decode(bytes.NewReader(g.png))
+	if err != nil {
+		return nil, false
+	}
+	return premultiplied(decoded), true
 }
 
 // premultiplied returns a decoded PNG with its corner at (0, 0), as draw.Draw
@@ -415,7 +482,7 @@ func (dc *DrawContextImpl) drawColorGlyphImages(of *openedFont, run placedGlyphs
 	size := float64(of.size)
 	scale := 0.0
 	for i, gid := range run.glyphs {
-		box := of.glyphBounds(gid)
+		box := of.glyphBounds(gid, float32(of.size))
 		w, h := box.Width, box.Height
 		if w == 0 || h == 0 {
 			continue
