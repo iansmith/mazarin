@@ -23,9 +23,10 @@ import (
 //     valid.
 //  5. Verify DT_NEEDED is exactly ["mazarin-host"]. The token is a
 //     constant: it says the file is a Mazarin plugin, not which host
-//     it was built for. The plugin's ABI stamp says that: it must
-//     agree with the host's for every host-resident package the
-//     plugin was built against (abi.go).
+//     it was built for. The plugin's ABI stamp says that: its
+//     policy must equal the host's, and it must agree with the
+//     host's for every host-resident package the plugin was built
+//     against (abi.go).
 //  6. Resolve UNDEF relocations (.rela.dyn + .rela.plt) by looking up
 //     each referenced name in the host's exports.
 //  7. Flip per-segment page permissions to what the phdr p_flags say
@@ -183,8 +184,9 @@ func bindELF(filename string, f *elf.File) (*Handle, error) {
 		return nil, errorf("Open", filename, "", "DynamicSymbols: %v", err)
 	}
 
-	// Step 5b: the plugin must have been built against the same version
-	// of every host-resident package as the host (abi.go). This comes
+	// Step 5b: the plugin must have been linked with the host's policy
+	// and built against the same version of every host-resident package
+	// as the host (abi.go). This comes
 	// before any host address is written into the plugin and long before
 	// any plugin code runs.
 	if err := checkABI(filename, relocBase, uintptr(loLoad), uintptr(hiLoad), dynsyms); err != nil {
