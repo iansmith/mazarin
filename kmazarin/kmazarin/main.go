@@ -790,11 +790,11 @@ func simpleMain() {
 	// Start kernel time accounting for performance measurements
 	kirq.StartKernelTimeAccounting()
 
-	// SMP: Wake secondary CPUs
-	// For now, disabled until SMP scheduling is fully tested
-	// Uncomment the following line to enable SMP boot:
-	// StartSecondaryCPUs()
-	_ = StartSecondaryCPUs // Silence unused warning
+	// Secondary CPUs stay off: smpBringUpEnabled is false, and smp.go says
+	// what has to exist before it can be true.
+	if smpBringUpEnabled {
+		StartSecondaryCPUs()
+	}
 
 	// Start program clock for tick accounting (baseline for ResetTickAccounting).
 	// Disable IRQs briefly so no timer preemption during reset.

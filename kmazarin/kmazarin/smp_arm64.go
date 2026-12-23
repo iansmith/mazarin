@@ -2,8 +2,11 @@
 
 // ARM64 SMP support using PSCI (Power State Coordination Interface).
 //
-// PSCI is the ARM standard for power management across cores. On QEMU virt
-// machine, PSCI is invoked via HVC at EL2.
+// PSCI is the ARM standard for power management across cores. The calls in
+// psci_arm64.s use the HVC conduit, which is what QEMU's virt machine offers
+// when the guest runs at EL1. A platform whose PSCI conduit is SMC (QEMU with
+// virtualization=on, most real boards) needs SMC here instead; the conduit is
+// not read from the device tree or ACPI.
 
 package main
 
@@ -26,6 +29,24 @@ const (
 	PsciAffinityOff       = 1
 	PsciAffinityOnPending = 2
 )
+
+// arm64SecondaryEntryReady says whether a CPU that PSCI has just turned on can
+// run secondaryCPUEntry. It cannot, so platformSMPAvailable refuses before
+// any PSCI call is made.
+//
+// PSCI CPU_ON starts the target CPU at the given address with the MMU off, so
+// that address is used as a physical address. getSecondaryCPUEntryAddr returns
+// the kernel's link address, which is a high virtual address and is not where
+// the code sits in physical memory (Diplomat maps the kernel image at its link
+// address separately from the linear map). The CPU would take a fault on its
+// first instruction fetch, with no vectors installed.
+//
+// What is missing is a trampoline that is entered at a physical address and,
+// using only PC-relative code, loads the same TTBR1_EL1, TCR_EL1 and MAIR_EL1
+// as CPU 0, installs an identity mapping of itself in TTBR0_EL1, sets
+// SCTLR_EL1.M, and then branches to secondaryCPUEntry at its link address.
+// Set this to true when that exists and WakeCPU passes its physical address.
+const arm64SecondaryEntryReady = false
 
 // Track which CPUs have been started
 var cpuStarted [MaxCPUs]uint32
@@ -52,9 +73,11 @@ func GetPsciVersion() (major, minor uint16) {
 // WakeCPU wakes a secondary CPU using PSCI CPU_ON.
 //
 // Parameters:
-//   - cpuID: The CPU ID to wake (1-7, CPU 0 is already running)
-//   - entryPoint: The address where the CPU should start executing
-//   - contextId: Value passed to the entry point in X0 (typically CPU ID)
+//   - cpuID: The CPU ID to wake (1 to MaxCPUs-1, CPU 0 is already running)
+//   - entryPoint: The address where the CPU should start executing. PSCI
+//     treats it as physical; see arm64SecondaryEntryReady.
+//   - contextId: Value passed to the entry point in X0. secondaryCPUEntry
+//     ignores it and reads its CPU ID from MPIDR_EL1.
 //
 // Returns:
 //   - 0 on success
@@ -74,8 +97,11 @@ func WakeCPU(cpuID uint64, entryPoint uintptr, contextId uint64) int64 {
 		return PsciAlreadyOn
 	}
 
-	// Construct MPIDR for the target CPU
-	// On QEMU virt with single cluster: MPIDR = CPU ID in Aff0 (bits 7:0)
+	// Construct MPIDR for the target CPU.
+	// This assumes CPU n has MPIDR Aff0 = n and Aff1..Aff3 = 0, which holds
+	// on QEMU virt with GICv2 (at most 8 CPUs, fewer than MaxCPUs). Real
+	// hardware and GICv3 machines use the upper affinity fields, so the
+	// MPIDR values would have to come from the device tree or ACPI MADT.
 	targetMpidr := cpuID
 
 	result := psciCpuOnAsm(targetMpidr, uint64(entryPoint), contextId)
@@ -130,10 +156,14 @@ func PsciErrorString(code int64) string {
 // ============================================================================
 
 // platformSMPAvailable returns true if the platform can wake secondary CPUs.
-// On ARM64, this checks for PSCI support.
+// On ARM64 that needs an entry point a freshly started CPU can run, and PSCI.
 //
 //go:nosplit
 func platformSMPAvailable() bool {
+	if !arm64SecondaryEntryReady {
+		print("[SMP] ARM64: no MMU-on entry trampoline for secondary CPUs\n")
+		return false
+	}
 	major, minor := GetPsciVersion()
 	if major == 0 && minor == 0 {
 		return false

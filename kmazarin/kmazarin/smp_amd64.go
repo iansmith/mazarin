@@ -2,14 +2,22 @@
 
 package main
 
-import "sync/atomic"
+// Wake error codes returned by platformWakeCPU.
+const (
+	wakeErrInvalidCPU     = -1
+	wakeErrNoMailbox      = -2
+	wakeErrNotImplemented = -3
+)
 
-// Track which CPUs have been started
-var x86CPUStarted [MaxCPUs]uint32
-
-// mailboxBase holds the physical address of the AP mailbox array.
-// Set by diplomat before transferring control to kmazarin.
-// Each entry is a uint64: 0 = parked, non-zero = jump target address.
+// mailboxBase is meant to hold the physical address of an AP mailbox array:
+// one uint64 per CPU, 0 = parked, non-zero = address to jump to.
+//
+// Nothing sets it. Diplomat does not park the application processors before
+// ExitBootServices and does not pass a mailbox address, so it is always 0 and
+// platformSMPAvailable always reports false. Bringing up x86_64 secondaries
+// needs either that Diplomat support (APs parked in long mode on the kernel's
+// page tables, polling the mailbox) or an INIT-SIPI-SIPI sequence from the
+// kernel with a real-mode trampoline.
 var mailboxBase uintptr
 
 // platformSMPAvailable returns true if the mailbox wake mechanism is available.
@@ -27,29 +35,20 @@ func platformSMPAvailable() bool {
 	return true
 }
 
-// platformWakeCPU wakes a secondary CPU by writing the entry point to its mailbox slot.
-// Returns 0 on success, negative error code on failure.
+// platformWakeCPU is where a secondary CPU would be woken by writing the entry
+// point to its mailbox slot. The write is not implemented, because there is no
+// mailbox and so no slot layout to write to (see mailboxBase). It always
+// returns a negative error code and never reports a CPU as woken.
 //
 //go:nosplit
 func platformWakeCPU(cpuID uint64, entryPoint uintptr, contextID uint64) int64 {
 	if cpuID == 0 || cpuID >= MaxCPUs {
-		return -1
+		return wakeErrInvalidCPU
 	}
-
-	// Check if already started
-	if atomic.LoadUint32(&x86CPUStarted[cpuID]) != 0 {
-		return -2 // already on
-	}
-
 	if mailboxBase == 0 {
-		return -3 // no mailbox
+		return wakeErrNoMailbox
 	}
-
-	// Write entry point address to mailbox[cpuID]
-	// The parked AP's spin loop will detect the non-zero value and jump to it
-	// TODO: actual mailbox write once diplomat provides the mailbox
-	atomic.StoreUint32(&x86CPUStarted[cpuID], 1)
-	return 0
+	return wakeErrNotImplemented
 }
 
 // platformWakeErrorString returns a human-readable string for a wake error code.
@@ -57,12 +56,12 @@ func platformWakeErrorString(code int64) string {
 	switch code {
 	case 0:
 		return "success"
-	case -1:
+	case wakeErrInvalidCPU:
 		return "invalid CPU ID"
-	case -2:
-		return "already started"
-	case -3:
+	case wakeErrNoMailbox:
 		return "no mailbox from bootloader"
+	case wakeErrNotImplemented:
+		return "mailbox wake not implemented"
 	default:
 		return "unknown error"
 	}
