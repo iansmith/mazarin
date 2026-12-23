@@ -4,7 +4,7 @@ tasks:
   arm64:
     desc: Build slides.maz via mazgo (ET_DYN plugin-shape, UNDEF runtime)
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mancini:compile-constraints', ':mazarin:userspace-overlay']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/mazarin/apps/slides/**/*'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
@@ -32,7 +32,7 @@ tasks:
   amd64:
     desc: Build slides.maz for x86_64 via mazgo
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mancini:compile-constraints', ':mazarin:userspace-overlay']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/mazarin/apps/slides/**/*'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'

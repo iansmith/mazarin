@@ -4,7 +4,7 @@ tasks:
   arm64:
     desc: Build mail.maz via mazgo (ET_DYN plugin, UNDEF runtime loaded by generic shepherd)
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mancini:compile-constraints', ':mazarin:userspace-overlay']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/mazarin/apps/mail/**/*'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
@@ -32,7 +32,7 @@ tasks:
   x86_64:
     desc: Build mail.maz for x86_64 via mazgo
     run: once
-    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mancini:compile-constraints', ':mazarin:userspace-overlay']
+    deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/mazarin/apps/mail/**/*'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
