@@ -13,9 +13,7 @@ import (
 // from the file. Each slot holds a plugin-local address in the file and
 // mazlink emits an R_*_RELATIVE relocation for it (the R_ADDR case of
 // adddynrel in mazlink-patches/cmd/link/internal/{arm64,amd64}/asm.go),
-// so in memory it is already the address to call. Earlier code read the
-// file bytes and guessed from the value's size whether to add the load
-// base.
+// so in memory it is already the address to call.
 //
 // The plugin is mapped so that file address v is at relocBase+v, and
 // its image covers file addresses loLoad to hiLoad. An entry that does
@@ -35,7 +33,7 @@ func readInitArray(filename string, f *elf.File, relocBase, loLoad, hiLoad uintp
 	}
 	start, size := uintptr(addrs[0]), uintptr(sizes[0])
 	const slot = unsafe.Sizeof(uintptr(0))
-	if size == 0 || size%slot != 0 || start < loLoad || start+size < start || start+size > hiLoad {
+	if size == 0 || size%slot != 0 || !inImage(start, size, loLoad, hiLoad) {
 		return nil, errorf("Open", filename, "", "DT_INIT_ARRAY [0x%x, +0x%x) is not a table inside the plugin image", start, size)
 	}
 	var funcs []uintptr

@@ -243,10 +243,8 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 		extname := ldr.SymName(i)
 		if wasText {
 			rewrittenText[i] = true
-			if ldr.SymVersion(i) == sym.SymVerABI0 {
-				if abi0NeedsSuffix(ldr, extname, rewrittenText) {
-					extname += ".abi0"
-				}
+			if ldr.SymVersion(i) == sym.SymVerABI0 && abi0NeedsSuffix(ldr, extname, rewrittenText) {
+				extname += ".abi0"
 			}
 		}
 		ldr.SetSymExtname(i, extname)

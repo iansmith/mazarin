@@ -123,9 +123,7 @@ func checkABI(filename string, relocBase, loLoad, hiLoad uintptr, dynsyms []elf.
 		if s.Name != abiStampSym || s.Section == elf.SHN_UNDEF {
 			continue
 		}
-		// Compare without adding Value and Size, which a corrupt file can
-		// choose so that the sum wraps.
-		if s.Size == 0 || uintptr(s.Value) < loLoad || uintptr(s.Value) > hiLoad || uintptr(s.Size) > hiLoad-uintptr(s.Value) {
+		if s.Size == 0 || !inImage(uintptr(s.Value), uintptr(s.Size), loLoad, hiLoad) {
 			return errorf("Open", filename, abiStampSym, "the plugin's ABI stamp lies outside its image")
 		}
 		raw := unsafe.Slice((*byte)(unsafe.Pointer(relocBase+uintptr(s.Value))), s.Size)
@@ -146,27 +144,23 @@ func checkABI(filename string, relocBase, loLoad, hiLoad uintptr, dynsyms []elf.
 	if len(plugin.pkgs) == 0 {
 		return errorf("Open", filename, abiStampSym, "the plugin's ABI stamp lists no host package; every plugin uses the host's runtime")
 	}
-	// In sorted order, so that a plugin that differs from the host in
-	// several packages always names the same one. (A hand sort: mazdl is
-	// host-resident, and a new import would join the host's package set.)
-	names := make([]string, 0, len(plugin.pkgs))
-	for pkg := range plugin.pkgs {
-		names = append(names, pkg)
-	}
-	for i := 1; i < len(names); i++ {
-		for j := i; j > 0 && names[j] < names[j-1]; j-- {
-			names[j], names[j-1] = names[j-1], names[j]
+	// Report the first package, in name order, that the host lacks or
+	// has in another version, so that a plugin that differs from the host
+	// in several packages always names the same one. A stamp has no empty
+	// package name or fingerprint (parseABIStamp), so a package the host
+	// lacks compares unequal and "" can stand for "none".
+	bad := ""
+	for pkg, fp := range plugin.pkgs {
+		if host.pkgs[pkg] != fp && (bad == "" || pkg < bad) {
+			bad = pkg
 		}
 	}
-	for _, pkg := range names {
-		fp := plugin.pkgs[pkg]
-		hostFP, ok := host.pkgs[pkg]
-		if !ok {
-			return errorf("Open", filename, "", "plugin was built against host package %s, which this host does not carry", pkg)
-		}
-		if hostFP != fp {
-			return errorf("Open", filename, "", "plugin was built against a different version of host package %s (plugin %s, host %s); host and plugins must be built from the same sources, in the same tree at the same path, with the same overlay and tags", pkg, fp, hostFP)
-		}
+	if bad == "" {
+		return nil
 	}
-	return nil
+	hostFP, ok := host.pkgs[bad]
+	if !ok {
+		return errorf("Open", filename, "", "plugin was built against host package %s, which this host does not carry", bad)
+	}
+	return errorf("Open", filename, "", "plugin was built against a different version of host package %s (plugin %s, host %s); host and plugins must be built from the same sources, in the same tree at the same path, with the same overlay and tags", bad, plugin.pkgs[bad], hostFP)
 }

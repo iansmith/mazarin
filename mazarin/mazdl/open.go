@@ -186,9 +186,8 @@ func bindELF(filename string, f *elf.File) (*Handle, error) {
 
 	// Step 5b: the plugin must have been linked with the host's policy
 	// and built against the same version of every host-resident package
-	// as the host (abi.go). This comes
-	// before any host address is written into the plugin and long before
-	// any plugin code runs.
+	// as the host (abi.go). This comes before any host address is written
+	// into the plugin and long before any plugin code runs.
 	if err := checkABI(filename, relocBase, uintptr(loLoad), uintptr(hiLoad), dynsyms); err != nil {
 		return nil, err
 	}
@@ -299,6 +298,10 @@ func phdrPerms(flags elf.ProgFlag) uint8 {
 }
 
 const pageSize = 4096
+
+// inImage reports whether [v, v+n) lies within [lo, hi]. It does not
+// compute v+n, which a corrupt file can choose so that the sum wraps.
+func inImage(v, n, lo, hi uintptr) bool { return v >= lo && v <= hi && n <= hi-v }
 
 func pageDown(v uintptr) uintptr { return v &^ (pageSize - 1) }
 func pageUp(v uintptr) uintptr   { return (v + pageSize - 1) &^ (pageSize - 1) }

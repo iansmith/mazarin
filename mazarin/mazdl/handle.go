@@ -140,11 +140,10 @@ var modules = map[string]*Handle{}
 // in mazlink-patches/cmd/link/internal/ld/mazdl.go). So a name that
 // misses is a symbol the host does not have.
 //
-// This function used to retry a miss under the other spelling (plain
-// to ".abi0" and back). That binds a call to a body with the other
-// calling convention, which runs with garbled arguments and results; a
-// missing symbol must be an "unresolved symbol" error instead. No
-// import of any built plugin needed either retry.
+// A miss is never retried under the other spelling (plain to ".abi0" or
+// back): that would bind a call to a body with the other calling
+// convention, which runs with garbled arguments and results. A missing
+// symbol is an "unresolved symbol" error.
 func resolveImport(name string) (uintptr, bool) {
 	addr, ok := modules[hostSoname].exports[name]
 	return addr, ok
