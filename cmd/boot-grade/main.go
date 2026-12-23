@@ -23,8 +23,10 @@
 //     FAILURE; or
 //   - any line reports a crash: it starts with the Go runtime's `panic: ` or
 //     `fatal error: `, or holds the upper-case whole word PANIC or FATAL (the
-//     kernel and the shepherds print those). A program can crash after its
-//     checks have passed and print no FAIL line.
+//     kernel and the shepherds print those), or holds one of the kernel's own
+//     death reports: `[KILLED] shepherd PID=`, the arm64 exception dump
+//     `E:xx EL=n`, the amd64 fault dumps `F:<addr>@<rip>` and `KX=<rip>`. A
+//     program can crash after its checks have passed and print no FAIL line.
 //
 // The verdict lists missing markers, FAIL lines and crash lines separately.
 //
@@ -200,12 +202,29 @@ func hasWordFAIL(line string) bool { return failWord.MatchString(line) }
 
 // crashLine matches a line that reports a crash:
 //   - the Go runtime's `panic: ` or `fatal error: ` at the start of the line,
-//     which is where the runtime prints them; or
+//     which is where the runtime prints them;
 //   - the upper-case whole word PANIC or FATAL anywhere, which is how the
-//     kernel and the shepherds announce one (`[maildb] FATAL: ...`).
+//     kernel and the shepherds announce one (`[maildb] FATAL: ...`);
+//   - `[KILLED] shepherd PID=`, the kernel's line for a shepherd killed by a
+//     signal (PrintProcessDeathDiag, kmazarin/kmazarin/signal.go);
+//   - `E:xx EL=n`, the arm64 kernel's dump for an exception it cannot handle
+//     (exceptions_arm64.s: two upper-case hex digits of the exception class,
+//     then the exception level). It is written byte by byte with no newline
+//     first, so it may follow other text on its line and is matched anywhere;
+//   - `F:<16 hex>@<16 hex>` and `KX=<16 hex>`, the amd64 kernel's dumps for a
+//     page fault nobody handled and for a kernel jump to a user address
+//     (exceptions_amd64.s).
 //
-// Lower-case "panic" or "fatal" elsewhere in a line is not a crash.
-var crashLine = regexp.MustCompile(`^panic: |^fatal error: |\bPANIC\b|\bFATAL\b`)
+// Lower-case "panic" or "fatal" elsewhere in a line is not a crash. Neither
+// is a goroutine trace (`goroutine N [running]:`): the linux shepherd prints
+// one from debug.Stack() on boots that are otherwise good.
+//
+// The arm64 dump for a data abort nobody handled is `FAIL EL=n`; it holds
+// the word FAIL and is listed with the FAIL lines.
+var crashLine = regexp.MustCompile(`^panic: |^fatal error: |\bPANIC\b|\bFATAL\b` +
+	`|\[KILLED\] shepherd PID=` +
+	`|E:[0-9A-F]{2} EL=[0-3]` +
+	`|\bF:[0-9A-F]{16}@[0-9A-F]{16}|\bKX=[0-9A-F]{16}`)
 
 func isCrashLine(line string) bool { return crashLine.MatchString(line) }
 

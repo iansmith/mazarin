@@ -4,7 +4,9 @@
 # which the run-x86_64 task calls last. The boot fails when a marker below is
 # on no line of the log, when any line holds the upper-case word FAIL, or
 # when any line reports a crash (it starts with `panic: ` or `fatal error: `,
-# or holds the upper-case word PANIC or FATAL).
+# holds the upper-case word PANIC or FATAL, or is one of the kernel's death
+# reports such as `[KILLED] shepherd PID=` or `F:<addr>@<rip>`; the full list
+# is at the top of cmd/boot-grade/main.go).
 #
 # Format: one marker per line; blank lines and lines starting with '#' are
 # ignored. A marker is plain text that must appear inside one log line.
