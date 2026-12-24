@@ -161,8 +161,6 @@ func mustLinkExternal(ctxt *Link) (res bool, reason string) {
 		// relocs). mazlink fills those gaps internally. Fall through; the
 		// iscgo check above still forces external when cgo is actually
 		// present, so real cgo plugins keep working.
-		//
-		// See design/GO-PLUGIN-SPIKE.md for the three-gap analysis.
 	case BuildModeShared:
 		return true, "buildmode=shared"
 	}

@@ -5,8 +5,8 @@
 // Mazlink dlopen support.
 //
 // When -dlopen-host-packages=<policy> is passed, the linker converts every
-// symbol owned by a policy-listed Go package into an UNDEF dynamic import
-// (sym.SDYNIMPORT). Stock Go's linker infrastructure then routes:
+// function and writable variable owned by a policy-listed Go package into
+// an UNDEF dynamic import (sym.SDYNIMPORT). Stock Go's linker infrastructure then routes:
 //
 //   - function call sites (R_CALL / R_CALLARM64) through .plt (via addpltsym),
 //     which in turn emits R_*_JUMP_SLOT into .rela.plt and an UNDEF entry in
@@ -22,9 +22,6 @@
 // the symbol-rewrite pass that turns runtime/internal-runtime content into
 // host imports. No ELF or architecture code lives here — that's all stock
 // Go paths that activate when the symbol type is SDYNIMPORT.
-//
-// See design/MAZARIN-DLOPEN.md §2 (policy list), §3 (ABI contract), §4
-// (linker changes). This is Phase 2.
 
 package ld
 
@@ -82,9 +79,7 @@ const mazdlHostTag = "mazarin-host"
 //   - prefix (trailing /...): "internal/runtime/..." matches "internal/runtime",
 //     "internal/runtime/atomic", "internal/runtime/gc", etc.
 //
-// Matching is done on the Go import path (SymPkg()), not symbol name, so a
-// reflection/type symbol like "type:runtime.mspan" stays in the plugin unless
-// its owning package is itself on the list.
+// Matching is done on the Go import path (SymPkg()), not symbol name.
 type HostPolicy struct {
 	exact    map[string]bool // import path → true
 	prefixes []string        // includes the "internal/runtime/" trailing slash; matched with HasPrefix
@@ -191,17 +186,11 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 		if !hostPolicyRewritable(st) {
 			continue
 		}
-		// Don't flip hashed anonymous-type descriptors. `type:.<hash>` symbols
-		// are content-hashed names for types the plugin uses internally
-		// (interface method sets, closure envs, anon structs). They live in
-		// relro data and their hash is stable across compilation units, so
-		// the same type would mangle identically in the host and the plugin
-		// — BUT the host is free to not instantiate a type that the plugin
-		// happens to need, producing an unresolved dynsym at load time. Keep
-		// them local so the plugin's own copy fills its GOT/.rela.dyn slots
-		// directly (mazdl reloc code uses base + sym.Value whenever the
-		// dynsym entry's section is not SHN_UNDEF). Post-load, typelinks /
-		// itabs dedup unifies pointer identity against host types.
+		// Leave the compiler's "type:." helpers (type:.eq.*,
+		// type:.namedata.*, type:.importpath.*) in the plugin. Each
+		// compilation unit that needs one generates it, so the host
+		// may not have the one a plugin needs. Their names are not
+		// hashed yet: mangleTypeSym runs after this pass.
 		if name := ldr.SymName(i); strings.HasPrefix(name, "type:.") {
 			continue
 		}
@@ -368,16 +357,16 @@ func emitABIStamp(ctxt *Link, p *HostPolicy) {
 // that correspond to linker-generated metadata we don't own (Sxxx == 0, and
 // the pclntab/funcdata kinds which are owner-keyed).
 func hostPolicyRewritable(k sym.SymKind) bool {
-	// IsText() covers STEXT..STEXTEND; IsData() covers SNOPTRDATA..SNOPTRBSS
-	// (which includes SDATA, SRODATA, SBSS, STLSBSS, SGOFUNC, etc.). These are
-	// the kinds whose content would otherwise be emitted into the plugin image.
+	// Functions (STEXT..STEXTEND) and writable data
+	// (SNOPTRDATA..SNOPTRBSS). Read-only data, which includes type
+	// descriptors, is in neither range and stays in the plugin.
 	if k.IsText() || k.IsData() {
 		return true
 	}
 	return false
 }
 
-// emitHostExportsDynsym is Phase 3 of design/MAZARIN-DLOPEN.md: walk every
+// emitHostExportsDynsym walks every
 // loaded symbol, and for each DEFINED symbol whose owning Go package is on
 // the policy list, mark it as a dynamic cgo export. Stock Go's addexport()
 // pass (called from asmb) walks ctxt.dynexp and hands each entry to
@@ -398,7 +387,7 @@ func hostPolicyRewritable(k sym.SymKind) bool {
 // all). So a policy symbol is kept and exported whether or not the host
 // itself references it: a plugin may be the only caller. What a host
 // does not export is a policy package it never links, and the symbols
-// this function skips below: hashed type helpers, and every name that
+// this function skips below: the "type:." helpers, and every name that
 // contains ".func". That filter is meant for closures but also drops
 // ordinary functions such as runtime.funcline1. A host whose exports come
 // from .dynsym (the Linux smoke host) never offers those. Mazarin serves
@@ -433,11 +422,10 @@ func emitHostExportsDynsym(ctxt *Link, p *HostPolicy) (exported int) {
 			continue
 		}
 		name := ldr.SymName(i)
-		// Don't export hashed anonymous-type descriptors. Plugins keep their
-		// own local `type:.<hash>` copies (see rewriteHostSymsAsDynimport),
-		// so these would go unused by mazdl and only inflate dynsym.
-		// Note we do still export *named* types like `type:runtime.mspan` —
-		// only the mangled `type:.<b64hash>` form is skipped.
+		// Don't export the compiler's "type:." helpers: plugins keep
+		// their own (see rewriteHostSymsAsDynimport), so mazdl would
+		// never use these. Named type descriptors such as
+		// type:runtime.mspan are exported, as read-only data.
 		if strings.HasPrefix(name, "type:.") {
 			continue
 		}

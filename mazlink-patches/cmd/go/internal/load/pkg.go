@@ -2693,7 +2693,7 @@ func externalLinkingReason(s *modload.State, p *Package) (what string) {
 		// cmd/link fills the three gaps internally; plugin mode no longer
 		// requires cgo. If the user explicitly asks for external link via
 		// -ldflags=-linkmode=external, the ldflags loop below still catches
-		// that case. See design/GO-PLUGIN-SPIKE.md.
+		// that case.
 		if cfg.BuildBuildmode == "c-shared" {
 			// c-shared is still external-only under mazlink — we only
 			// changed the plugin path. c-shared would fall through here

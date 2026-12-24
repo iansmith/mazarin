@@ -231,7 +231,7 @@ vars:
   # Mazlink — patched cmd/link that emits plugin-shape ELF without cgo.
   # mazgo is the companion patched cmd/go that stops auto-importing runtime/cgo
   # for plugin mode. Both are built from the same patches tree and overlay.
-  # See design/GO-PLUGIN-SPIKE.md and mazlink-patches/README.md.
+  # See mazlink-patches/README.md.
   MAZLINK_PATCHES_DIR: mazlink-patches
   MAZLINK_OVERLAY_JSON: '{{.BUILD_DIR}}/mazlink-overlay.json'
   MAZLINK_BIN: bin/mazlink

@@ -1,45 +1,42 @@
 # mazlink-patches
 
-Source overlays for `mazlink`, our patched copy of `cmd/link` that emits
-plugin-shape ELF output without cgo or external linking.
+Source overlays for `mazlink`, our patched copy of `cmd/link`, and `mazgo`,
+our patched copy of `cmd/go`. Together they build Go plugins (`.maz`) with the
+internal linker, without cgo or an external linker.
 
 ## Layout
 
-Files in this tree mirror `$GOROOT/src/`. For example:
+Files under `cmd/` mirror `$GOROOT/src/`. For example
 
-```
-mazlink-patches/cmd/link/internal/ld/config.go
-```
+    mazlink-patches/cmd/link/internal/ld/config.go
 
-overlays:
+overlays
 
-```
-$GOROOT/src/cmd/link/internal/ld/config.go
-```
+    $GOROOT/src/cmd/link/internal/ld/config.go
 
-The `gen-overlay` tool walks this tree and emits a JSON overlay consumed by
-`go build -overlay=...`. An empty tree produces an empty overlay — an
-unpatched `bin/mazlink` identical to stock `link`.
+`ld/mazdl.go` has no stock counterpart: the overlay adds it. `policy/` is not
+overlaid; it holds the list of host-resident packages that the linker reads at
+link time.
 
 ## Build
 
-`bin/mazlink` is produced by the root Taskfile target `mazlink-build`,
-gated by `test -f bin/mazlink`. The target:
+The root Taskfile targets `mazlink-build` and `mazgo-build` run
+`gen-overlay -type mazlink` to write `build/mazlink-overlay.json`, then
+`go build -overlay=...` into `bin/mazlink` and `bin/mazgo`. Both are rebuilt
+when a file in this tree changes.
 
-1. Runs `gen-overlay -type mazlink` to produce `build/mazlink-overlay.json`.
-2. Runs `go build -overlay=build/mazlink-overlay.json -o bin/mazlink cmd/link`.
+## What the patches do
 
-## Scope
+- `-buildmode=plugin` works with `-linkmode=internal`, and `mazgo` no longer
+  pulls in `runtime/cgo` for it.
+- `-dlopen-host-packages=<policy>` makes a plugin: functions and writable
+  variables of the listed packages become imports, resolved against the host
+  when the plugin is loaded.
+- `-dlopen-host-exports=<policy>` makes a host: the listed packages are
+  exported for plugins to bind against.
+- A plugin gets an `.init_array` entry that registers its moduledata, and the
+  dynamic relocations `mazarin/mazdl` applies.
+- Host and plugin both carry an ABI stamp, which `mazdl` compares before it
+  binds a plugin.
 
-The design doc (`design/GO-PLUGIN-SPIKE.md`) identifies three gaps in the
-Go internal linker that we fill here:
-
-1. `.init_array` entry that calls `runtime.plugin_lastmoduleinit`.
-2. Runtime-symbol export to `.dynsym` with GLOBAL DEFAULT visibility.
-3. Full dynamic relocation coverage (JUMP_SLOT + TLS) for linux/arm64 and
-   linux/amd64.
-
-Plus gate removals in `config.go` to allow `BuildModePlugin` with the
-internal linker, and DCE pinning so the runtime surface survives.
-
-riscv64 is out of scope for Phase 1.
+The targets are linux/arm64 and linux/amd64.

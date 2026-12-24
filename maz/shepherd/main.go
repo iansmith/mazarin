@@ -12,7 +12,7 @@
 //
 // Shepherd.elf is built via mazgo + mazlink with -dlopen-host-exports so
 // its own dynsym publishes runtime.* / internal/runtime.* / internal/abi.*
-// for the plugin's PLT to resolve against. See design/MAZARIN-DLOPEN.md §9.
+// for the plugin's PLT to resolve against.
 package main
 
 import (

@@ -394,8 +394,7 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 
 		if target.IsElf() && targType == sym.SDYNIMPORT &&
 			ldr.SymDynimplib(targ) == "mazarin-host" {
-			// mazlink option A (design/MAZARIN-DLOPEN.md §3 "Host-policy
-			// funcvals"): the target is a host-policy symbol that
+			// mazlink: the target is a host-policy symbol that
 			// rewriteHostSymsAsDynimport flipped to SDYNIMPORT. Its body
 			// was stripped and it has no address in the plugin image, so
 			// emitting R_X86_64_RELATIVE with addend=addr(targ) would
