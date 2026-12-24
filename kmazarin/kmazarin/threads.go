@@ -537,8 +537,8 @@ func (t *Thread) Id() int32 {
 }
 
 // threadLookupByTID does a direct linear scan of the backing arrays to find a thread by TID.
-// This avoids the generic StaticList.FindByIdAll which uses an indirect Id() call
-// that adds 48 bytes to the nosplit stack chain.
+// It includes the reserved slots, and it makes no indirect Id() call, which
+// would add 48 bytes to the nosplit stack chain.
 //
 //go:nosplit
 func threadLookupByTID(tid int32) *Thread {
@@ -3619,7 +3619,7 @@ func ThreadWakeSleeper(sf *SchedulerFunc, tidParam uintptr) {
 	savedDAIF := sf.DisableAndSaveDAIF()
 	schedulerLock.Lock()
 
-	// Find thread by TID - use FindByIdAll to include kernel threads
+	// Find thread by TID, kernel threads included
 	t := threadLookupByTID(int32(tid))
 	if t == nil {
 		schedulerLock.Unlock()

@@ -97,23 +97,6 @@ func (l *StaticList[P, E]) ReservedEmpty(index int) bool {
 // Panics if capacity exceeded.
 //go:nosplit
 func (l *StaticList[P, E]) Allocate() (int, P) {
-	// Debug: check if len is returning wrong value
-	capacity := len(l.InUse)
-	usedCount := 0
-	for i := l.reserved; i < capacity; i++ {
-		if l.InUse[i] {
-			usedCount++
-		}
-	}
-
-	// If we're about to panic, print diagnostic info first
-	availableSlots := capacity - l.reserved
-	if usedCount >= availableSlots {
-		// Can't use console here, would cause import cycle
-		// Just panic with more info
-		_ = usedCount // Use the variable
-	}
-
 	for i := l.reserved; i < len(l.InUse); i++ {
 		if !l.InUse[i] {
 			l.InUse[i] = true
@@ -142,28 +125,9 @@ func (l *StaticList[P, E]) Contains(id int32) bool {
 // FindById returns pointer to element with matching ID, or nil if not found.
 // Only searches non-reserved slots.
 // ⚠️  WARNING: Returns pointer to LIVE internal data!
-// Implements Finder[P] interface.
 //go:nosplit
 func (l *StaticList[P, E]) FindById(id int32) P {
 	for i := l.reserved; i < len(l.InUse); i++ {
-		if l.InUse[i] {
-			p := P(&l.Data[i]) // Get pointer - no copy
-			if p.Id() == id {  // Call on pointer receiver
-				return p
-			}
-		}
-	}
-	return nil
-}
-
-// FindByIdAll returns pointer to element with matching ID, searching ALL slots.
-// Unlike FindById, this includes reserved slots.
-// Use this when you need to find threads/elements that may be in reserved slots.
-// ⚠️  WARNING: Returns pointer to LIVE internal data!
-//
-//go:nosplit
-func (l *StaticList[P, E]) FindByIdAll(id int32) P {
-	for i := 0; i < len(l.InUse); i++ {
 		if l.InUse[i] {
 			p := P(&l.Data[i]) // Get pointer - no copy
 			if p.Id() == id {  // Call on pointer receiver
@@ -245,7 +209,6 @@ func (l *StaticList[P, E]) Release(index int) {
 }
 
 // Size returns count of in-use elements.
-// Implements Sizer interface.
 //go:nosplit
 func (l *StaticList[P, E]) Size() int {
 	return l.count
