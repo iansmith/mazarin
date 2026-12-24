@@ -142,6 +142,24 @@ A test stage that waits for something that never comes prints
 run. The limits are sized for emulated boots (60 s and more), so in a
 `TIMEOUT=45` run a hang shows as a missing PASS line first.
 
+**No default boot calls a paid service.** One test program does:
+`sophie` asks the Anthropic API one question per boot. It is on the disk
+image but is launched only when the image is built with `EXTERNAL=1`,
+which appends `config/startup-external.toml` to the image's startup
+list:
+
+```bash
+EXTERNAL=1 $GO tool task all                       # build both images with sophie launched
+EXTERNAL=1 TIMEOUT=45 $GO tool task run-arm64-hvf  # the same for one run
+$GO tool task all                                  # back to the default: the images are rebuilt without it
+```
+
+`sophie` needs the key file
+`sophie/secrets/anthropic/claude-api-key.toml`, which is not in the
+repository; without it an `EXTERNAL=1` boot prints `[sophie] SKIP`. It
+has no line in `config/boot-markers.<arch>.txt`, so its PASS is not
+required, but its `FAIL` line fails the boot like any other.
+
 A QEMU window opens, shows the UEFI splash, then mazarin's kernel
 boots and rachel (the window manager) starts compositing application
 windows. Within a few seconds the mail app comes up -- a real message

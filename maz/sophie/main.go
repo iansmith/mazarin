@@ -8,6 +8,10 @@
 // [sophie] PASS or [sophie] FAIL on a single line, or [sophie] SKIP when the
 // disk image has no API key file.
 //
+// sophie calls a paid external service, so it is not in the default startup
+// lists. It is launched only from an image built with EXTERNAL=1 (see
+// config/startup-external.toml and site/quickstart.md).
+//
 // The whole exchange runs under one time limit (maz/internal/teststage). The
 // reads on the connection have none of their own: netConn.SetDeadline does
 // nothing, and claude.Ask sets no limit. A server that stops answering ends

@@ -1,0 +1,18 @@
+# startup-external.toml — test programs that call a paid external service.
+#
+# NOT part of a default build. `EXTERNAL=1 go tool task all` (or EXTERNAL=1
+# with a run target) appends this file to the startup.toml of both disk
+# images; without EXTERNAL=1 nothing here is launched and a boot makes no
+# such call. It is one file for both architectures, so the entries are not
+# kept twice. See site/quickstart.md.
+#
+# MAZ-43 boot-time smoke for end-to-end HTTPS+JSON connectivity to
+# api.anthropic.com via mazarin's network stack. Asks Claude one question
+# and asserts "Washington" in the response: each boot is one paid API call.
+# It needs the key file sophie/secrets/anthropic/claude-api-key.toml, which
+# is not in the repository; without it sophie prints `[sophie] SKIP`.
+# sophie owns its own TLS path; moving it onto mazarin/httpclient is MAZ-48.
+
+[[shepherd]]
+name = "sophie"
+path = "/sophie.maz"

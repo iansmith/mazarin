@@ -31,7 +31,7 @@ tasks:
       - '{{.GO}} tool go-echo "sophie.maz ready at {{.SOPHIE_MAZ}}"'
 
   amd64:
-    desc: Build sophie.maz for x86_64 via mazgo (target defined for pattern parity; not gated by MAZ-43)
+    desc: Build sophie.maz for x86_64 via mazgo (on the disk image; launched only when built with EXTERNAL=1)
     run: once
     deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:

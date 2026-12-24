@@ -5,6 +5,11 @@
 # change a PASS line it prints, change that list too.
 # NOTE: linux and rachel are launched explicitly by fs in bootSequence
 # (linux first, then rachel) before this config is read.
+#
+# Nothing launched from this file calls a paid external service. The one
+# program that does (sophie, the Anthropic API) is in
+# config/startup-external.toml, which the disk task appends to this file only
+# when the image is built with EXTERNAL=1.
 
 #[[shepherd]]
 #name = "sievetest"
@@ -37,6 +42,9 @@ path = "/net.elf"
 # the pipe2, chdir, FP-register, scheduler, NetIPC, rollback, block/wake and
 # console stages. Its hand-over stages use test-fixture-http (below) as the
 # receiving side and wait for it.
+# Two of its stages (realTcpExample, httpsExample) fetch example.com through
+# QEMU's user network. They stay in the default boot (decided on MAZ-276):
+# they are free, and they are the only stages that cross the network device.
 [[shepherd]]
 name = "xfertest"
 path = "/xfertest.maz"
@@ -90,18 +98,10 @@ path = "/sharetest.maz"
 name = "shareprobe"
 path = "/shareprobe.maz"
 
-# MAZ-43 boot-time smoke for end-to-end HTTPS+JSON connectivity to
-# api.anthropic.com via mazarin's network stack. Asks Claude one
-# question and asserts "Washington" in the response.
-[[shepherd]]
-name = "sophie"
-path = "/sophie.maz"
-
 # MAZ-49 HTTP/1.1 + TLS protocol shepherd. Owns x509, the CA bundle, and
-# the wire framing; consumers call in via mazarin/httpclient. Phase one
-# (item 2 of the plan) boots and registers; the Do handler lands in
-# item 7. Currently coexists with sophie's fat-client TLS path; sophie's
-# refactor onto httpclient lives in MAZ-48.
+# the wire framing; consumers call in via mazarin/httpclient (xfertest's
+# httpsExample stage does). sophie does not use it yet: it has its own TLS
+# path, and its move onto httpclient is MAZ-48.
 [[shepherd]]
 name = "protocol-http"
 path = "/protocol-http.maz"

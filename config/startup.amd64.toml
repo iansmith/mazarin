@@ -5,6 +5,9 @@
 # change a PASS line it prints, change that list too.
 # NOTE: linux and rachel are launched explicitly by fs in bootSequence
 # (linux first, then rachel) before this config is read.
+#
+# Nothing launched from this file calls a paid external service; see the note
+# in config/startup.arm64.toml and config/startup-external.toml.
 
 #[[shepherd]]
 #name = "sievetest"
@@ -34,18 +37,10 @@ path = "/net.elf"
 name = "forkexectest"
 path = "/forkexectest.elf"
 
-# MAZ-43 boot-time smoke for end-to-end HTTPS+JSON connectivity to
-# api.anthropic.com via mazarin's network stack. Asks Claude one
-# question and asserts "Washington" in the response. amd64 entry
-# defined for pattern parity; not gated by MAZ-43's acceptance.
 # MAZ-50: transfertest + transferprobe entries are arm64-only — the amd64
 # disk doesn't bundle the binaries (matching the xfertest convention:
 # "defined Taskfile target, no startup.amd64.toml entry until bundled").
 # See config/startup.arm64.toml for the gated entries.
-
-[[shepherd]]
-name = "sophie"
-path = "/sophie.maz"
 
 [[shepherd]]
 name = "protocol-http"
