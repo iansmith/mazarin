@@ -82,13 +82,13 @@ var blockISRBase uintptr
 // net.NetIRQTopHalf() (deferred drain via RxPending flag). MAZ-28 step 2
 // caches the full set of pointers needed for the inline RX drain +
 // CQE-push path: ISR ack, RX engine for PopUsedNoFree, device pointer
-// for RxIRQTimestamps writeback.
+// for the TxTagByDescIdx lookup.
 var (
 	netIRQNum      uint32
 	netISRBase     uintptr // ISR register VA for ack
 	netRxEnginePtr uintptr // *virtio.Engine stored as uintptr (nosplit-safe)
 	netTxEnginePtr uintptr // *virtio.Engine stored as uintptr (TX completions)
-	netDevicePtr   uintptr // *net.VirtIONetDevice stored as uintptr (for RxIRQTimestamps writeback)
+	netDevicePtr   uintptr // *net.VirtIONetDevice stored as uintptr (for TxTagByDescIdx)
 )
 
 // Net IRQ debug counters — bumped from nosplit top-half.
@@ -155,7 +155,7 @@ func SetBlockIRQ(irqNum uint32, isrBase uintptr, enginePtr uintptr, sidecarFreeP
 }
 
 // SetNetIRQ registers the net device's IRQ number and the pointers the
-// top-half RX drain needs (ISR ack, RX engine, device for timestamps).
+// top-half drain needs (ISR ack, RX and TX engines, device).
 // MAZ-28 step 2: extended from MAZ-26's single-arg form.
 func SetNetIRQ(irqNum uint32, isrBase uintptr, rxEnginePtr uintptr, txEnginePtr uintptr, devicePtr uintptr) {
 	netIRQNum = irqNum

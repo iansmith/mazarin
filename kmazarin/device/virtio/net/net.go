@@ -43,14 +43,6 @@ type VirtIONetDevice struct {
 	// IRQNum is the assigned IRQ vector (0 if MSI-X setup failed).
 	IRQNum uint32
 
-	// RxIRQTimestamps records the IRQ-arrival timestamp (ticks of the
-	// platform timer) per RX descriptor slot. The IRQ top-half writes
-	// it; net.elf reads it via SyscallNetReadRxLatencyUs after
-	// dequeuing the corresponding CQE. Race accepted (kernel may
-	// overwrite a slot before userspace reads it under back-to-back
-	// IRQs on the same slot).
-	RxIRQTimestamps [netQueueSize]uint64
-
 	// TxTagByDescIdx maps a TX descriptor head index → the caller's
 	// txTag. Written by the IOUringOpNetSubmitTx handler at submit
 	// time, read by the IRQ top-half on TX completion to encode the
