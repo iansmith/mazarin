@@ -129,11 +129,17 @@ reports listed at the top of `cmd/boot-grade/main.go`), or if a PASS line listed
 in `config/boot-markers.<arch>.txt` is missing. The default 5 seconds is
 too short for the boot tests to finish, so a 5-second run always
 grades as failed; use `TIMEOUT=45` with `run-arm64-hvf` (more on a
-busy host) and `TIMEOUT=100` with `run-x86_64` for a real grade.
-`run-arm64` emulates the CPU and needs far longer than 45 seconds; how
-long has not been measured. On x86_64 the real grade is a failing one
-today: forkexectest's fork/exec stages fail there with "function not
-implemented" (MAZ-157).
+busy host) for a real grade. `run-arm64` and `run-x86_64` emulate the
+CPU and need far longer. Measured on a Linux host that emulates both,
+with five boots running at once: the last ARM64 test line came 130 to
+155 s after QEMU started and the last x86_64 one after about 210 s, so
+`TIMEOUT=240` and `TIMEOUT=300`. (`TIMEOUT=100` was enough for
+`run-x86_64` on a Mac when the x86_64 image held one test program; it
+now holds the same ones as ARM64, and that has not been timed on a Mac.)
+On x86_64 the real grade is a failing one today, for two kernel gaps
+that `config/boot-markers.amd64.txt` describes: forkexectest's fork/exec
+stages fail with "function not implemented" (MAZ-157), and two
+`[fpregs]` cases fail because the x86_64 kernel does not save MXCSR.
 A `TIMEOUT=0` run is not graded: it ends when you stop it, not when the
 tests are done, and the task says so in its last line.
 
