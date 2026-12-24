@@ -241,14 +241,13 @@ func SyscallIOUringEnter(arg0, arg1, arg2, arg3, _, _ uint64) int64 {
 				}
 
 				// Submit to VirtIO engine.
-				tag, err := dev.DoBlockIOSubmit(uint32(requestType), sqe.Off, pa, uint32(totalBytes))
+				tag, sidecarSlot, err := dev.DoBlockIOSubmit(uint32(requestType), sqe.Off, pa, uint32(totalBytes))
 				if err != nil {
 					klog.Errf("[IOUring] submit failed\n")
 					return -5 // EIO
 				}
 
 				// Store per-tag metadata for IRQ top-half.
-				sidecarSlot := dev.SubmittedSidecar()
 				dataKernelVA := pa + constants.KernelVAOffset
 				if sqe.Opcode == iouring.IOUringOpWrite {
 					dataKernelVA = 0

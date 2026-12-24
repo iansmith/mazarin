@@ -33,9 +33,6 @@ type VirtIOBlockDevice struct {
 
 	// Interrupt-driven I/O
 	IRQNum uint32 // Assigned IRQ number (0 = no interrupts)
-
-	// Sidecar slot of the latest DoBlockIOSubmit.
-	submittedSidecar virtio.SidecarSlot
 }
 
 // Global device instance
@@ -247,11 +244,6 @@ func GetISRBase() uintptr {
 // without importing this package in nosplit top-half code).
 func GetEnginePtr() uintptr {
 	return uintptr(unsafe.Pointer(&virtioBlockDevice.Eng))
-}
-
-// SubmittedSidecar returns the sidecar slot of the latest DoBlockIOSubmit.
-func (d *VirtIOBlockDevice) SubmittedSidecar() virtio.SidecarSlot {
-	return d.submittedSidecar
 }
 
 // GetSidecarFreeBitsPtr returns a pointer to the sidecar pool's FreeBits

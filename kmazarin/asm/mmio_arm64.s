@@ -140,8 +140,3 @@ loop_inval:
 
 	DSB	$15			// Ensure invalidate completes (DSB SY)
 	RET
-
-// Hlt()
-// No-op on ARM64 (HLT is an x86_64 instruction)
-TEXT ·Hlt(SB), NOSPLIT, $0-0
-	RET

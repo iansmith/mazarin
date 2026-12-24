@@ -125,7 +125,7 @@ func SyscallBlockSubmit(arg0, arg1, arg2, arg3, arg4, _ uint64) int64 {
 	}
 
 	// Submit via engine. pa is the page-aligned PA from the DMA pool.
-	tag, err := dev.DoBlockIOSubmit(requestType, startLBA, pa, uint32(totalBytes))
+	tag, sidecarSlot, err := dev.DoBlockIOSubmit(requestType, startLBA, pa, uint32(totalBytes))
 	if err != nil {
 		atomic.AddInt32(&clump.InFlight, -1)
 		klog.Errf("[BlockSubmit] submit failed: %v\n", err)
@@ -134,7 +134,6 @@ func SyscallBlockSubmit(arg0, arg1, arg2, arg3, arg4, _ uint64) int64 {
 
 	// Store per-tag metadata for the top-half completion handler.
 	// sidecarStatusVA: VA of the status byte in the sidecar slot.
-	sidecarSlot := dev.SubmittedSidecar()
 	dataKernelVA := pa + constants.KernelVAOffset
 	if requestType == block.VIRTIO_BLK_T_OUT {
 		dataKernelVA = 0 // No cache invalidate needed for writes

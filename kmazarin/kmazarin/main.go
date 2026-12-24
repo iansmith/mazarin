@@ -517,8 +517,8 @@ func simpleMain() {
 	}
 	gpu.SetFramebufferMaxBytes(uint32(kernelCfg.FramebufferMaxMB) * 1024 * 1024)
 
-	// Initialize VirtIO GPU BEFORE switching exception vectors. GPU init
-	// polls, so it needs no IRQs.
+	// Initialize VirtIO GPU before switching exception vectors. It polls, so it
+	// needs no IRQs; its page faults go to diplomat's handler until SetVBAR.
 	initVirtIOGPU()
 
 	// CRITICAL: Set VBAR_EL1 to point to kmazarin's exception vector table
@@ -551,7 +551,8 @@ func simpleMain() {
 	initVirtIOInputDevices()
 
 	// Initialize VirtIO block device. Init() configures MSI-X for it.
-	if !block.Init() {
+	blockReady := block.Init()
+	if !blockReady {
 		klog.Errf("[Main] VirtIO Block init failed (no device found?)\n")
 	} else {
 		klog.Logf("[Main] VirtIO Block init OK, IRQ=%d\n", uint64(block.GetIRQNum()))
@@ -574,7 +575,7 @@ func simpleMain() {
 
 	// Wire up block device IRQ: register with top-half dispatcher and
 	// enable at the interrupt controller so interrupts reach the CPU.
-	if irq := block.GetIRQNum(); irq != 0 {
+	if irq := block.GetIRQNum(); blockReady && irq != 0 {
 		SetBlockIRQ(irq, block.GetISRBase(), block.GetEnginePtr(), block.GetSidecarFreeBitsPtr())
 		enableMSIXDeviceIRQ(irq)
 	}

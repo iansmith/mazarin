@@ -78,10 +78,3 @@ TEXT ·CleanDCacheRange(SB), NOSPLIT, $0-16
 TEXT ·InvalidateDCacheRange(SB), NOSPLIT, $0-16
 	MFENCE
 	RET
-
-// Hlt()
-// Halt the CPU until the next interrupt fires.
-// REQUIRES: IF=1 (caller must have enabled interrupts).
-TEXT ·Hlt(SB), NOSPLIT, $0-0
-	HLT
-	RET

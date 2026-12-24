@@ -15,7 +15,8 @@ const (
 )
 
 // DoBlockIOSubmit sets up descriptors and submits a block I/O request.
-// Returns the head descriptor index, or 0xFFFF on error.
+// Returns the head descriptor index (0xFFFF on error) and the sidecar slot that
+// holds the request's header and status. The IRQ top-half releases the slot.
 // Does NOT notify the device — the caller must call Eng.Notify() after
 // submitting one or more requests (allows batching multiple submits with
 // a single notify). The completion is handled by the IRQ top-half.
@@ -27,7 +28,7 @@ const (
 // d.BlockSizeBytes (single-sector I/O).
 //
 //go:nosplit
-func (d *VirtIOBlockDevice) DoBlockIOSubmit(requestType uint32, lba uint64, dataPA uintptr, dataLen uint32) (uint16, error) {
+func (d *VirtIOBlockDevice) DoBlockIOSubmit(requestType uint32, lba uint64, dataPA uintptr, dataLen uint32) (uint16, virtio.SidecarSlot, error) {
 	// Default dataLen to single-sector size when not specified
 	if dataLen == 0 {
 		dataLen = d.BlockSizeBytes
@@ -37,9 +38,8 @@ func (d *VirtIOBlockDevice) DoBlockIOSubmit(requestType uint32, lba uint64, data
 	slot, ok := d.Sidecars.Alloc()
 	if !ok {
 		klog.Errf("[VirtIO Block] ERROR: No sidecar slots available\n")
-		return 0xFFFF, ErrNoDescriptors
+		return 0xFFFF, virtio.SidecarSlot{}, ErrNoDescriptors
 	}
-	d.submittedSidecar = slot
 
 	// Write request header into sidecar slot
 	reqPtr := (*VirtIOBlockReq)(unsafe.Pointer(slot.VA + sidecarReqOffset))
@@ -71,10 +71,10 @@ func (d *VirtIOBlockDevice) DoBlockIOSubmit(requestType uint32, lba uint64, data
 	if tag == virtio.InvalidIOTag {
 		klog.Errf("[VirtIO Block] ERROR: Engine submit failed (no free descriptors)\n")
 		d.Sidecars.Release(slot)
-		return 0xFFFF, ErrNoDescriptors
+		return 0xFFFF, virtio.SidecarSlot{}, ErrNoDescriptors
 	}
 
-	return uint16(tag), nil
+	return uint16(tag), slot, nil
 }
 
 // ErrNoDescriptors is returned when no sidecar slot or descriptor is free.

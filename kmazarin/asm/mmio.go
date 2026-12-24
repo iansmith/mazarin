@@ -93,9 +93,3 @@ func CleanDCacheRange(start uintptr, size uintptr)
 //
 //go:nosplit
 func InvalidateDCacheRange(start uintptr, size uintptr)
-
-// Hlt executes the HLT instruction (x86_64) or a no-op on ARM64/RISC-V.
-// Halts the vCPU until an interrupt fires.
-//
-//go:nosplit
-func Hlt()
