@@ -14,8 +14,6 @@ package mazhost
 
 import (
 	"fmt"
-	"runtime"
-	"time"
 
 	merror "mazzy/mazarin/error"
 	"mazzy/mazarin/fsclient"
@@ -23,24 +21,24 @@ import (
 )
 
 // LoadMazBootstrap loads a .maz module and returns (MazarinMain, MazarinShepherd-addr).
-// The fc must already be connected. The shepherd argument is unused (historical API);
-// the caller is responsible for invoking MazarinShepherd with its own injector by
-// constructing a funcval from the returned second return value.
+// The fc must already be connected. The caller is responsible for invoking
+// MazarinShepherd with its own injector by constructing a funcval from the
+// returned address.
 //
 // On success, returns a func() that the caller should run as a goroutine.
-func LoadMazBootstrap(fc fsclient.FSClient, filename string, _ any) (func(), uintptr, *merror.Error) {
+func LoadMazBootstrap(fc fsclient.FSClient, filename string) (func(), uintptr, *merror.Error) {
 	return loadMazInternal(fc, filename)
 }
 
 // LaunchMaz loads a .maz module by name and runs its MazarinMain in a new
-// goroutine with a pre-grown stack. fc must already be connected.
+// goroutine. fc must already be connected.
 func LaunchMaz(fc fsclient.FSClient, name string) {
 	path := "/" + name + ".maz"
 	mazMain, _, err := loadMazInternal(fc, path)
 	if err != nil {
 		panic(fmt.Sprintf("[mazhost] LaunchMaz(%q) failed: %v", name, err))
 	}
-	go runWithLargeStack(mazMain)
+	go mazMain()
 }
 
 // RingInfo describes a uring ring passed from the generic shepherd to the
@@ -93,29 +91,6 @@ func (s *ShepherdInit) GetArgs() []string { return s.Args }
 // fs only allows one connection per SID.
 var HostFSClient fsclient.FSClient
 
-// RunMaz runs an already-loaded .maz func on a pre-grown stack.
-func RunMaz(fn func()) {
-	runWithLargeStack(fn)
-}
-
-// runWithLargeStack allocates a 256KB stack frame before calling fn,
-// preventing .maz code from hitting its broken morestack (which hangs
-// forever due to uninitialized runtime globals in the PIE binary).
-// The buffer is kept alive across fn() so GC's shrinkstack doesn't
-// shrink the goroutine stack while .maz code is running.
-//
-//go:noinline
-func runWithLargeStack(fn func()) {
-	var buf [262144]byte
-	buf[0] = 1
-	buf[len(buf)-1] = 1
-	if buf[131072] != 0 {
-		panic("unreachable")
-	}
-	fn()
-	runtime.KeepAlive(&buf)
-}
-
 // loadMazInternal is the private implementation shared by LoadMazBootstrap and
 // LaunchMaz. Flow:
 //
@@ -131,7 +106,6 @@ func loadMazInternal(fc fsclient.FSClient, filename string) (func(), uintptr, *m
 		return nil, 0, merror.ErrInvalidELF.Wrap(fmt.Sprintf("%s: RegisterHost: %v", filename, err))
 	}
 
-	tRead := time.Now()
 	data, err := fc.ReadFile(filename)
 	if err != nil {
 		return nil, 0, merror.ErrFileNotFound.Wrap(fmt.Sprintf("%s: %v", filename, err))
@@ -139,19 +113,11 @@ func loadMazInternal(fc fsclient.FSClient, filename string) (func(), uintptr, *m
 	if len(data) == 0 {
 		return nil, 0, merror.ErrFileNotFound.Wrap(fmt.Sprintf("%s: ReadFile returned 0 bytes", filename))
 	}
-	dRead := time.Since(tRead)
 
-	tOpen := time.Now()
 	h, err := mazdl.OpenBytes(filename, data)
 	if err != nil {
 		return nil, 0, merror.ErrInvalidELF.Wrap(fmt.Sprintf("%s: OpenBytes: %v", filename, err))
 	}
-	dOpen := time.Since(tOpen)
-	// PERF instrumentation: split .maz load into IPC-read vs relocate phases to
-	// locate the ~30s boot stall. Times are captured before printing, so print
-	// latency does not skew them.
-	fmt.Printf("[mazhost] %s: ReadFile=%dms (%d bytes) OpenBytes=%dms\n",
-		filename, dRead.Milliseconds(), len(data), dOpen.Milliseconds())
 
 	entryAddr, err := h.Sym("MazarinMain")
 	if err != nil {

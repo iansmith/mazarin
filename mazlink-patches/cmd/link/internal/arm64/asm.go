@@ -444,8 +444,7 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 
 		if target.IsElf() && targType == sym.SDYNIMPORT &&
 			ldr.SymDynimplib(targ) == "mazarin-host" {
-			// mazlink option A (design/MAZARIN-DLOPEN.md §3 "Host-policy
-			// funcvals"): the target is a host-policy symbol that
+			// mazlink: the target is a host-policy symbol that
 			// rewriteHostSymsAsDynimport flipped to SDYNIMPORT. Its body
 			// was stripped and it has no address in the plugin image, so
 			// emitting R_AARCH64_RELATIVE with addend=addr(targ) would
@@ -485,21 +484,6 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 				elf.R_INFO(uint32(ldr.SymDynid(targ)), uint32(elf.R_AARCH64_GLOB_DAT)))
 			rela.AddUint64(target.Arch, uint64(r.Add()))
 			return true
-		}
-
-		if *ld.FlagDlopenHostExports != "" && !target.IsPIE() && targType != sym.SDYNIMPORT {
-			// mazlink: a -dlopen-host-exports host is a fixed-address
-			// executable (ET_EXEC). dynrelocsym sends every one of
-			// its relocations here so that the GOT cases above can
-			// rewrite what -dynlink emitted, and this R_ADDR would
-			// fall into the block below and get an R_AARCH64_RELATIVE,
-			// as in a PIE. Nothing may apply that relocation: the
-			// address is final and relocsym writes it. The Mazarin
-			// kernel applies none, so there the entries were dead
-			// weight (760 KB in shepherd.elf), but ld.so does apply
-			// them, to read-only memory, and a host run on Linux by
-			// the smoke test died in the dynamic loader (MAZ-258).
-			return false
 		}
 
 		if target.IsElf() {
@@ -559,18 +543,16 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		// flow handle both cases: SDYNIMPORT → SHN_UNDEF dynsym entry,
 		// defined local → shndx=1 dynsym entry with the local address.
 		// mazlink: host mode (-dlopen-host-exports, BuildModeExe) also emits
-		// GOTPCREL when built with -gcflags=-dynlink. The host has no dynamic
-		// linker at runtime, so fill the GOT slot statically (reloc type 0).
+		// GOTPCREL when built with -gcflags=-dynlink.
 		if r.Add() != 0 {
 			ldr.Errorf(s, "R_ARM64_GOTPCREL with non-zero addend (%v)", r.Add())
 		}
 		// Pick the right GOT-slot relocation policy:
-		//   - Host (-dlopen-host-exports): static R_ADDR fill — the shepherd
-		//     binary has no dynamic linker at runtime, so the linker writes
-		//     the absolute address into the slot.
+		//   - Host (-dlopen-host-exports): static R_ADDR fill — a host is
+		//     linked at a fixed address, so the linker writes the absolute
+		//     address into the slot and no dynamic relocation is needed.
 		//   - Other ELF (plugin / PIE / -dynlink): GLOB_DAT — a dynamic linker
-		//     resolves the slot at load time. Same as stock Go and unchanged
-		//     from mazlink pre-Gap-2.
+		//     resolves the slot at load time. Same as stock Go.
 		//   - Non-ELF: stock fallback (reloc type 0).
 		switch {
 		case target.IsElf() && *ld.FlagDlopenHostExports != "":
@@ -609,7 +591,7 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		// A shared object cannot turn TLS_IE into TLS_LE (its TP offset is
 		// not known at link time), so the only correct output is a GOT
 		// slot with an R_AARCH64_TLS_TPREL64 dynamic relocation, and mazdl
-		// (mazarin/mazdl/reloc_arm64.go) does not apply TLS relocations.
+		// (mazarin/mazdl/reloc.go) does not apply TLS relocations.
 		// Go code never needs one on arm64 (g lives in a register); only
 		// assembly that reads runtime.tls_g would. Stock archreloc would
 		// also stop here, but with a log.Fatal that does not say why.

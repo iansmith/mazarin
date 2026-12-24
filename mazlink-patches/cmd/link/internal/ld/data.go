@@ -1022,17 +1022,14 @@ func dynrelocsym(ctxt *Link, s loader.Sym) {
 			}
 			continue
 		}
-		// mazlink: host with -dlopen-host-exports compiled with -gcflags=-dynlink
-		// emits GOT-based relocs (R_ARM64_GOTPCREL / R_GOTPCREL) for cross-TU
-		// references the same way plugin builds do. The host has no dynamic
-		// linker at runtime, so we still route through Adddynrel to give the
-		// arch-specific handler a chance to allocate static GOT slots and rewrite
-		// the relocs into R_ARM64_GOT / R_PCREL form. The GOT slots themselves
-		// are filled at link time with the target's static address via
-		// AddGotSymStatic (R_ADDR), which the linker's relocsym pass resolves.
-		// See the arch Adddynrel changes — host gets AddGotSymStatic, plugin
-		// gets AddGotSym + R_*_GLOB_DAT.
-		if *flagDlopenHostExports != "" && ctxt.LinkMode == LinkInternal {
+		// mazlink: a -dlopen-host-exports host is compiled with
+		// -dynlink, so it reaches even its own symbols through the GOT.
+		// The arch Adddynrel allocates a slot for each of those GOTPCREL
+		// relocations and fills it at link time (AddGotSymStatic), so the
+		// slot needs no dynamic relocation. A host has no other use for
+		// Adddynrel, and its other relocations stay as they are.
+		if *flagDlopenHostExports != "" && ctxt.LinkMode == LinkInternal &&
+			(r.Type() == objabi.R_GOTPCREL || r.Type() == objabi.R_ARM64_GOTPCREL) {
 			thearch.Adddynrel(target, ldr, syms, s, r, ri)
 			continue
 		}

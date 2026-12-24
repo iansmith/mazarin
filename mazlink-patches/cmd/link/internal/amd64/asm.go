@@ -121,25 +121,16 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		objabi.ElfRelocOffset + objabi.RelocType(elf.R_X86_64_REX_GOTPCRELX):
 		su := ldr.MakeSymbolUpdater(s)
 		if targType != sym.SDYNIMPORT {
-			// mazlink: plugin+internal depends on GOT indirection for the
-			// double-deref pattern emitted by -dynlink code. The compiler
-			// emits `movq sym@GOTPCREL(%rip), %reg; movq (%reg), ...` for
-			// -dynlink plugin globals; rewriting MOVQ→LEAQ here collapses
-			// the two derefs into one and crashes runtime.addmoduledata.
-			// Always fall through to AddGotSym with GLOB_DAT so dlopen
-			// fills the GOT entry with the symbol address at load time.
-			if !(target.IsPlugin() && target.IsInternal()) {
-				// have symbol
-				sData := ldr.Data(s)
-				if r.Off() >= 2 && sData[r.Off()-2] == 0x8b {
-					su.MakeWritable()
-					// turn MOVQ of GOT entry into LEAQ of symbol itself
-					writeableData := su.Data()
-					writeableData[r.Off()-2] = 0x8d
-					su.SetRelocType(rIdx, objabi.R_PCREL)
-					su.SetRelocAdd(rIdx, r.Add()+4)
-					return true
-				}
+			// have symbol
+			sData := ldr.Data(s)
+			if r.Off() >= 2 && sData[r.Off()-2] == 0x8b {
+				su.MakeWritable()
+				// turn MOVQ of GOT entry into LEAQ of symbol itself
+				writeableData := su.Data()
+				writeableData[r.Off()-2] = 0x8d
+				su.SetRelocType(rIdx, objabi.R_PCREL)
+				su.SetRelocAdd(rIdx, r.Add()+4)
+				return true
 			}
 		}
 
@@ -403,8 +394,7 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 
 		if target.IsElf() && targType == sym.SDYNIMPORT &&
 			ldr.SymDynimplib(targ) == "mazarin-host" {
-			// mazlink option A (design/MAZARIN-DLOPEN.md §3 "Host-policy
-			// funcvals"): the target is a host-policy symbol that
+			// mazlink: the target is a host-policy symbol that
 			// rewriteHostSymsAsDynimport flipped to SDYNIMPORT. Its body
 			// was stripped and it has no address in the plugin image, so
 			// emitting R_X86_64_RELATIVE with addend=addr(targ) would
@@ -429,21 +419,6 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 				elf.R_INFO(uint32(ldr.SymDynid(targ)), uint32(elf.R_X86_64_GLOB_DAT)))
 			rela.AddUint64(target.Arch, uint64(r.Add()))
 			return true
-		}
-
-		if *ld.FlagDlopenHostExports != "" && !target.IsPIE() && targType != sym.SDYNIMPORT {
-			// mazlink: a -dlopen-host-exports host is a fixed-address
-			// executable (ET_EXEC). dynrelocsym sends every one of
-			// its relocations here so that the GOT cases above can
-			// rewrite what -dynlink emitted, and this R_ADDR would
-			// fall into the block below and get an R_X86_64_RELATIVE,
-			// as in a PIE. Nothing may apply that relocation: the
-			// address is final and relocsym writes it. The Mazarin
-			// kernel applies none, so there the entries were dead
-			// weight (760 KB in shepherd.elf), but ld.so does apply
-			// them, to read-only memory, and a host run on Linux by
-			// the smoke test died in the dynamic loader (MAZ-258).
-			return false
 		}
 
 		if target.IsElf() {
@@ -508,16 +483,14 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		// of the arm64 R_ARM64_GOTPCREL handler, which also lets SDYNIMPORT
 		// flow through uniformly.
 		// mazlink: host-mode shepherd (BuildModeExe + -dlopen-host-exports)
-		// also emits R_GOTPCREL with -gcflags=-dynlink. The host has no
-		// dynamic linker at runtime, so fill the GOT slot statically (0).
+		// also emits R_GOTPCREL with -gcflags=-dynlink.
 		su := ldr.MakeSymbolUpdater(s)
 		// Pick the right GOT-slot relocation policy:
-		//   - Host (-dlopen-host-exports): static R_ADDR fill — the shepherd
-		//     binary has no dynamic linker at runtime, so the linker writes
-		//     the absolute address into the slot.
+		//   - Host (-dlopen-host-exports): static R_ADDR fill — a host is
+		//     linked at a fixed address, so the linker writes the absolute
+		//     address into the slot and no dynamic relocation is needed.
 		//   - Other ELF (plugin / PIE / -dynlink): GLOB_DAT — a dynamic linker
-		//     resolves the slot at load time. Same as stock Go and unchanged
-		//     from mazlink pre-Gap-2.
+		//     resolves the slot at load time. Same as stock Go.
 		//   - Non-ELF: stock fallback (reloc type 0).
 		switch {
 		case target.IsElf() && *ld.FlagDlopenHostExports != "":

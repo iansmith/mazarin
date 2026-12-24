@@ -193,7 +193,6 @@ tool (
 	mazzy/cmd/embedaudit
 	mazzy/cmd/fix-go-elf
 	mazzy/cmd/frameaudit
-	mazzy/cmd/gen-ast-stubs
 	mazzy/cmd/gen-overlay
 	mazzy/cmd/gen-test-stubs
 	mazzy/cmd/go-cat
@@ -217,7 +216,6 @@ tool (
 	mazzy/cmd/imageconvert
 	mazzy/cmd/importaudit
 	mazzy/cmd/incbin2goasm
-	mazzy/cmd/maz-reloc
 	mazzy/cmd/mkext2
 	mazzy/cmd/mkfat32
 	mazzy/cmd/patch-entry

@@ -12,8 +12,8 @@ import (
 // created by RegisterHost and stored in the global module table, but are
 // not directly exposed to callers.
 type Handle struct {
-	// soname is the DT_SONAME the plugin declared, or the filename if
-	// none was set. The host's soname is the sentinel "mazarin-host".
+	// soname is the name the module is registered under: the filename
+	// passed to Open, or the sentinel "mazarin-host" for the host.
 	soname string
 
 	// base is the load address of the first PT_LOAD segment. All
@@ -26,11 +26,6 @@ type Handle struct {
 	// readable-via-self dynsym.
 	exports map[string]uintptr
 
-	// segments holds each mapped PT_LOAD's base/end/perms so Close can
-	// munmap them. Unused in MVP (Close is a no-op) but recorded for
-	// future cleanup.
-	segments []segment
-
 	// abi is the parsed ABI stamp (abi.go). Only the host Handle has
 	// one; it is read from the host's memory on the first Open.
 	abi *abiStamp
@@ -40,23 +35,10 @@ type Handle struct {
 	initFuncs []uintptr
 }
 
-type segment struct {
-	base  uintptr
-	len   uintptr
-	perms uint8 // 1=R 2=W 4=X bitfield
-}
-
-// Name returns the SONAME under which the module is registered in the
-// global table. For plugins without an explicit SONAME, this is the
-// filename passed to Open. For the host Handle it is "mazarin-host".
-func (h *Handle) Name() string {
-	return h.soname
-}
-
 // Sym looks up a symbol the plugin DEFINED in its dynsym and returns
 // the resolved absolute address (base + symbol value). Unknown names
 // return (0, err). Sym deliberately does not search other modules'
-// exports — cross-module lookup is out of scope for MVP.
+// exports — there is no cross-module lookup.
 //
 // Lookup tries the caller-supplied name verbatim first. If that misses,
 // it falls back to a suffix search: Go's linker exports plugin symbols
@@ -70,13 +52,11 @@ func (h *Handle) Sym(name string) (uintptr, error) {
 	if addr, ok := h.exports[name]; ok {
 		return addr, nil
 	}
-	var matchName string
 	var matchAddr uintptr
 	var matchCount int
 	suffix := "." + name
 	for k, v := range h.exports {
 		if strings.HasSuffix(k, suffix) {
-			matchName = k
 			matchAddr = v
 			matchCount++
 		}
@@ -85,19 +65,10 @@ func (h *Handle) Sym(name string) (uintptr, error) {
 	case 0:
 		return 0, &mazdlError{op: "Sym", name: name, msg: "symbol not found in module " + h.soname}
 	case 1:
-		_ = matchName
 		return matchAddr, nil
 	default:
 		return 0, &mazdlError{op: "Sym", name: name, msg: "ambiguous short name in module " + h.soname}
 	}
-}
-
-// Close is a no-op in MVP. A full implementation would munmap the
-// segments and remove the module from the global table; that requires
-// reference-counting cross-module references and running finalizers,
-// which is Phase 5+ work.
-func (h *Handle) Close() error {
-	return nil
 }
 
 // Funcval converts a function pointer (resolved from a plugin's dynsym) into
@@ -117,7 +88,7 @@ func Funcval[T any](addr uintptr) T {
 // Sym takes it briefly for the map lookup.
 var modulesMu sync.Mutex
 
-// modules maps SONAME → Handle for every module currently loaded,
+// modules maps soname → Handle for every module currently loaded,
 // including the host itself (keyed "mazarin-host"). Populated by
 // RegisterHost and Open.
 //
@@ -150,6 +121,6 @@ func resolveImport(name string) (uintptr, bool) {
 }
 
 // hostSoname is the sentinel DT_NEEDED token stamped into every plugin by
-// mazlink's Phase-2 plugin mode. It is not a filesystem path — mazdl
+// mazlink's plugin mode. It is not a filesystem path — mazdl
 // rejects any plugin whose DT_NEEDED list is not exactly [hostSoname].
 const hostSoname = "mazarin-host"

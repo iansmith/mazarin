@@ -265,7 +265,7 @@ func main() {
 	// 4. Load mail-ui.maz and inject MailDBIO.
 	uiPath := sys.LoadMazByName("/mail-ui")
 	mlogInfo("[maildb] loading mail-ui from %s...", uiPath)
-	uiMain, uiInitAddr, uiErr := mazhost.LoadMazBootstrap(fsClient, uiPath, nil)
+	uiMain, uiInitAddr, uiErr := mazhost.LoadMazBootstrap(fsClient, uiPath)
 	if uiErr != nil {
 		panic(fmt.Sprintf("[maildb] LoadMazBootstrap(mail-ui) failed: %v", uiErr))
 	}
@@ -307,7 +307,7 @@ func main() {
 	}()
 
 	// Launch mail-ui.maz goroutine.
-	go mazhost.RunMaz(uiMain)
+	go uiMain()
 	mlogInfo("[maildb] mail-ui.maz launched")
 
 	// 5. Wait for badger import to finish.

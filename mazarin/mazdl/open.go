@@ -14,8 +14,8 @@ import (
 //
 // Pipeline (each step gated by the previous succeeding):
 //
-//  1. elf.Open the file. Reject anything that isn't ET_DYN (Phase 2
-//     plugins are shared-object shape).
+//  1. elf.Open the file. Reject anything that isn't ET_DYN
+//     (plugins are shared objects).
 //  2. Reserve one anon VA range large enough for every PT_LOAD.
 //  3. Copy each PT_LOAD's file bytes into that region at the segment's
 //     p_vaddr offset.
@@ -34,11 +34,11 @@ import (
 //     RW segment; executable regions become RX now.
 //  8. Run DT_INIT_ARRAY (mazlink emits one entry, the addmoduledata
 //     wrapper), then the plugin's package inits.
-//  9. Record the module under its SONAME (the filename). Its DEFINED
+//  9. Record the module under its filename. Its DEFINED
 //     dynsym entries are reachable through Handle.Sym only; they are
 //     never offered to another plugin's imports.
 //
-// On any step's failure the partial state is left in place — MVP does
+// On any step's failure the partial state is left in place — Open does
 // not roll back; the caller should treat a failed Open as a terminal
 // condition and exit.
 func Open(filename string) (*Handle, error) {
@@ -141,7 +141,7 @@ func bindELF(filename string, f *elf.File) (*Handle, error) {
 	}
 
 	h := &Handle{
-		soname:  elfSoname(f, filename),
+		soname:  filename,
 		base:    relocBase,
 		exports: map[string]uintptr{},
 	}
@@ -208,7 +208,6 @@ func bindELF(filename string, f *elf.File) (*Handle, error) {
 		segBase := relocBase + uintptr(p.Vaddr)
 		segLen := uintptr(p.Memsz)
 		perms := phdrPerms(p.Flags)
-		h.segments = append(h.segments, segment{base: segBase, len: segLen, perms: perms})
 		if err := mprotectSegment(pageDown(segBase), pageUp(segLen+(segBase-pageDown(segBase))), perms); err != nil {
 			return nil, err
 		}
@@ -264,13 +263,6 @@ func sectionBytes(f *elf.File, name string) ([]byte, error) {
 		return nil, nil
 	}
 	return s.Data()
-}
-
-// elfSoname returns the plugin's DT_SONAME if it declared one, or the
-// filename as a fallback. debug/elf doesn't expose DT_SONAME directly,
-// so MVP always uses the filename — SONAME support is a follow-up.
-func elfSoname(_ *elf.File, filename string) string {
-	return filename
 }
 
 // The permission bitfield that phdrPerms builds and each platform's

@@ -231,7 +231,7 @@ vars:
   # Mazlink — patched cmd/link that emits plugin-shape ELF without cgo.
   # mazgo is the companion patched cmd/go that stops auto-importing runtime/cgo
   # for plugin mode. Both are built from the same patches tree and overlay.
-  # See design/GO-PLUGIN-SPIKE.md and mazlink-patches/README.md.
+  # See mazlink-patches/README.md.
   MAZLINK_PATCHES_DIR: mazlink-patches
   MAZLINK_OVERLAY_JSON: '{{.BUILD_DIR}}/mazlink-overlay.json'
   MAZLINK_BIN: bin/mazlink
@@ -429,7 +429,7 @@ tasks:
   # calls into the host's runtime through the PLT, its allocations on the
   # host's heap; and the host asserts that there is one runtime (system
   # goroutines counted, MemStats). It is also the only run of mazdl's Linux
-  # side (host_register.go, mmap_linux.go).
+  # side (host_register.go, mmap.go, mmap_linux.go).
   #
   # The programs are built here, on the build machine, with the variables the
   # production tasks use, so the flags cannot drift. The container has no Go

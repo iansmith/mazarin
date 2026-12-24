@@ -3,11 +3,9 @@ package mazdl
 import "fmt"
 
 // mazdlError is the error type returned from all mazdl public APIs.
-// MVP uses a plain struct rather than mazarin/error's allocation-free
+// It is a plain struct rather than mazarin/error's allocation-free
 // ErrorCode system because the smoke-test host runs on stock Linux and
-// doesn't pull in the rest of mazarin/*. When mazdl is wired into the
-// shepherd the error story will switch to *merror.Error — the shape of
-// callers (if err != nil) stays the same.
+// doesn't pull in the rest of mazarin/*.
 type mazdlError struct {
 	op   string // "Open", "Sym", "RegisterHost", ...
 	path string // file path or soname context; empty if irrelevant

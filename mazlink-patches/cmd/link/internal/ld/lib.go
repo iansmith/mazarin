@@ -693,14 +693,19 @@ func (ctxt *Link) loadlib() {
 	strictDupMsgCount = ctxt.loader.NStrictDupMsgs()
 
 	// Mazlink: if -dlopen-host-packages is set and we're building a plugin
-	// with the internal linker, rewrite every symbol owned by a policy-listed
-	// package to SDYNIMPORT. The rewrite must run here (end of loadlib, before
-	// inittasks/deadcode) so that (a) all symbols are loaded and nameable, and
-	// (b) deadcode can sweep the now-orphaned sub-symbols (pclntab slivers
-	// etc.) of converted host bodies. See ld/mazdl.go for the mechanism and
-	// design/MAZARIN-DLOPEN.md Phase 2 for the rationale.
+	// with the internal linker, rewrite every function and writable variable
+	// owned by a policy-listed package to SDYNIMPORT. The rewrite must run
+	// here (end of loadlib, before inittasks/deadcode) so that (a) all
+	// symbols are loaded and nameable, and (b) deadcode can sweep the
+	// now-orphaned sub-symbols (pclntab slivers etc.) of converted host
+	// bodies. See ld/mazdl.go for the mechanism.
 	if *flagDlopenHostPackages != "" && *flagDlopenHostExports != "" {
 		Exitf("-dlopen-host-packages and -dlopen-host-exports are mutually exclusive: one makes a plugin, the other a host")
+	}
+	// A plugin linked internally is a Mazarin plugin. Without the policy
+	// it would carry its own runtime and no host could load it.
+	if ctxt.BuildMode == BuildModePlugin && ctxt.LinkMode == LinkInternal && *flagDlopenHostPackages == "" {
+		Exitf("-buildmode=plugin with -linkmode=internal requires -dlopen-host-packages")
 	}
 	if *flagDlopenHostPackages != "" {
 		if ctxt.BuildMode != BuildModePlugin || ctxt.LinkMode != LinkInternal {
@@ -716,12 +721,12 @@ func (ctxt *Link) loadlib() {
 				n, *flagDlopenHostPackages)
 		}
 	}
-	// Mazlink Phase 3: if -dlopen-host-exports is set, this is a host build —
+	// mazlink: if -dlopen-host-exports is set, this is a host build —
 	// mark every DEFINED symbol owned by a policy-listed package as a dynamic
 	// export (GLOBAL | DEFAULT in .dynsym). Stock Go's addexport() drains
 	// ctxt.dynexp later and emits the .dynsym entries via elfadddynsym.
-	// Plugin UNDEF entries (Phase 2) resolve against these at load time
-	// inside mazdl (Phase 4). See design/MAZARIN-DLOPEN.md §5.
+	// Plugin UNDEF entries resolve against these at load time
+	// inside mazdl.
 	if *flagDlopenHostExports != "" {
 		if ctxt.LinkMode != LinkInternal {
 			Exitf("-dlopen-host-exports requires -linkmode=internal")
@@ -1018,7 +1023,6 @@ func (ctxt *Link) mangleTypeSym() {
 	// because it *is* BuildModePlugin. Without this, host exports
 	// "type:.eq.runtime._func" while the plugin looks up "type:.<hash6>" —
 	// they never bind and load fails with "unresolved symbol".
-	// See design/MAZARIN-DLOPEN.md §3 "Host-policy funcvals".
 	if *flagDlopenHostExports == "" &&
 		ctxt.BuildMode != BuildModeShared && !ctxt.linkShared &&
 		ctxt.BuildMode != BuildModePlugin && !ctxt.CanUsePlugins() {
