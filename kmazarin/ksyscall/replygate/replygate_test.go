@@ -4,8 +4,7 @@ import "testing"
 
 // MAZ-155 — delegate-reply acceptance spec. SyscallReply must validate the
 // caller INCARNATION, not just the handler: delegateCallInfos is keyed by
-// caller TID, and TIDs recycle LIFO immediately at thread death (MAZ-150 made
-// only shepherd PIDs monotonic). A handler that holds a request past its
+// caller TID, and a TID is reissued once the allocator wraps. A handler that holds a request past its
 // caller's death and replies late would otherwise fulfill an UNRELATED
 // delegate that reused the TID — corrupting its return value and unmapping
 // the wrong data page. The reply already carries the replier's recorded

@@ -1,15 +1,13 @@
 package ksyscall
 
-// isInKernelClone reports whether sysID is clone(2) and the clone should be
-// handled in-kernel (never delegated to the shepherd).
+// isInKernelClone reports whether sysID is clone(2), which is always handled
+// in-kernel and never delegated to the shepherd, whatever its flags.
 //
-// Both THREAD-flavor clones (CLONE_THREAD set) and PROCESS-flavor clones
-// (CLONE_THREAD clear) are now handled in-kernel via kernel-emulated vfork (MAZ-127):
-//
-//   - THREAD clones spawn a new thread via CloneThread, matching the original design.
-//   - PROCESS clones (vfork) spawn a transient child-context thread and suspend the
-//     parent, awaiting the child's execve to wake the parent. This is the vfork fix
-//     for the Go os/exec fork+execve chain (MAZ-127).
+//   - THREAD clones (CLONE_THREAD set) spawn a new thread.
+//   - PROCESS clones (CLONE_THREAD clear) on arm64 are kernel-emulated vfork
+//     (MAZ-127): a transient child-context thread runs while the parent is
+//     suspended until the child's execve. The amd64 SyscallClone returns
+//     ENOSYS for them.
 //
 // Before MAZ-127, process clones were delegated to the linux shepherd's buffering-
 // window path (MAZ-118), but that path parked the clone caller and withheld the

@@ -32,9 +32,7 @@ import (
 const MaxDelegateThreads = constants.ThreadPoolSize
 
 // delegateHandler maps a SysID to the shepherd that handles it.
-// pid is int32 (not int16) because RISC-V lr.w/sc.w atomics require
-// 4-byte alignment. With int16, odd-indexed array elements would be
-// at 2-byte boundaries, causing misaligned load traps (scause=4).
+// pid is int32 because sync/atomic has no 16-bit operations.
 type delegateHandler struct {
 	pid     int32 // handler shepherd PID (-1 = unregistered)
 	ringIdx uint8 // which ring on the handler to send delegate requests to

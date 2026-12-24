@@ -11,7 +11,7 @@ func threadFindReadyForYield() uintptr
 func setSyscallSwitchTargetForYield(target uintptr)
 
 // thread0HasPendingWork returns true if the current thread is thread 0
-// AND there is pending kernel dispatch work (LoadMaz/RunMaz/RunShepherd).
+// AND there is pending kernel dispatch work (RunShepherd/UringConnect/CloneExec).
 // Used by SyscallSchedYield to skip OS-level thread switches when
 // thread 0 has pending work, allowing Go's goroutine scheduler to
 // reach the dispatcher goroutine in KernelIdleLoop.

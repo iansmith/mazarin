@@ -1,7 +1,8 @@
 // constraint_kernel.go — Kernel-published attributes.
 //
-// The kernel creates attributes under attr:///kernel/... and updates them from
-// normal Go context (not nosplit). Shepherds discover these via the existing
+// The kernel creates attributes under attr:///kernel/... and writes them from
+// normal Go context, except the time attributes, which the timer top half
+// updates (TopHalfTickTimeUpdate, nosplit). Shepherds discover these via the existing
 // deref/WaitDirty infrastructure.
 //
 // KernelAttrCreate bypasses the syscall path (no ownership checks — Owner=0).

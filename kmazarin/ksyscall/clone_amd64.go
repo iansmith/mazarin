@@ -12,7 +12,7 @@ const cloneSETTLS = 0x80000
 // SyscallClone implements the clone(2) syscall for AMD64.
 // On AMD64, the standard Go runtime's clone keeps mp/gp/fn in callee-saved
 // registers (R13, R9, R12) instead of storing them on the child stack
-// (which ARM64 and RISC-V do). The exception handler saves these registers
+// (which ARM64 does). The exception handler saves these registers
 // from the exception frame via SetSyscallCloneRegs.
 //
 // Kernel syscall arg order: clone(flags=RDI, newsp=RSI, ptid=RDX, ctid=R10, newtls=R8)
@@ -21,10 +21,9 @@ const cloneSETTLS = 0x80000
 // Note: No //go:nosplit because CloneThread allocates memory for thread nodes.
 func SyscallClone(flags, stack, ptid, ctid, tls, _ uint64) int64 {
 	// A process-flavor clone (CLONE_THREAD clear) must NOT be turned into a
-	// thread here — see the arm64 SyscallClone in clone.go for the rationale.
-	// The dispatch gate only lets thread clones reach this path; a process
-	// clone arriving here means the shepherd clone handler is unregistered, so
-	// fail cleanly rather than spawn a thread inside the parent.
+	// thread here. Every clone is handled in-kernel, and kernel-emulated vfork
+	// is implemented only in the arm64 SyscallClone (clone.go), so fail cleanly
+	// rather than spawn a thread inside the parent.
 	if linuxabi.IsProcessClone(flags) {
 		return -38 // ENOSYS
 	}

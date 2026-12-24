@@ -1,10 +1,10 @@
 // Package replygate holds the pure acceptance decision for delegate replies
-// (MAZ-155). delegateCallInfos is keyed by caller TID, and TIDs recycle LIFO
-// immediately at thread death, so SyscallReply must validate the caller
-// INCARNATION — not just the handler — before touching a slot: a handler that
-// holds a request past its caller's death and replies late would otherwise
-// fulfill an unrelated delegate that reused the TID, corrupting its return
-// value and unmapping the wrong data page.
+// (MAZ-155). delegateCallInfos is keyed by caller TID, so SyscallReply must
+// validate the caller INCARNATION — not just the handler — before touching a
+// slot: a handler that holds a request past its caller's death and replies
+// late would otherwise fulfill an unrelated delegate that reused the TID,
+// corrupting its return value and unmapping the wrong data page. TIDs are
+// monotonic (MAZ-179), so a TID is reissued only after the allocator wraps.
 //
 // The logic lives in this leaf package (no kernel imports) so it is
 // host-testable, following the kmazarin/ksync pattern.

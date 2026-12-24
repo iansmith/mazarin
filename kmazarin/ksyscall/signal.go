@@ -42,7 +42,6 @@ func SyscallRtSigaction(signum, actPtr, oactPtr, sigsetsize, _, _ uint64) int64 
 	}
 
 	// If oactPtr is non-nil, copy the old action to it.
-	// Use safe accessors — direct dereference fails on RISC-V (SUM=0).
 	if oactPtr != 0 {
 		oldAction := GetSignalAction(sig)
 		addr := uintptr(oactPtr)
@@ -53,7 +52,6 @@ func SyscallRtSigaction(signum, actPtr, oactPtr, sigsetsize, _, _ uint64) int64 
 	}
 
 	// If actPtr is non-nil, install the new action.
-	// Use safe accessors — direct dereference fails on RISC-V (SUM=0).
 	if actPtr != 0 {
 		addr := uintptr(actPtr)
 		handler, _ := kmem.ReadUserUint64(addr)
@@ -86,7 +84,6 @@ func SyscallSigaltstack(newPtr, oldPtr, _, _, _, _ uint64) int64 {
 	}
 
 	// Return current state if oldPtr is non-nil.
-	// Use safe accessors — direct dereference fails on RISC-V (SUM=0).
 	if oldPtr != 0 {
 		base, _, size := GetThreadSignalStack(tPtr)
 		addr := uintptr(oldPtr)
@@ -102,7 +99,6 @@ func SyscallSigaltstack(newPtr, oldPtr, _, _, _, _ uint64) int64 {
 	}
 
 	// Install new signal stack if newPtr is non-nil.
-	// Use safe accessors — direct dereference fails on RISC-V (SUM=0).
 	if newPtr != 0 {
 		addr := uintptr(newPtr)
 		sp, _ := kmem.ReadUserUint64(addr)

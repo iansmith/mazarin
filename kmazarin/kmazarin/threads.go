@@ -1566,8 +1566,7 @@ func KernelIdleLoop() {
 			// how many shepherds are active.
 			thread0PendingDeadline = kirq.ReadCounterValue() + kirq.ThreadPreemptTicks
 			YieldToReadyThread()
-			// Resumed from deadline — loop back to process deadlines and
-			// update time attributes.
+			// Resumed from deadline — loop back to process deadlines.
 			continue
 		}
 

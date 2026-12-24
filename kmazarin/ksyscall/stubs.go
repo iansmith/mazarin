@@ -76,12 +76,6 @@ func SyscallGettid(_, _, _, _, _, _ uint64) int64 {
 // SyscallSchedYield yields the processor to another ready thread
 // If no other threads are ready, returns immediately.
 //
-// CRITICAL: Must check m.locks before yielding. The Go runtime sets m.locks > 0
-// during critical sections (e.g., inside mallocgc, mspan.sweep). Yielding with
-// locks held allows another goroutine on the same M to see inconsistent allocator
-// state, causing mspan metadata corruption. This mirrors the check in the timer
-// IRQ preemption path (kirq/preempt_arm64.s).
-//
 //go:nosplit
 func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 	atomic.AddUint64(&YieldCallCount, 1)
@@ -92,9 +86,9 @@ func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 	// release the lock. The m.locks check is only appropriate for ASYNC
 	// (timer-driven) preemption, not voluntary yields.
 
-	// If thread 0 has pending kernel dispatch work (RunShepherd/Epoll/UringConnect),
-	// skip the OS-level thread switch. This lets Go's internal goroutine
-	// scheduler keep cycling through goroutines on M0 until the idle loop
+	// If thread 0 has pending kernel dispatch work (RunShepherd, UringConnect,
+	// CloneExec), skip the OS-level thread switch. This lets Go's internal
+	// goroutine scheduler keep cycling through goroutines on M0 until the idle loop
 	// goroutine (which relays worker requests) gets scheduled.
 	// Without this, goroutines on M0 doing SVC sched_yield cause thread 0
 	// to be context-switched away, starving the idle loop of CPU time and
