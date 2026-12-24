@@ -1,30 +1,14 @@
-// Phase 0 red tests for MAZ-63 (FD-table inheritance on fork/exec).
+// Tests for MAZ-63 (FD-table inheritance on fork/exec).
 //
 // BEHAVIOR UNDER TEST:
-//   When a process-flavor clone happens (os/exec's fork+exec model), the child
-//   shepherd must start with a COPY of the parent's FD table, not a fresh empty
-//   one. Two gaps exist today:
-//
-//   Gap 1: Table.Copy() does not exist. The child shepherd is created with
-//     fdtable.New() (maz/linux/syscalls.go:193), losing the parent's open FDs.
-//
-//   Gap 2: CloseCloexecFDs is never called at execve time (zero non-test
-//     callers), AND it doesn't call Pipe.Close() for pipe entries. Consequence:
-//     os/exec's errpipe write-end (O_CLOEXEC) stays open across exec, so the
-//     parent's os/exec.Run() blocks forever waiting for EOF on the errpipe read.
-//
-//   Gap 3: Cwd must be inherited from the parent and the buffered chdir (from
-//     the clone window) must be applied to the child's copy, not the parent's.
-//
-// These tests fail on current code — Copy() is undefined → compile error (RED).
-// They pass when Copy() is implemented correctly, CloseCloexecFDs is called at
-// execve, and CloseCloexecFDs calls Pipe.Close() for pipe entries.
+//   A child of os/exec's fork+exec must start with a COPY of the parent's FD
+//   table and cwd (Table.Copy), not a fresh empty one. The exec step then
+//   closes the Cloexec entries (CloseCloexecFDs), and for a pipe entry that
+//   must call Pipe.Close().
 //
 // WHY THIS MATTERS
-//   os/exec.Run() stalls indefinitely on the current code because the errpipe
-//   write-end survives exec (no cloexec sweep). Every forkexectest stage that
-//   uses Run() (stages 1–3) hangs at "child exits 42, parent never returns from
-//   Run()". Stage 4 (clean ECHILD) does not use Run and already passes.
+//   If os/exec's errpipe write-end (O_CLOEXEC) stays open across exec, the
+//   parent's os/exec.Run() blocks forever waiting for EOF on the errpipe read.
 
 package fdtable
 
@@ -35,8 +19,7 @@ import (
 )
 
 // TestCopy_InheritsNonCloexecEntries verifies that after Copy(), the child has
-// the same open FDs as the parent — stdio plus any explicitly opened ones. This
-// is Gap 1: the child currently gets an empty fdtable.New() instead.
+// the same open FDs as the parent — stdio plus any explicitly opened ones.
 //
 // The inherited entries must be independent structs (not shared *Entry pointers)
 // so that a subsequent dup3/close in the child does not bleed back into the
@@ -46,7 +29,7 @@ func TestCopy_InheritsNonCloexecEntries(t *testing.T) {
 	parent.Put(3, &Entry{Kind: KindFile, Handle: 0xBEEF, Path: "/data/db.bin"})
 	parent.Put(4, &Entry{Kind: KindDir, Handle: 0xCAFE, Path: "/var/log"})
 
-	child := parent.Copy() // COMPILE ERROR on current code: Copy undefined → RED
+	child := parent.Copy()
 
 	for _, fd := range []int{0, 1, 2, 3, 4} {
 		pe := parent.Get(fd)
@@ -73,7 +56,7 @@ func TestCopy_InheritsNonCloexecEntries(t *testing.T) {
 }
 
 // TestCopy_InheritsCwd verifies that the child's Cwd is set to the parent's
-// Cwd at copy time (Gap 3). Without this, path resolution in the child uses "/"
+// Cwd at copy time. Without this, path resolution in the child uses "/"
 // even when the parent had chdir'd elsewhere.
 func TestCopy_InheritsCwd(t *testing.T) {
 	parent := New()
@@ -104,21 +87,21 @@ func TestCopy_FreeFDInChildDoesNotAffectParent(t *testing.T) {
 	}
 }
 
-// TestErrpipeCloseContract is the integration test for Gaps 1 + 2:
-// the os/exec errpipe handshake that causes Run() to hang when these gaps are
-// present.
+// TestErrpipeCloseContract is the integration test for the os/exec errpipe
+// handshake, which hangs Run() if either Copy or the sweep gets the pipe's
+// writer count wrong.
 //
 // Scenario (mirrors Go's os/exec internals):
 //   1. Parent creates a pipe (rEnd, wEnd). wEnd is O_CLOEXEC.
-//   2. Clone: child inherits a COPY of parent's FDT (Gap 1 fix).
+//   2. Clone: child inherits a COPY of parent's FDT.
 //      After the copy buf.writers must be 2 (one for each live write-end).
-//   3. execve in the child: CloseCloexecFDs sweeps wEnd in the child (Gap 2 fix).
+//   3. execve in the child: CloseCloexecFDs sweeps wEnd in the child.
 //      This must call wEnd.Close() (decrement writers: 2 → 1).
 //   4. Post-exec, parent closes its own write-end (releaseFDResources): writers 1 → 0.
 //   5. Parent reads from rEnd → gets EOF (0, nil). os/exec interprets this as
 //      "exec succeeded".
 //
-// Without Gap 1: child has no wEnd at all, CloseCloexecFDs closes nothing,
+// If Copy drops the entry: child has no wEnd at all, CloseCloexecFDs closes nothing,
 // writers stays 1, parent read blocks forever.
 // Without the Pipe.Close() call in CloseCloexecFDs: writers stays 2, parent
 // read blocks forever even after parent closes its own write-end.
@@ -135,7 +118,7 @@ func TestErrpipeCloseContract(t *testing.T) {
 	child := parent.Copy()
 
 	if child.Get(4) == nil {
-		t.Fatal("child.Get(4) == nil after Copy; write-end not inherited (Gap 1 not fixed)")
+		t.Fatal("child.Get(4) == nil after Copy; write-end not inherited")
 	}
 
 	// Step 3: child execve — sweep cloexec FDs.

@@ -1,15 +1,10 @@
-// Phase 0 red tests for MAZ-80 (linux shepherd wait4 — shepherd-side
-// decision logic: status encoding, child selection, zombie-set reaping,
-// WNOHANG, ECHILD, and the "would block / must park" signal).
+// Tests for MAZ-80 (linux shepherd wait4 — shepherd-side decision logic:
+// status encoding, child selection, zombie-set reaping, WNOHANG, ECHILD, and
+// the "would block / must park" signal).
 //
-// These tests describe the behavior the ticket says we want. They fail
-// against the not-yet-written implementation in this package — that is
-// the point of the RED phase. The implementation must make them pass
-// WITHOUT weakening any assertion.
-//
-// Scope note: this package holds ONLY the pure, host-testable decision
-// logic. The live park/unpark over a real kernel EventChildExit
-// notification is exercised end-to-end in MAZ-114, not here.
+// This package holds ONLY the pure, host-testable decision logic. The live
+// park/unpark over a real kernel EventChildExit notification is exercised end
+// to end by forkexectest, not here.
 //
 // ABI references (see runtime-patches/syscall/syscall_linux.go):
 //   - WIFEXITED(status)  ⇔ status & 0x7F == 0

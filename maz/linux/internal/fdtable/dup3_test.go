@@ -1,7 +1,7 @@
-// Phase 0 red tests for MAZ-119 (linux shepherd: dup3 + fcntl(F_SETFD)).
+// Tests for MAZ-119 (linux shepherd: dup3 + fcntl(F_SETFD)).
 //
-// These tests lock the FD-table behavioral spec for the two ops this ticket
-// adds, in the host-testable internal/fdtable package (the shepherd's own
+// These tests lock the FD-table behavioral spec for the two ops that ticket
+// added, in the host-testable internal/fdtable package (the shepherd's own
 // handlers in `package main` are not unit-testable). They cover DoD items 1
 // and 2:
 //
@@ -10,8 +10,6 @@
 //	   with EINVAL when oldfd == newfd.
 //	2. fcntl(F_SETFD, FD_CLOEXEC) records the flag and F_GETFD reads it back,
 //	   per descriptor — which here is exactly the Cloexec field MAZ-122 added.
-//
-// They must be RED until Table.Dup3 exists.
 
 package fdtable
 
