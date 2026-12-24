@@ -1703,7 +1703,7 @@ func MazarinMain() {
 				fmt.Printf("[rachel] fontsvc MazarinShepherd failed: %v\n", err)
 			}
 		}
-		go mazhost.RunMaz(fontSvcMain)
+		go fontSvcMain()
 	}
 
 	// Set up uring Dispatcher — WM goes to channel, font requests to fontsvc callbacks.

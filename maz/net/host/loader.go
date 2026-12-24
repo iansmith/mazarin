@@ -36,6 +36,6 @@ func LoadLinkSurfacePlugin(fc fsclient.FSClient, name string, dev linksurface.De
 		return nil, fmt.Errorf("%s: MazarinShepherd returned but did not register TxChan", path)
 	}
 
-	go mazhost.RunMaz(mazMain)
+	go mazMain()
 	return init, nil
 }

@@ -1,7 +1,6 @@
 // Package main implements the generic Mazarin shepherd — a thin ELF that
 // provides the Go runtime and loads a single .maz plugin handed to it via
-// argv. The plugin's MazarinMain runs on a pre-grown stack and owns the
-// rest of the shepherd's lifetime.
+// argv. The plugin's MazarinMain owns the rest of the shepherd's lifetime.
 //
 // Argv layout (set by the kernel's SysRunShepherd path in
 // kmazarin/ksyscall/launch.go:752):
@@ -83,8 +82,8 @@ func main() {
 		}
 	}
 
-	// Run MazarinMain synchronously on a pre-grown stack. MazarinMain
-	// is expected to enter its own event loop and never return.
-	mazhost.RunMaz(mazMain)
+	// Run MazarinMain synchronously. It is expected to enter its own
+	// event loop and never return.
+	mazMain()
 	os.Exit(0)
 }

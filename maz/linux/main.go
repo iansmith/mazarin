@@ -744,7 +744,7 @@ func MazarinMain() {
 	}()
 
 	// Launch linux-ui.maz goroutine.
-	go mazhost.RunMaz(uiMain)
+	go uiMain()
 	fmt.Printf("[linux] linux-ui.maz launched\n")
 
 	// 6. Register syscall delegates.

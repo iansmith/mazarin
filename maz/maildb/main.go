@@ -307,7 +307,7 @@ func main() {
 	}()
 
 	// Launch mail-ui.maz goroutine.
-	go mazhost.RunMaz(uiMain)
+	go uiMain()
 	mlogInfo("[maildb] mail-ui.maz launched")
 
 	// 5. Wait for badger import to finish.
