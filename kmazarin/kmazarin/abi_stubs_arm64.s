@@ -17,7 +17,7 @@
 TEXT ·SyscallDispatch(SB), NOSPLIT, $0-64
 	JMP	·syscallDispatchInternal(SB)
 
-// IRQDispatch is called from exceptions_arm64.s
+// IRQDispatch stub. No assembly in this package calls it on ARM64.
 // Go signature: func IRQDispatch(irqNum uint64, framePtr uintptr, elr, spEl0 uint64) (newELR, newSP, newLR uint64, doPreempt bool)
 // ABI0: 4 args (32 bytes) + 4 returns (32 bytes) = 64 bytes
 //
@@ -25,7 +25,8 @@ TEXT ·SyscallDispatch(SB), NOSPLIT, $0-64
 TEXT ·IRQDispatch(SB), NOSPLIT, $0-64
 	JMP	·irqDispatchInternal(SB)
 
-// TimerIRQHandler is called from exceptions_arm64.s for timer IRQs
+// TimerIRQHandler stub. ARM64 assembly does not call it: its timer path is
+// kirq.TimerIRQHandlerAsm.
 // Go signature: func TimerIRQHandler(irqNum uint64, framePtr uintptr, elr, spEl0 uint64) (newELR, newSP, newLR uint64, doPreempt bool)
 // ABI0: 4 args (32 bytes) + 4 returns (32 bytes) = 64 bytes
 TEXT ·TimerIRQHandler(SB), NOSPLIT, $0-64
@@ -36,9 +37,9 @@ TEXT ·TimerIRQHandler(SB), NOSPLIT, $0-64
 // ABI0: 1 arg (8 bytes) + 1 return (8 bytes) = 16 bytes
 // Returns 1 if handled, 0 if not.
 //
-// ARM64 does not need NOSPLIT here: SP_EL1 (exception stack, 16KB) is above
+// ARM64 does not need NOSPLIT here: SP_EL1 (exception stack, 128KB) is above
 // g0.stackguard0, so the stack check passes. NOSPLIT would exceed the 792-byte
-// nosplit chain limit due to ExceptionVectorTable's 352-byte frame.
+// nosplit chain limit under ExceptionVectorTable's exception frame.
 TEXT ·HandlePageFaultAsm(SB), $0-16
 	JMP	·handlePageFaultInternal(SB)
 
@@ -52,7 +53,7 @@ TEXT ·HandleUserPageFaultAsm(SB), $0-24
 // GetSyscallSwitchTarget returns context switch target set by syscall handlers
 // Go signature: func GetSyscallSwitchTarget() uint64
 // ABI0: 0 args + 1 return (8 bytes) = 8 bytes
-// Returns thread node pointer as uint64, 0 = no switch needed
+// Returns the target ThreadContext pointer, 0 = no switch needed
 //
 // CRITICAL: Cannot use JMP tail-call for functions with return values!
 // The .abi0 wrapper writes returns relative to its entry SP, but our caller
@@ -70,7 +71,7 @@ TEXT ·GetSyscallSwitchTarget(SB), NOSPLIT, $16-8
 // DoContextSwitch saves current context and returns new context pointer
 // Go signature: func DoContextSwitch(framePtr uint64, targetPtr uint64) uint64
 // ABI0: 2 args (16 bytes) + 1 return (8 bytes) = 24 bytes
-// targetPtr is thread node pointer (not index)
+// targetPtr is a ThreadContext pointer (not an index)
 //
 // CRITICAL: Cannot use JMP tail-call for functions with return values!
 TEXT ·DoContextSwitch(SB), NOSPLIT, $32-24

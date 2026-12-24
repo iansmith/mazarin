@@ -2,7 +2,7 @@
 // exceptions_arm64.s - Kmazarin exception handlers (Go/Plan9 assembly)
 //
 // This file provides the exception vector table and handlers for kmazarin.
-// Cardinal sets VBAR_EL1 to point to this vector before jumping to kmazarin.
+// diplomat sets VBAR_EL1 to this vector table as it jumps to kmazarin.
 //
 // CRITICAL: Exception vector MUST be 2KB aligned (ARM64 requirement)
 
@@ -12,10 +12,10 @@
 
 // UART base for minimal debug output
 // NOTE: Use high-memory UART address since kmazarin runs at high memory
-// Cardinal maps UART at 0xFFFFFFFF09000000 before jumping to us
+// diplomat maps the UART at 0xFFFFFFFF09000000 before jumping to us
 #define UART_BASE 0xFFFFFFFF09000000
 
-// Exception frame layout (same as Cardinal for compatibility)
+// Exception frame layout
 #define EXC_FRAME_X0         0
 #define EXC_FRAME_X8         64
 #define EXC_FRAME_X28        224
@@ -70,10 +70,12 @@
 // EXCEPTION VECTOR TABLE
 // ============================================================================
 // ARM64 exception vector table - 16 entries, each 128 bytes (0x80)
-// CRITICAL: Must be 2KB (0x800) aligned - enforced by .align 11
+// CRITICAL: Must be 2KB (0x800) aligned - enforced by PCALIGN below
 //
-// We only implement "Current EL with SPx" entries (0x200-0x380)
-// since kmazarin runs at EL1h mode (using SP_EL1)
+// All four groups are filled. Normal kernel code runs at EL1t, so its
+// exceptions arrive at the SP0 entries. A fault inside a handler, which runs
+// on SP_EL1, arrives at the SPx entries. The EL0 entries serve userspace.
+// AArch32 is not supported.
 
 // CRITICAL: Exception vector must be 2KB aligned
 // Use PCALIGN $2048 to force 2KB (0x800) alignment
@@ -107,7 +109,6 @@ el1_sp0_irq:
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
 
 el1_sp0_fiq:
-	// FIQ - unlikely, but save registers first
 	B	unhandled_exception
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
@@ -115,7 +116,6 @@ el1_sp0_fiq:
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
 
 el1_sp0_serror:
-	// SError - unlikely, but save registers first
 	B	unhandled_exception
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
@@ -173,7 +173,7 @@ el0_aarch64_sync:
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
 
 el0_aarch64_irq:
-	// IRQ from EL0 - for now, just handle like EL1 IRQ
+	// IRQ from EL0 - same handler as EL1 IRQs
 	B	el0_irq_handler
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
 	WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0; WORD $0
@@ -247,7 +247,8 @@ unhandled_exception:
 	LSR	$26, R12, R12  // Extract EC (bits 31:26)
 	AND	$0x3F, R12
 
-	// Print EC as 2 hex digits
+	// Meant to print EC as 2 hex digits. The second store writes R11 again,
+	// so the high digit appears twice and the low digit is never printed.
 	LSR	$4, R12, R11
 	AND	$0xF, R11
 	CMP	$10, R11
@@ -281,9 +282,8 @@ hang:
 // ============================================================================
 sync_exception_handler:
 	// CRITICAL: Switch to SP_EL1 IMMEDIATELY before using RSP for anything.
-	// When an exception is taken from EL1t mode (Go code using SP_EL0),
-	// ARM64 preserves PSTATE.SP=0, meaning RSP still aliases SP_EL0!
-	// Without this switch, we'd corrupt the interrupted code's stack.
+	// Exception entry already selects SP_EL1; this makes it explicit. The
+	// handler must not push onto the interrupted code's SP_EL0 stack.
 	MSR	$1, SPSel
 
 	// DEBUG: Check SP_EL1 validity ON ENTRY (before SUB).
@@ -373,7 +373,7 @@ sync_entry_sp_ok:
 	BNE	not_svc
 
 	// Mark that we're inside an SVC handler (unsafe to preempt by timer).
-	// Must be set before any Go code runs. Cleared in sync_return before ERET.
+	// Must be set before any Go code runs. Cleared at svc_return.
 	MOVD	$1, R10
 	MOVW	R10, ·svcDepth(SB)
 
@@ -395,11 +395,11 @@ skip_g_switch_el1:
 
 	// SVC: First save ELR and SPSR so clone can get child's return address and state
 	// ELR and SPSR are already in the exception frame from earlier save
-	// CRITICAL: R0-R17 are caller-saved and will be clobbered by function calls!
-	// We must save SPSR to a callee-saved register (R19) before calling SetSyscallELR.
-	LDP	EXC_FRAME_ELR_SPSR(RSP), (R0, R19)  // Load ELR into R0, SPSR into R19 (callee-saved)
-	GO_CALL_1_0(·SetSyscallELR, R0)         // SetSyscallELR(elr) - may clobber R0-R17
-	GO_CALL_1_0(·SetSyscallSPSR, R19)       // SetSyscallSPSR(spsr) - R19 preserved
+	// SPSR waits in R19 across the SetSyscallELR call. Go has no callee-saved
+	// registers, so this relies on SetSyscallELR's compiled code leaving R19 alone.
+	LDP	EXC_FRAME_ELR_SPSR(RSP), (R0, R19)  // Load ELR into R0, SPSR into R19
+	GO_CALL_1_0(·SetSyscallELR, R0)         // SetSyscallELR(elr)
+	GO_CALL_1_0(·SetSyscallSPSR, R19)       // SetSyscallSPSR(spsr)
 
 	// Clear InCloneSetup flag for current thread (if set)
 	// This marks the clone child as having completed its setup phase.
@@ -444,16 +444,16 @@ el1_skip_clear_clone_setup:
 el1_no_sigreturn:
 
 	// Check if syscall handler requested a context switch
-	// Call GetSyscallSwitchTarget() - returns 0 if no switch, non-zero for target node pointer
+	// Call GetSyscallSwitchTarget() - returns 0 if no switch, else the target ThreadContext pointer
 	GO_CALL_0_1(·GetSyscallSwitchTarget)
-	MOVD	R0, R20            // R20 = switch target (thread node pointer as uint64)
+	MOVD	R0, R20            // R20 = switch target (ThreadContext pointer)
 
-	// Check if context switch needed (R20 != 0 means switch to that thread node)
+	// Check if context switch needed (R20 != 0 means switch to that thread)
 	CBZ	R20, syscall_no_switch
 
 	// Context switch requested - call DoContextSwitch(framePtr, targetPtr) to get new context
 	MOVD	RSP, R0            // R0 = framePtr (current exception frame)
-	MOVD	R20, R1            // R1 = targetPtr (thread node pointer)
+	MOVD	R20, R1            // R1 = targetPtr (ThreadContext pointer)
 	GO_CALL_2_1(·DoContextSwitch, R0, R1)
 	MOVD	R0, R21            // R21 = pointer to new ThreadContext
 
@@ -1378,9 +1378,8 @@ sync_sp_ok:
 	BIC	$0x80, R11, R11     // EL0 return → clear DAIF.I (IRQs enabled)
 sync_keep_daif:
 	// Mask IRQs before writing ELR/SPSR to prevent timer corruption.
-	// A nested page fault during the SVC handler's Go code clears DAIF.I
-	// (via sync_return's own BIC above). If a timer fires between MSR and
-	// ERET, it overwrites ELR/SPSR with hardware-set values.
+	// An IRQ taken between the MSRs and ERET would overwrite both. Exception
+	// entry masks IRQs, but do not rely on the Go handler having left them masked.
 	MSR	$2, DAIFSet  // disable IRQs
 	// MSR ELR_EL1, X10 - use WORD to avoid assembler issues
 	WORD	$0xD518402A
@@ -1588,9 +1587,8 @@ maz197_halt_loop:
 
 irq_exception_handler:
 	// CRITICAL: Switch to SP_EL1 IMMEDIATELY before using RSP for anything.
-	// When an exception is taken from EL1t mode (Go code using SP_EL0),
-	// ARM64 preserves PSTATE.SP=0, meaning RSP still aliases SP_EL0!
-	// Without this switch, we'd corrupt the interrupted code's stack.
+	// Exception entry already selects SP_EL1; this makes it explicit. The
+	// handler must not push onto the interrupted code's SP_EL0 stack.
 	MSR	$1, SPSel
 
 	// DEBUG: Check SP_EL1 validity ON ENTRY (before SUB).
@@ -1679,12 +1677,8 @@ irq_entry_sp_ok:
 	// ========================================================================
 	// Timer IRQ (27) - Call pure assembly handler
 	// ========================================================================
-	// The timer handler sets g.preempt and g.stackguard0 directly without
-	// calling any Go functions. This is safe because we're not using the
-	// Go runtime at all - just setting memory locations.
-	//
-	// The handler checks thread preemption deadline and sets
-	// NeedsThreadPreempt if a thread has exceeded its time quantum.
+	// TimerIRQHandlerAsm calls no Go functions. It rearms the timer and sets
+	// NeedsThreadPreempt when the current thread has used up its time quantum.
 	CALL	mazzy∕kmazarin∕kirq·TimerIRQHandlerAsm(SB)
 
 	// ========================================================================
@@ -1750,12 +1744,6 @@ timer_check_preemption:
 	MOVW	mazzy∕kmazarin∕kirq·NeedsThreadPreempt(SB), R10
 	CBZ	R10, timer_no_thread_preempt
 
-	// NOTE: m.locks check removed for EL0 (userspace) thread preemption.
-	// Each shepherd runs in its own address space with isolated Go runtime state.
-	// Context-switching freezes and restores the full CPU state atomically —
-	// the shepherd resumes exactly where it was interrupted, locks intact.
-	// The SPSR/EL1 check above already filters out kernel-mode preemption.
-
 	// Clear NeedsThreadPreempt flag
 	MOVW	$0, R10
 	MOVW	R10, mazzy∕kmazarin∕kirq·NeedsThreadPreempt(SB)
@@ -1800,8 +1788,8 @@ timer_switch_ok:
 
 timer_no_thread_preempt:
 timer_no_preempt:
-	// Goroutine-level preemption is now handled by the Go runtime in userspace
-	// via SIGURG signals. The kernel only does thread-level preemption.
+	// Userspace goroutine preemption is the Go runtime's job (SIGURG). Kernel
+	// goroutines are handled above, by CheckKernelGoroutinePreempt.
 	MOVD	$0, R20
 	MOVD	$0, R21
 	MOVD	$0, R22
@@ -1811,10 +1799,11 @@ timer_no_preempt:
 
 irq_not_timer:
 	// ========================================================================
-	// Non-timer IRQs - Set pending flag for bottom-half processing
+	// Non-timer IRQs - call the Go top half
 	// ========================================================================
 	// R0 contains the masked IRQ number, R19 contains IAR value
-	// Save IAR in R21 — R19 gets overwritten by m0.curg save below.
+	// The IAR value moves to R21 for the EOIR write below. Go does not promise
+	// to preserve R21 across the NonTimerIRQTopHalf call.
 	MOVD	R19, R21
 
 	// Check if IRQ number is in valid range (0-1019)
@@ -1836,7 +1825,7 @@ irq_skip_dispatch:
 	// Priority wake check — immediate scheduling for IRQ-woken threads
 	// ========================================================================
 	// Write EOIR first: the handler already cleared the interrupt source,
-	// and if we context-switch below we'd skip irq_write_eoir.
+	// and a context switch below leaves this path.
 	MOVD	$(GIC_CPU_BASE + GICC_EOIR), R10
 	MOVW	R21, (R10)
 
@@ -1913,10 +1902,8 @@ irq_invalid:
 	MOVD	$0, R23
 
 irq_write_eoir:
-	// Write GICC_EOIR AFTER the handler has read ISR and deasserted INTx.
-	// R21 holds the saved IAR value from irq_not_timer entry.
-	// PCI INTx is level-triggered: writing EOIR before the handler clears
-	// the interrupt source would cause the GIC to immediately re-fire.
+	// Reached only from irq_invalid. R21 holds the IAR value saved at
+	// irq_not_timer entry.
 	MOVD	$(GIC_CPU_BASE + GICC_EOIR), R10
 	MOVW	R21, (R10)
 
@@ -1958,7 +1945,7 @@ irq_sp_ok:
 	MOVD	EXC_FRAME_SP_EL0(RSP), R10
 	MSR	R10, SP_EL0
 
-	// Restore ELR and SPSR (same pattern as el0_return which works correctly)
+	// Restore ELR and SPSR
 	LDP	EXC_FRAME_ELR_SPSR(RSP), (R10, R11)
 
 	// DEBUG: if SPSR says EL0 (M[2]=0) but ELR is a kernel address, the
@@ -1997,14 +1984,14 @@ irq_bad_elr_halt:
 	B	irq_bad_elr_halt
 
 irq_elr_ok:
-	// PrepareForExceptionExit: force IRQs enabled in SPSR for IRQ returns.
-	// Same pattern as sync_return's BIC — hardware IRQs only fire when
-	// DAIF.I=0, so the interrupted code always had IRQs enabled.
+	// Clear SPSR.DAIF.I on every IRQ return. The interrupted code had IRQs on,
+	// but after a thread switch the frame holds another thread's SPSR, which may
+	// have had them masked. They are unmasked here too.
 	BIC	$0x80, R11, R11
 	// Mask IRQs before writing ELR/SPSR to prevent timer corruption.
-	// If Go code called during preemption check triggered a page fault,
-	// sync_return's BIC cleared DAIF.I. A timer between MSR and ERET
-	// overwrites ELR/SPSR with hardware-set values → corrupted ERET.
+	// An IRQ taken between the MSRs and ERET would overwrite both. Exception
+	// entry masks IRQs, but do not rely on the Go code called above having left
+	// them masked.
 	MSR	$2, DAIFSet  // disable IRQs
 	MSR	R10, ELR_EL1
 	MSR	R11, SPSR_EL1
@@ -2190,7 +2177,7 @@ el0_sync_handler:
 	// Without this, timer preemption during SVC handling (e.g., when
 	// enableIRQsAndWait or waitForNextOrOwnWakeSchedLockHeld explicitly enable IRQs)
 	// saves the EL1 context (ELR inside this handler, SPSR=EL1) as the
-	// thread's context. When restored, the thread ERETsto EL1 inside
+	// thread's context. When restored, the thread ERETs to EL1 inside
 	// the handler with a corrupted SP_EL1 stack — livelock.
 	// Cleared in el0_return before ERET.
 	MOVD	$1, R10
@@ -2239,11 +2226,11 @@ el0_mpnil_halt:
 skip_g_switch_el0:
 	// SVC from userspace - first save ELR and SPSR for clone
 	// Without this, clone would use stale values from a previous EL1 syscall!
-	// CRITICAL: R0-R17 are caller-saved and will be clobbered by function calls!
-	// We must save SPSR to a callee-saved register (R19) before calling SetSyscallELR.
-	LDP	EXC_FRAME_ELR_SPSR(RSP), (R0, R19)  // Load ELR into R0, SPSR into R19 (callee-saved)
-	GO_CALL_1_0(·SetSyscallELR, R0)          // SetSyscallELR(elr) - may clobber R0-R17
-	GO_CALL_1_0(·SetSyscallSPSR, R19)        // SetSyscallSPSR(spsr) - R19 preserved
+	// SPSR waits in R19 across the SetSyscallELR call. Go has no callee-saved
+	// registers, so this relies on SetSyscallELR's compiled code leaving R19 alone.
+	LDP	EXC_FRAME_ELR_SPSR(RSP), (R0, R19)  // Load ELR into R0, SPSR into R19
+	GO_CALL_1_0(·SetSyscallELR, R0)          // SetSyscallELR(elr)
+	GO_CALL_1_0(·SetSyscallSPSR, R19)        // SetSyscallSPSR(spsr)
 
 	// Clear InCloneSetup flag for current thread (if set)
 	// This marks the clone child as having completed its setup phase.
@@ -2264,7 +2251,6 @@ el0_skip_clear_clone_setup:
 	LDP	EXC_FRAME_X0+32(RSP), (R6, R7)     // R6 = arg4, R7 = arg5
 
 
-	// Re-load args (R14/R15 were scratch)
 	LDP	EXC_FRAME_X8(RSP), (R0, R1)        // R0 = syscall num (X8)
 	LDP	EXC_FRAME_X0(RSP), (R2, R3)        // R2 = arg0, R3 = arg1
 	LDP	EXC_FRAME_X0+16(RSP), (R4, R5)     // R4 = arg2, R5 = arg3
@@ -2294,16 +2280,16 @@ el0_skip_clear_clone_setup:
 el0_no_sigreturn:
 
 	// Check if syscall handler requested a context switch
-	// Call GetSyscallSwitchTarget() - returns 0 if no switch, non-zero for target node pointer
+	// Call GetSyscallSwitchTarget() - returns 0 if no switch, else the target ThreadContext pointer
 	GO_CALL_0_1(·GetSyscallSwitchTarget)
-	MOVD	R0, R20            // R20 = switch target (thread node pointer as uint64)
+	MOVD	R0, R20            // R20 = switch target (ThreadContext pointer)
 
-	// Check if context switch needed (R20 != 0 means switch to that thread node)
+	// Check if context switch needed (R20 != 0 means switch to that thread)
 	CBZ	R20, el0_no_switch
 
 	// Context switch requested - call DoContextSwitch(framePtr, targetPtr) to get new context
 	MOVD	RSP, R0            // R0 = framePtr (current exception frame)
-	MOVD	R20, R1            // R1 = targetPtr (thread node pointer)
+	MOVD	R20, R1            // R1 = targetPtr (ThreadContext pointer)
 	GO_CALL_2_1(·DoContextSwitch, R0, R1)
 	MOVD	R0, R21            // R21 = pointer to new ThreadContext
 
@@ -2412,12 +2398,13 @@ skip_g_switch_el0_nsc:
 	GO_CALL_1_0(·SaveContextFromFrame, R22)
 
 	// Call HandleUnhandledExceptionAsm(excInfo, faultAddr, faultPC)
-	// Returns: 0 if signal was queued (return via normal path),
-	//          non-zero = pointer to next ThreadContext (shepherd killed)
+	// Returns a ThreadContext pointer: the current thread's, set up to enter its
+	// signal handler, or the next thread's after a kill. 0 means there is no
+	// current thread or no thread left; we halt.
 	GO_CALL_3_1(·HandleUnhandledExceptionAsm, R19, R20, R21)
 
-	// Check result: R0 = context pointer (signal delivered or shepherd killed), 0 = error
-	CBZ	R0, el0_unhandled_halt  // 0 = shouldn't happen, halt
+	// Check result: R0 = context pointer (signal delivered or shepherd killed), or 0
+	CBZ	R0, el0_unhandled_halt  // 0 = nothing to run, halt
 
 	// R0 = pointer to ThreadContext (signal handler or next thread)
 	// Load context and ERET to next thread
@@ -2512,11 +2499,8 @@ skip_g_switch_el0_nsc:
 	DSB	$15
 	ISB	$15
 
-// Legacy el0_not_svc diagnostic+hang removed — exceptions now handled via signals
-// (Old code printed [FRM:ESR=... and page table walk, then hung forever)
-
 el0_unhandled_halt:
-	// Fallback halt if HandleUnhandledExceptionAsm somehow falls through
+	// Reached when HandleUnhandledExceptionAsm returns 0
 	B	el0_unhandled_halt
 el0_return:
 	// DEBUG: SP corruption guard — catch SP_EL1 at/above stack top
@@ -2747,17 +2731,12 @@ el0_bad_elr_halt:
 	B	el0_bad_elr_halt
 
 el0_elr_ok:
-	// CRITICAL: Mask IRQs before writing ELR/SPSR to system registers.
-	// After a nested page fault during the SVC handler's Go code,
-	// sync_return's BIC clears DAIF.I, leaving PSTATE.I=0 (IRQs enabled).
-	// Without this mask, a timer IRQ between MSR ELR/SPSR and ERET would
-	// overwrite ELR_EL1/SPSR_EL1 with hardware-set values (kernel PC, EL1h).
-	// Our ERET would then jump back into the handler with SP at stack top
-	// (frame already popped) — causing the data abort at ldr x28, [sp, #224].
-	// ERET restores PSTATE from SPSR (DAIF.I=0 for EL0), re-enabling IRQs.
-	// Under TCG this is a no-op (PSTATE.I already 1 or timer granularity
-	// prevents hitting this window). Under HVF the real hardware timer can
-	// fire between any two instructions.
+	// CRITICAL: Mask IRQs before writing ELR/SPSR. A timer IRQ between the MSRs
+	// and ERET would overwrite both with kernel values (PC in this handler,
+	// EL1h), and ERET would jump back into the handler with the frame already
+	// popped. ERET restores PSTATE from SPSR, which re-enables IRQs.
+	// Exception entry masks IRQs, but do not rely on the Go code called above
+	// having left them masked.
 	MSR	$2, DAIFSet  // disable IRQs
 
 	MSR	R10, ELR_EL1
@@ -2829,8 +2808,7 @@ el0_elr_ok:
 // ============================================================================
 // el0_irq_handler - IRQ from EL0 (userspace)
 // ============================================================================
-// For now, just forward to the regular IRQ handler
-// TODO: May need different handling for userspace context
+// Same handler as EL1 IRQs.
 el0_irq_handler:
 	B	irq_exception_handler
 
