@@ -9,12 +9,16 @@
 // PASS/FAIL lines to the UART, ending with one `[xfertest] PASS all checks
 // done` or `[xfertest] FAIL checks failed` line. `go tool boot-grade` reads
 // the serial log: it requires the PASS lines listed in
-// config/boot-markers.arm64.txt and fails the boot on any FAIL line.
+// config/boot-markers.<arch>.txt and fails the boot on any FAIL line.
 //
-// The test uses the linux shepherd as the transfer target (guaranteed to be
-// running before user programs start). Pages transferred to linux remain
-// mapped at high VAs that linux's allocators never touch; the per-boot 8KB
-// leak is acceptable for a boot smoke test.
+// Two shepherds receive pages from this test, and both keep them for good
+// (a few pages per boot, acceptable for a boot smoke test):
+//
+//   - test-fixture-http is the target of the two stages that complete a
+//     hand-over (TransferDMAClump and ShareNetPageWithClient). It reads the
+//     page in its own address space and reports what it saw (ProtoPageCheckReq).
+//   - the linux shepherd is the target of the rollback stages, where the
+//     kernel is made to fail half-way and nothing must arrive.
 //
 // Every stage that waits for another shepherd, the network or a delegated
 // syscall runs under a time limit (maz/internal/teststage), so a lost
@@ -65,7 +69,10 @@ const (
 	tag       = "[xfertest] "
 	patternA  = byte(0xAB)
 	patternB  = byte(0xCD)
-	targetSym = "linux" // resolvable via sys.GetShepherdByName
+	targetSym = "linux" // target of the rollback stages; resolvable via sys.GetShepherdByName
+	// peerSym is the shepherd that receives the pages of the two stages that
+	// complete a hand-over, and checks them from its side.
+	peerSym = "test-fixture-http"
 
 	// nonDefaultElfFlags is what the two flag-preserve stages pass as the
 	// target's flags: it differs from the caller's own R+W, so a rollback
@@ -82,8 +89,12 @@ const (
 	// pipe2, chdir: a handful of delegated syscalls. Measured: under 1 s each
 	// on ARM64, up to 2 s on amd64.
 	limitDelegated = 60 * time.Second
-	// One kernel page-transfer syscall. Measured: under 1 s; the 4104-page
-	// rollback stage up to 2 s.
+	// The wait for test-fixture-http to be ready. It is launched after
+	// xfertest, but xfertest's first stages take far longer than its launch:
+	// measured, it was ready before xfertest asked in every boot (0 s).
+	peerReadySeconds = 60
+	// One kernel page-transfer syscall and at most one round trip to the
+	// peer. Measured: under 1 s; the 4104-page rollback stage up to 2 s.
 	limitTransfer = 60 * time.Second
 	// The NetIPC stages against net.elf's own stack (loopback): connect,
 	// UDP, TCP. Measured: 1 to 3 s each.
@@ -109,12 +120,10 @@ func MazarinMain() {
 	} else {
 		stages.Say("FAIL checks failed; staying alive")
 	}
-	// MUST reach this unconditionally. xfertest can have live clump
-	// entries in linux's address space (post-TransferDMAClump) or pages
-	// shared into linux (post-ShareNetPageWithClient) at this point. The
-	// kernel's CleanupShepherdDMAClumps BuddyFreeTyped's clump pages
-	// without consulting PageDescriptor.RefCount, so exiting would yank
-	// linux's mappings (use-after-free). Tracked as a separate ticket.
+	// MUST reach this unconditionally. xfertest can have pages shared into
+	// test-fixture-http (post-ShareNetPageWithClient) at this point, and
+	// goroutines of stages that were given up may still be blocked. Exiting
+	// would take the shared pages from under the peer.
 	sys.SetReady(true)
 	select {}
 }
@@ -148,6 +157,15 @@ func runSmokeTests() bool {
 		return false
 	}
 
+	// One dispatcher for ring 0, started before any stage: its routes are
+	// fixed at Start, and a second reader on the same ring would race the
+	// first for every response.
+	peer := &pagePeer{resp: make(chan ipc.PageCheckRespPayload, 4)}
+	disp := uring.NewDispatcher()
+	disp.OnFunc(ipc.ProtoPageCheckResp, decodePageCheckResp, peer.deliver)
+	disp.OnFunc(ipc.ProtoNetIPCResp, netclient.DecodeAny, deliverNetResp)
+	disp.Start()
+
 	// --- Test 0: pipe2 guest round-trip (MAZ-121) ---
 	// Proves DoD items 1-3 from the guest side: os.Pipe() -> pipe2(O_CLOEXEC)
 	// delegated to the linux shepherd, a byte round-trip through the shared
@@ -168,18 +186,28 @@ func runSmokeTests() bool {
 	// its own [schedtest] PASS/FAIL lines. Early for the same reason.
 	ok = testSched(targetSID) && ok
 
-	ok = stages.Run("TransferDMAClump", limitTransfer, func(st *teststage.Stage) bool {
-		return testTransferDMAClump(st, targetSID)
-	}) && ok
+	// The two stages that complete a hand-over need the peer. Without it
+	// they do not run, and the lookup's FAIL line stands for them.
+	var havePeer bool
+	peer.sid, havePeer = lookupShepherd(peerSym, peerReadySeconds)
+	ok = havePeer && ok
+
+	if havePeer {
+		ok = stages.Run("TransferDMAClump", limitTransfer, func(st *teststage.Stage) bool {
+			return testTransferDMAClump(st, peer)
+		}) && ok
+	}
 	ok = stages.Run("TransferDMAClump rollback", limitTransfer, func(st *teststage.Stage) bool {
 		return testTransferDMAClumpRollback(st, targetSID)
 	}) && ok
 	ok = stages.Run("TransferDMAClump flag-preserve", limitTransfer, func(st *teststage.Stage) bool {
 		return testTransferDMAClumpFlags(st, targetSID)
 	}) && ok
-	ok = stages.Run("ShareNetPageWithClient", limitTransfer, func(st *teststage.Stage) bool {
-		return testShareNetPage(st, targetSID)
-	}) && ok
+	if havePeer {
+		ok = stages.Run("ShareNetPageWithClient", limitTransfer, func(st *teststage.Stage) bool {
+			return testShareNetPage(st, peer)
+		}) && ok
+	}
 
 	// --- Test 3: NetIPC round-trip against net.elf via NetClient ---
 	ok = testNetClient() && ok
@@ -235,9 +263,61 @@ func lookupShepherd(name string, maxWaitSeconds int) (int, bool) {
 	return sid, true
 }
 
+// pagePeer is test-fixture-http as xfertest uses it: a process that reads a
+// range of its own address space on request and says what it found.
+type pagePeer struct {
+	sid    int
+	nextID atomic.Uint32
+	// resp receives the peer's answers from the dispatcher goroutine.
+	resp chan ipc.PageCheckRespPayload
+}
+
+func decodePageCheckResp(msg *ipc.UringIPCMsg) any { return *ipc.DecodePageCheckResp(msg) }
+
+// deliver runs on the dispatcher goroutine and must not block: an answer
+// nobody is waiting for any more (its stage was given up) is dropped when the
+// channel is full.
+func (p *pagePeer) deliver(v any) {
+	select {
+	case p.resp <- v.(ipc.PageCheckRespPayload):
+	default:
+	}
+}
+
+// check asks the peer to compare length bytes at va, in the peer's address
+// space, with want, and then, if fill is true, to overwrite them with
+// fillWith. It returns the peer's count of wrong bytes and the offset of the
+// first one. The wait for the answer has no limit of its own: the caller is a
+// stage under Runner.Run. Answers to earlier requests are skipped.
+func (p *pagePeer) check(st *teststage.Stage, va uintptr, length int, want byte, fill bool, fillWith byte) (wrong, firstBad uint32, ok bool) {
+	req := ipc.PageCheckReqPayload{
+		ReqID:  p.nextID.Add(1),
+		Length: uint32(length),
+		VA:     uint64(va),
+		Want:   want,
+		Fill:   fillWith,
+	}
+	if fill {
+		req.Flags = ipc.PageCheckFill
+	}
+	msg := ipc.EncodePageCheckReq(&req, int16(os.Getpid()))
+	if err := uring.Send(p.sid, &msg); err != nil {
+		st.Say("FAIL: page check request to " + peerSym + ": " + err.Error())
+		return 0, 0, false
+	}
+	for {
+		resp := <-p.resp
+		if resp.ReqID == req.ReqID {
+			return resp.Wrong, resp.FirstBad, true
+		}
+	}
+}
+
 // testTransferDMAClump is Test 1: SyscallTransferDMAClump hands one clump to
-// the target.
-func testTransferDMAClump(st *teststage.Stage, targetSID int) bool {
+// the peer. A hand-over means three things, and each is checked: the call
+// succeeds, the source no longer has the page, and the target has it with the
+// bytes the source wrote. The target's side is read by the target.
+func testTransferDMAClump(st *teststage.Stage, peer *pagePeer) bool {
 	clump1, err := mem.AllocContiguous(4096)
 	if err != nil {
 		st.Say("FAIL: AllocContiguous#1: " + err.Error())
@@ -246,7 +326,8 @@ func testTransferDMAClump(st *teststage.Stage, targetSID int) bool {
 	for i := range clump1.Buf {
 		clump1.Buf[i] = patternA
 	}
-	dstVA, err := sys.TransferDMAClump(targetSID, clump1.Addr, 0)
+	size := len(clump1.Buf)
+	dstVA, err := sys.TransferDMAClump(peer.sid, clump1.Addr, 0)
 	if err != nil {
 		st.Say("FAIL: TransferDMAClump: " + err.Error())
 		return false
@@ -255,7 +336,24 @@ func testTransferDMAClump(st *teststage.Stage, targetSID int) bool {
 		st.Say("FAIL: TransferDMAClump returned VA=0")
 		return false
 	}
-	st.Say("PASS TransferDMAClump dstVA=0x" + sys.Hex64(uint64(dstVA)))
+	// The page is the peer's now. clump1.Buf must not be touched from here
+	// on: on a correct kernel that is a fault.
+	if flags := sys.GetPTEFlags(clump1.Addr); flags != 0 {
+		st.Say("FAIL: TransferDMAClump left the page mapped in the source (PTE flags=0x" +
+			sys.Hex64(uint64(flags)) + "): it is in both address spaces")
+		return false
+	}
+	wrong, firstBad, ok := peer.check(st, dstVA, size, patternA, false, 0)
+	if !ok {
+		return false
+	}
+	if wrong != 0 {
+		st.Say("FAIL: TransferDMAClump: the target reads " + sys.Itoa(int64(wrong)) + " of " +
+			sys.Itoa(int64(size)) + " bytes wrong at dstVA, first at offset " + sys.Itoa(int64(firstBad)))
+		return false
+	}
+	st.Say("PASS TransferDMAClump dstVA=0x" + sys.Hex64(uint64(dstVA)) +
+		" (source unmapped, target read " + sys.Itoa(int64(size)) + " bytes)")
 	return true
 }
 
@@ -346,8 +444,13 @@ func testTransferDMAClumpFlags(st *teststage.Stage, targetSID int) bool {
 	return true
 }
 
-// testShareNetPage is Test 2: SyscallShareNetPageWithClient.
-func testShareNetPage(st *teststage.Stage, targetSID int) bool {
+// testShareNetPage is Test 2: SyscallShareNetPageWithClient maps a page of
+// the caller into the peer as well. Checked: the call succeeds, the peer
+// reads the caller's bytes, the caller keeps its mapping, and the two
+// mappings are one page: the peer then writes the other pattern through its
+// mapping and the caller must see every byte of it. A kernel that gave the
+// peer a copy passes the first three.
+func testShareNetPage(st *teststage.Stage, peer *pagePeer) bool {
 	clump2, err := mem.AllocContiguous(4096)
 	if err != nil {
 		st.Say("FAIL: AllocContiguous#2: " + err.Error())
@@ -356,7 +459,7 @@ func testShareNetPage(st *teststage.Stage, targetSID int) bool {
 	for i := range clump2.Buf {
 		clump2.Buf[i] = patternB
 	}
-	clientVA, err := sys.ShareNetPageWithClient(targetSID, clump2.Addr, 0)
+	clientVA, err := sys.ShareNetPageWithClient(peer.sid, clump2.Addr, 0)
 	if err != nil {
 		st.Say("FAIL: ShareNetPageWithClient: " + err.Error())
 		return false
@@ -365,7 +468,28 @@ func testShareNetPage(st *teststage.Stage, targetSID int) bool {
 		st.Say("FAIL: ShareNetPageWithClient returned VA=0")
 		return false
 	}
-	st.Say("PASS ShareNetPageWithClient clientVA=0x" + sys.Hex64(uint64(clientVA)))
+	if sys.GetPTEFlags(clump2.Addr) == 0 {
+		st.Say("FAIL: ShareNetPageWithClient took the page from the owner (no mapping left at the owner's VA)")
+		return false
+	}
+	wrong, firstBad, ok := peer.check(st, clientVA, len(clump2.Buf), patternB, true, patternA)
+	if !ok {
+		return false
+	}
+	if wrong != 0 {
+		st.Say("FAIL: ShareNetPageWithClient: the client reads " + sys.Itoa(int64(wrong)) + " of " +
+			sys.Itoa(int64(len(clump2.Buf))) + " bytes wrong at clientVA, first at offset " + sys.Itoa(int64(firstBad)))
+		return false
+	}
+	for i, b := range clump2.Buf {
+		if b != patternA {
+			st.Say("FAIL: ShareNetPageWithClient: the client's write is not visible to the owner (byte " +
+				sys.Itoa(int64(i)) + " = 0x" + sys.Hex64(uint64(b)) + "): the client has a copy, not the page")
+			return false
+		}
+	}
+	st.Say("PASS ShareNetPageWithClient clientVA=0x" + sys.Hex64(uint64(clientVA)) +
+		" (client read " + sys.Itoa(int64(len(clump2.Buf))) + " bytes, owner sees the client's write)")
 	return true
 }
 
@@ -899,6 +1023,18 @@ func testPipe2(st *teststage.Stage) bool {
 	return true
 }
 
+// netClient is the NetClient of the NetIPC stages, nil until testNetClient
+// has made it. The dispatcher is started before that (see runSmokeTests), so
+// its NetIPC route goes through this pointer.
+var netClient atomic.Pointer[netclient.NetClient]
+
+// deliverNetResp is the dispatcher's ProtoNetIPCResp route.
+func deliverNetResp(v any) {
+	if nc := netClient.Load(); nc != nil {
+		(*nc).HandleResp(v)
+	}
+}
+
 // testNetClient drives the Phase 4 NetClient against net.elf and prints
 // PASS/FAIL per stage. NetClient's pending-map handles ReqID matching;
 // stages just call ergonomic methods. If the NetClient cannot be set up, the
@@ -920,9 +1056,7 @@ func testNetClient() bool {
 			return false
 		}
 		c := netclient.New(netSID)
-		disp := uring.NewDispatcher()
-		disp.OnFunc(ipc.ProtoNetIPCResp, netclient.DecodeAny, c.HandleResp)
-		disp.Start()
+		netClient.Store(&c)
 		if err := c.Connect(0, 0); err != nil {
 			st.Say("FAIL: Connect: " + err.Error())
 			return false
@@ -934,7 +1068,7 @@ func testNetClient() bool {
 		return false
 	}
 
-	// The three stages below share nc and its dispatcher: a second
+	// The three stages below share nc and the one dispatcher: a second
 	// NetClient on the same uring races for response delivery and times
 	// out on Connect.
 	ok := stages.Run("NetIPC UDP", limitNetLocal, func(st *teststage.Stage) bool {

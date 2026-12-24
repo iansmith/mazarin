@@ -32,8 +32,11 @@ path = "/slides.maz"
 name = "net"
 path = "/net.elf"
 
-# Boot-time smoke test for the MAZ-29 ownership-primitive syscalls
-# (SyscallTransferDMAClump + SyscallShareNetPageWithClient + PD_NET_OWNED_SHARED).
+# Boot-time smoke test that began with the MAZ-29 ownership-primitive syscalls
+# (SyscallTransferDMAClump + SyscallShareNetPageWithClient) and now also holds
+# the pipe2, chdir, FP-register, scheduler, NetIPC, rollback, block/wake and
+# console stages. Its hand-over stages use test-fixture-http (below) as the
+# receiving side and wait for it.
 [[shepherd]]
 name = "xfertest"
 path = "/xfertest.maz"
@@ -68,9 +71,12 @@ path = "/transferprobe.maz"
 #                 B-node for stage 4 (chained share A→B→C).
 #   shareprobe  = consumer for all stages (reads PatternA, writes PatternB,
 #                 releases).
-#   test-fixture-http = A-node for stage 5 only: allocates a Slab, fills
-#                 PatternA, shares with sharetest (B), then verifies PatternB
-#                 after the full A→B→C round-trip.
+#   test-fixture-http = a test peer that serves two requests: for sharetest's
+#                 stage 4 it is the A-node (allocates a Slab, fills PatternA,
+#                 shares with sharetest (B), then verifies PatternB after the
+#                 full A→B→C round-trip); for xfertest it receives a
+#                 transferred and a shared page and reports what it reads
+#                 there (MAZ-277).
 # PASS = `[sharetest] all stages PASS` + `[test-fixture-http] PASS chain A→B→C`
 [[shepherd]]
 name = "test-fixture-http"
