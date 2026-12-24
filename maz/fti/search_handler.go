@@ -13,7 +13,9 @@ import (
 	"mazzy/shared/ipc"
 )
 
-// searchHandler processes SearchMail requests from maildb.
+// searchHandler answers SearchMail requests. Search does not work yet: no
+// client sends SearchMail, and documents are indexed under the default mapping,
+// which has no fields, so a query would find nothing (MAZ-268).
 type searchHandler struct {
 	index bleve.Index
 }

@@ -100,18 +100,12 @@ func main() {
 
 	// 2. Wait for core services, then maildb.
 	tDep := time.Now()
-	if err := sys.WaitForCoreServices(20); err != nil {
-		panic(fmt.Sprintf("[mail] FATAL: core services: %v", err))
-	}
-	if err := sys.WaitForShepherdReady("maildb", 300); err != nil {
-		fmt.Printf("[mail] WARNING: maildb not ready (%v), continuing without mail data\n", err)
-		maildbSID = -1
-	}
-	scratch, err := sys.SetupScratchDir(true)
-	if err != nil {
-		panic(fmt.Sprintf("[mail] FATAL: scratchdir: %v", err))
-	}
-	fmt.Printf("[mail] scratch dir: %s\n", scratch)
+	mazhost.EnterScratchDir("mail", func() {
+		if err := sys.WaitForShepherdReady("maildb", 300); err != nil {
+			fmt.Printf("[mail] WARNING: maildb not ready (%v), continuing without mail data\n", err)
+			maildbSID = -1
+		}
+	})
 	fmt.Printf("[mail:timing] wait deps: %v\n", time.Since(tDep))
 
 	rachelSID = sys.MustGetShepherdByName("rachel")
@@ -471,10 +465,6 @@ func handleMailResponse(v any) {
 		handleCreateCollectionResp(&resp)
 	case mailproto.RespBody:
 		handleBodyResp(&resp)
-	case mailproto.RespMarkRead:
-		fmt.Printf("[mail] MarkRead ack: errCode=%d\n", resp.ErrCode)
-	case mailproto.RespMarkDeleted:
-		fmt.Printf("[mail] MarkDeleted ack: errCode=%d newSize=%d\n", resp.ErrCode, resp.NewSize)
 	default:
 		if cache != nil {
 			cache.HandleResponse(v)

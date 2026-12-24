@@ -32,13 +32,13 @@ func actionForCode(code uint16) string {
 	return ""
 }
 
-// usLookup returns the US QWERTY character for a keycode, accounting
-// for shift and capslock state.
-func usLookup(code uint16, shift, capsLock bool) rune {
-	if int(code) >= len(usNormal) {
+// lookup returns the character for a physical key position, accounting for
+// shift and capslock state.
+func (l layout) lookup(code uint16, shift, capsLock bool) rune {
+	if int(code) >= len(l.normal) {
 		return 0
 	}
-	normal := usNormal[code]
+	normal := l.normal[code]
 	if normal == 0 {
 		return 0
 	}
@@ -47,7 +47,7 @@ func usLookup(code uint16, shift, capsLock bool) rune {
 		wantUpper = !wantUpper
 	}
 	if wantUpper {
-		if s := usShifted[code]; s != 0 {
+		if s := l.shifted[code]; s != 0 {
 			return s
 		}
 	}

@@ -14,7 +14,6 @@ import (
 	"mazzy/mazarin/mancini"
 	"mazzy/mazarin/mem"
 	"mazzy/mazarin/sys"
-	"time"
 )
 
 // windowTitleBar is the TitleBar implementation used for all managed windows.
@@ -89,34 +88,19 @@ func windowVisibleRect(ta *trackedApp, focused bool) image.Rectangle {
 	return faceScreenRect(ta)
 }
 
-// dumpWindowGeometry prints diagnostic info about a tracked window's geometry.
-// Used to investigate edge artifacts: backing-store size vs face vs visible rect.
-func dumpWindowGeometry(reason string, ta *trackedApp) {
-	if ta == nil {
-		return
-	}
-	// geometry dump removed — per-event noise
-}
-
-// dumpAllWindowGeometry prints geometry for every tracked window in z-order.
-func dumpAllWindowGeometry(reason string) {
-	// all-window geometry dump removed — per-event noise
-	for i, sid := range zOrder {
-		ta, ok := trackedApps[sid]
-		if !ok {
-			continue
-		}
-		dumpWindowGeometry(fmt.Sprintf("%s[z=%d]", reason, i), ta)
-	}
-	// per-window geometry dump removed — per-event noise
-}
-
 // exposedRegion returns the set of non-overlapping rectangles that
 // represent the visible portion of the window identified by sid.
 // It subtracts the bounds of every window above sid in z-order.
 // Unfocused windows use only their face rect (no shadow borders) for
 // both their own bounds and for occluding windows below.
 func exposedRegion(sid int) []image.Rectangle {
+	return exposedRegionExcluding(sid, -1)
+}
+
+// exposedRegionExcluding is like exposedRegion but ignores excludeSID when
+// computing occlusion. Used to render the drag background as if the dragged
+// window doesn't exist.
+func exposedRegionExcluding(sid, excludeSID int) []image.Rectangle {
 	ta, ok := trackedApps[sid]
 	if !ok {
 		return nil
@@ -138,6 +122,9 @@ func exposedRegion(sid int) []image.Rectangle {
 	for _, aboveSID := range zOrder {
 		if aboveSID == sid {
 			break // reached our window; everything below is behind us
+		}
+		if aboveSID == excludeSID {
+			continue
 		}
 		above, ok := trackedApps[aboveSID]
 		if !ok {
@@ -228,7 +215,7 @@ func restoreBorderBackground(sid int, exposed []image.Rectangle, fb []byte, fbSt
 			}
 		}
 		if len(clipped) > 0 {
-			blitWindow(belowSID, clipped, fb, fbStride, belowSID == mouseFocusSID)
+			blitWindow(belowSID, clipped, fb, fbStride)
 		}
 	}
 }
@@ -275,11 +262,9 @@ func fillDesktopBG(dst []byte) {
 }
 
 // blitWindow copies the exposed region of sid's backing store to the
-// framebuffer. Each exposed rect is copied scanline by scanline.
-// fb is the framebuffer pixel slice, fbStride is bytes per framebuffer row.
-// blit debug counter removed — per-event noise
-
-func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int, focused bool) {
+// screen-sized buffer fb (the framebuffer or the drag background), whose rows
+// are fbStride bytes. Each exposed rect is copied scanline by scanline.
+func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int) {
 	ta, ok := trackedApps[sid]
 	if !ok || ta.backingStore == nil {
 		return
@@ -287,11 +272,6 @@ func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int, foc
 	bs := ta.backingStore
 	bsStride := int(ta.bsStride)
 	winX, winY := screenOrigin(ta) // top-left of full buffer on screen
-
-	// blit counter removed — per-event noise
-
-	// Log first 3 blits per SID for debugging.
-	// First 3 blits + every-500th geometry dump removed — per-event noise
 
 	bsW := int(ta.bsWidth)
 	bsH := int(ta.bsHeight)
@@ -389,107 +369,12 @@ func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int, foc
 // Unfocused (Flush): opaque surface-colored face with no neumorphic shadows.
 // Only the face area (titlebar + content) is meaningful; border zones are
 // transparent and never blitted for unfocused windows.
-// decorPhaseStats holds per-phase timing for a single renderDecorOnce call.
-type decorPhaseStats struct {
-	bufAllocNs int64
-	dcCreateNs int64
-	neuBoxNs   int64 // NeuBoxWith total (only for Raised)
-	fillNs     int64 // rounded rect fill (only for Flush)
-	titleBarNs int64
-}
-
-// decorPhaseAccum accumulates per-phase timing across a resize operation.
-var decorPhaseAccum struct {
-	active         bool
-	focusedCalls   int
-	unfocusedCalls int
-	// Focused (Raised) phase totals.
-	fBufAlloc time.Duration
-	fDCCreate time.Duration
-	fNeuBox   time.Duration
-	fTitleBar time.Duration
-	// Unfocused (Flush) phase totals.
-	uBufAlloc time.Duration
-	uDCCreate time.Duration
-	uFill     time.Duration
-	uTitleBar time.Duration
-	// drawPerf snapshots for isolating NeuBox internals.
-	fAllocNs   int64
-	fGGDrawNs  int64
-	fConvertNs int64
-	fBlurNs    int64
-	fComposeNs int64
-	fFaceNs    int64
-	fBlurCount int64
-}
-
-func decorPhaseReset() {
-	decorPhaseAccum = struct {
-		active         bool
-		focusedCalls   int
-		unfocusedCalls int
-		fBufAlloc      time.Duration
-		fDCCreate      time.Duration
-		fNeuBox        time.Duration
-		fTitleBar      time.Duration
-		uBufAlloc      time.Duration
-		uDCCreate      time.Duration
-		uFill          time.Duration
-		uTitleBar      time.Duration
-		fAllocNs       int64
-		fGGDrawNs      int64
-		fConvertNs     int64
-		fBlurNs        int64
-		fComposeNs     int64
-		fFaceNs        int64
-		fBlurCount     int64
-	}{active: true}
-}
-
-func decorPhaseReport() {
-	a := &decorPhaseAccum
-	if !a.active || (a.focusedCalls == 0 && a.unfocusedCalls == 0) {
-		return
-	}
-	a.active = false
-
-	fmt.Printf("\n=== DECORATION PHASE BREAKDOWN ===\n")
-	if a.focusedCalls > 0 {
-		fmt.Printf("Focused (Raised) — %d calls:\n", a.focusedCalls)
-		fmt.Printf("  buf alloc:   %s\n", a.fBufAlloc)
-		fmt.Printf("  DC create:   %s\n", a.fDCCreate)
-		fmt.Printf("  NeuBoxWith:  %s\n", a.fNeuBox)
-		// NeuBox internal breakdown from drawPerf deltas.
-		fmt.Printf("    shadow alloc:  %d us\n", a.fAllocNs/1000)
-		fmt.Printf("    gg rasterize:  %d us\n", a.fGGDrawNs/1000)
-		fmt.Printf("    RGBA→NRGBA:    %d us\n", a.fConvertNs/1000)
-		fmt.Printf("    gaussian blur: %d us (%d blurs)\n", a.fBlurNs/1000, a.fBlurCount)
-		fmt.Printf("    compositing:   %d us\n", a.fComposeNs/1000)
-		fmt.Printf("    face fill:     %d us\n", a.fFaceNs/1000)
-		fmt.Printf("  title bar:   %s\n", a.fTitleBar)
-		total := a.fBufAlloc + a.fDCCreate + a.fNeuBox + a.fTitleBar
-		if a.focusedCalls > 0 {
-			fmt.Printf("  avg/call:    %s\n", total/time.Duration(a.focusedCalls))
-		}
-	}
-	if a.unfocusedCalls > 0 {
-		fmt.Printf("Unfocused (Flush) — %d calls:\n", a.unfocusedCalls)
-		fmt.Printf("  buf alloc:   %s\n", a.uBufAlloc)
-		fmt.Printf("  DC create:   %s\n", a.uDCCreate)
-		fmt.Printf("  rect fill:   %s\n", a.uFill)
-		fmt.Printf("  title bar:   %s\n", a.uTitleBar)
-	}
-	fmt.Printf("==================================\n\n")
-}
-
 func renderDecorOnce(ta *trackedApp, depth mancini.NeuDepth, state mancini.WindowState) []byte {
 	tw := int(ta.bsWidth)
 	th := int(ta.bsHeight)
 	stride := int(ta.bsStride)
 
-	t0 := time.Now()
 	buf := make([]byte, len(ta.backingStore))
-	bufAllocDur := time.Since(t0)
 
 	tmpImg := &image.RGBA{
 		Pix:    buf,
@@ -497,9 +382,7 @@ func renderDecorOnce(ta *trackedApp, depth mancini.NeuDepth, state mancini.Windo
 		Rect:   image.Rect(0, 0, tw, th),
 	}
 
-	t1 := time.Now()
 	dc := mancini.NewDrawContextForImage(tmpImg, titleGlyphProvider)
-	dcCreateDur := time.Since(t1)
 
 	x1 := float64(borderLeft)
 	y1 := float64(shadowTop)
@@ -507,56 +390,25 @@ func renderDecorOnce(ta *trackedApp, depth mancini.NeuDepth, state mancini.Windo
 	y2 := float64(th - borderBottom)
 	r := wmTheme.CornerRadius()
 
-	var neuBoxDur, fillDur time.Duration
-
-	{
-		faceColor := pal.Surface()
-		t2 := time.Now()
-		wmTheme.Style().DrawBox(pal, dc, depth, mancini.HeavyWeight,
-			x1, y1, x2, y2, r, faceColor)
-		if depth == mancini.Raised {
-			neuBoxDur = time.Since(t2)
-		} else {
-			fillDur = time.Since(t2)
-		}
-	}
+	wmTheme.Style().DrawBox(pal, dc, depth, mancini.HeavyWeight,
+		x1, y1, x2, y2, r, pal.Surface())
 
 	// Groove around app content area — drawn before title bar so title bar
 	// overlays the top segment.
 	drawAppGroove(dc, tw, th)
 
 	// Title bar drawn AFTER groove so it covers the top groove segment.
-	var titleBarDur time.Duration
 	if windowTitleBar != nil {
 		tbX := float64(borderLeft) + 4
 		tbY := float64(shadowTop) + 2
 		tbW := float64(tw-borderRight) - tbX - 4
 		tbH := float64(titleBarHeight)
-		t3 := time.Now()
 		windowTitleBar.DrawTitleBar(dc, ta.title, state, mancini.AppWindowType, tbX, tbY, tbW, tbH)
-		titleBarDur = time.Since(t3)
 	}
 
 	// Resize handles only on focused (Inset) decoration.
 	if depth == mancini.Inset {
 		drawResizeHandles(dc, tw, th)
-	}
-
-	// Accumulate into phase stats if tracking.
-	if decorPhaseAccum.active {
-		if depth == mancini.Raised {
-			decorPhaseAccum.focusedCalls++
-			decorPhaseAccum.fBufAlloc += bufAllocDur
-			decorPhaseAccum.fDCCreate += dcCreateDur
-			decorPhaseAccum.fNeuBox += neuBoxDur
-			decorPhaseAccum.fTitleBar += titleBarDur
-		} else {
-			decorPhaseAccum.unfocusedCalls++
-			decorPhaseAccum.uBufAlloc += bufAllocDur
-			decorPhaseAccum.uDCCreate += dcCreateDur
-			decorPhaseAccum.uFill += fillDur
-			decorPhaseAccum.uTitleBar += titleBarDur
-		}
 	}
 
 	return buf
@@ -678,63 +530,10 @@ func drawResizeHandle(dc textshape.DrawContext, cx, cy, r, startAngle, endAngle 
 // preRenderDecorations pre-renders both focused (Raised) and unfocused
 // (Flush) decorations into cached buffers and applies the focused state
 // to the backing store. Called once at allocation time.
-// decorTimingStats tracks decoration rendering times during a resize operation.
-var decorTiming struct {
-	active      bool
-	calls       int
-	renderTotal time.Duration // total time in renderDecorOnce (both focused + unfocused)
-	applyTotal  time.Duration // total time in applyDecorations
-	renderMin   time.Duration
-	renderMax   time.Duration
-}
-
-func decorTimingReset() {
-	decorTiming = struct {
-		active      bool
-		calls       int
-		renderTotal time.Duration
-		applyTotal  time.Duration
-		renderMin   time.Duration
-		renderMax   time.Duration
-	}{active: true, renderMin: time.Hour}
-}
-
-func decorTimingReport() {
-	if !decorTiming.active || decorTiming.calls == 0 {
-		return
-	}
-	decorTiming.active = false
-	avg := decorTiming.renderTotal / time.Duration(decorTiming.calls)
-	fmt.Printf("\n=== RACHEL DECORATION TIMING ===\n")
-	fmt.Printf("preRenderDecorations calls: %d\n", decorTiming.calls)
-	fmt.Printf("  Render total:  %s (avg %s, min %s, max %s)\n",
-		decorTiming.renderTotal, avg, decorTiming.renderMin, decorTiming.renderMax)
-	fmt.Printf("  Apply total:   %s\n", decorTiming.applyTotal)
-	fmt.Printf("================================\n\n")
-}
-
 func preRenderDecorations(ta *trackedApp) {
-	t0 := time.Now()
 	ta.decorFocused = renderDecorOnce(ta, mancini.Inset, mancini.Active)
 	ta.decorUnfocused = renderDecorOnce(ta, mancini.Flush, mancini.Inactive)
-	renderDur := time.Since(t0)
-
-	t1 := time.Now()
 	applyDecorations(ta, true)
-	applyDur := time.Since(t1)
-
-	if decorTiming.active {
-		decorTiming.calls++
-		decorTiming.renderTotal += renderDur
-		decorTiming.applyTotal += applyDur
-		if renderDur < decorTiming.renderMin {
-			decorTiming.renderMin = renderDur
-		}
-		if renderDur > decorTiming.renderMax {
-			decorTiming.renderMax = renderDur
-		}
-	}
-
 }
 
 // applyDecorations copies pre-rendered border pixels into the backing store.
@@ -782,52 +581,6 @@ func applyDecorations(ta *trackedApp, focused bool) {
 
 // --- Drag compositing helpers ---
 
-// windowScreenRect returns the full window rect (including borders) in screen
-// coordinates.
-func windowScreenRect(ta *trackedApp) image.Rectangle {
-	ox, oy := screenOrigin(ta)
-	return image.Rect(ox, oy, ox+int(ta.bsWidth), oy+int(ta.bsHeight))
-}
-
-// exposedRegionExcluding is like exposedRegion but ignores excludeSID when
-// computing occlusion. Used to render the drag background as if the dragged
-// window doesn't exist.
-func exposedRegionExcluding(sid, excludeSID int) []image.Rectangle {
-	ta, ok := trackedApps[sid]
-	if !ok {
-		return nil
-	}
-	focused := sid == mouseFocusSID
-	winRect := windowVisibleRect(ta, focused)
-	screenRect := image.Rect(0, 0, int(displayWidth), int(displayHeight))
-	winRect = winRect.Intersect(screenRect)
-	if winRect.Empty() {
-		return nil
-	}
-	rects := []image.Rectangle{winRect}
-
-	for _, aboveSID := range zOrder {
-		if aboveSID == sid {
-			break
-		}
-		if aboveSID == excludeSID {
-			continue // skip the dragged window
-		}
-		above, ok := trackedApps[aboveSID]
-		if !ok {
-			continue
-		}
-		aboveFocused := aboveSID == mouseFocusSID
-		aboveRect := windowVisibleRect(above, aboveFocused)
-		var next []image.Rectangle
-		for _, r := range rects {
-			next = append(next, rectSubtract(r, aboveRect)...)
-		}
-		rects = next
-	}
-	return rects
-}
-
 // copyRectFromBuffer copies a rectangle of pixels from src buffer to dst buffer.
 // Both buffers have the same stride (screen-width * 4). Only copies within bounds.
 func copyRectFromBuffer(dst []byte, dstStride int, src []byte, srcStride int, r image.Rectangle) {
@@ -864,12 +617,7 @@ func startDragComposite(sid int) {
 	dragBGStride = stride
 
 	// Fill with desktop background color.
-	for i := 0; i+3 < bufSize; i += 4 {
-		dragBG[i] = desktopBG.B
-		dragBG[i+1] = desktopBG.G
-		dragBG[i+2] = desktopBG.R
-		dragBG[i+3] = desktopBG.A
-	}
+	fillDesktopBG(dragBG[:bufSize])
 
 	// Render all windows except the dragged one, back-to-front.
 	for i := len(zOrder) - 1; i >= 0; i-- {
@@ -882,7 +630,7 @@ func startDragComposite(sid int) {
 			continue
 		}
 		regions := exposedRegionExcluding(otherSID, sid)
-		blitWindowToBuffer(otherSID, regions, dragBG, dragBGStride)
+		blitWindow(otherSID, regions, dragBG, dragBGStride)
 	}
 
 	ta := trackedApps[sid]
@@ -895,8 +643,7 @@ func startDragComposite(sid int) {
 // endDragComposite cleans up after a titlebar drag ends.
 func endDragComposite() {
 	dragActive = false
-	dumpAllWindowGeometry("endDragComposite")
-	timedBlitAllWindows()
+	blitAllWindows()
 }
 
 // compositeDragWindow re-composites the dragged window over the fixed background.
@@ -909,10 +656,18 @@ func compositeDragWindow() {
 	if !ok || ta.backingStore == nil {
 		return
 	}
+	compositeDragged(ta)
+}
 
+// compositeDragged draws ta, the window being dragged, over the drag background
+// where it is now, and flushes what changed since dragPrevRect.
+func compositeDragged(ta *trackedApp) {
 	oldRect := dragPrevRect
-	newRect := windowVisibleRect(ta, true)
+	newRect := windowVisibleRect(ta, true) // focused = face + light shadow pad
 
+	// Clip all rects to screen bounds. Without this, negative
+	// coordinates cause framebuffer row-wrap (writing to the end
+	// of the previous row instead of the current one).
 	screen := image.Rect(0, 0, int(displayWidth), int(displayHeight))
 	oldClip := oldRect.Intersect(screen)
 	newClip := newRect.Intersect(screen)
@@ -933,8 +688,8 @@ func compositeDragWindow() {
 			copyRectFromBuffer(fbPix, fbStride, dragBG, dragBGStride, s)
 		}
 
-		// 3. Blit the resized window.
-		blitWindow(dragSID, []image.Rectangle{newClip}, fbPix, fbStride, true)
+		// 3. Blit the window at its new place and size (with alpha).
+		blitWindow(ta.sid, []image.Rectangle{newClip}, fbPix, fbStride)
 	}
 
 	// 4. Flush union of old and new rects.
@@ -944,208 +699,4 @@ func compositeDragWindow() {
 	}
 
 	dragPrevRect = newRect
-}
-
-// blitWindowToBuffer is like blitWindow but renders to an arbitrary buffer
-// instead of fbPix. Used for rendering the drag background.
-func blitWindowToBuffer(sid int, regions []image.Rectangle, buf []byte, bufStride int) {
-	ta, ok := trackedApps[sid]
-	if !ok || ta.backingStore == nil {
-		return
-	}
-	bs := ta.backingStore
-	bsStride := int(ta.bsStride)
-	bsW := int(ta.bsWidth)
-	bsH := int(ta.bsHeight)
-	winX, winY := screenOrigin(ta)
-
-	for _, r := range regions {
-		localX0 := r.Min.X - winX
-		localX1 := r.Max.X - winX
-
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			localY := y - winY
-			bufRowOff := y*bufStride + r.Min.X*4
-			bsRowOff := localY*bsStride + localX0*4
-			w := r.Dx() * 4
-
-			if bufRowOff < 0 || bufRowOff+w > len(buf) || bsRowOff < 0 || bsRowOff+w > len(bs) {
-				continue
-			}
-
-			inBorderRow := localY < borderTop || localY >= bsH-borderBottom
-			if inBorderRow {
-				blitScanlineAlpha(buf[bufRowOff:bufRowOff+w], bs[bsRowOff:bsRowOff+w])
-			} else {
-				cStart := borderLeft - localX0
-				if cStart < 0 {
-					cStart = 0
-				}
-				cEnd := (bsW - borderRight) - localX0
-				if cEnd > r.Dx() {
-					cEnd = r.Dx()
-				}
-				if localX0 < borderLeft {
-					lEnd := borderLeft - localX0
-					if lEnd > r.Dx() {
-						lEnd = r.Dx()
-					}
-					blitScanlineAlpha(buf[bufRowOff:bufRowOff+lEnd*4], bs[bsRowOff:bsRowOff+lEnd*4])
-				}
-				if cStart < cEnd {
-					cBufOff := bufRowOff + cStart*4
-					cBsOff := bsRowOff + cStart*4
-					cLen := (cEnd - cStart) * 4
-					copy(buf[cBufOff:cBufOff+cLen], bs[cBsOff:cBsOff+cLen])
-				}
-				if localX1 > bsW-borderRight {
-					rStart := (bsW - borderRight) - localX0
-					if rStart < 0 {
-						rStart = 0
-					}
-					if rStart < r.Dx() {
-						rEnd := r.Dx()
-						rBufOff := bufRowOff + rStart*4
-						rBsOff := bsRowOff + rStart*4
-						rLen := (rEnd - rStart) * 4
-						blitScanlineAlpha(buf[rBufOff:rBufOff+rLen], bs[rBsOff:rBsOff+rLen])
-					}
-				}
-			}
-		}
-	}
-}
-
-// --- Blit timing instrumentation ---
-//
-// Measures the three phases of each single-window blit:
-//   occlusion  = exposedRegion() computation
-//   copy       = blitWindow() pixel copy to framebuffer
-//   flush      = flushRect() → VirtIO GPU transfer+flush syscall
-//
-// Also measures blitAllWindows() as a whole.
-
-// tickBudgetUs is the tick interval in microseconds, set from kernel config.
-// Updated by setTickBudgetHz at startup.
-var tickBudgetUs int64 = 3030 // ~330 Hz (1_000_000 / 330)
-
-func setTickBudgetHz(hz int) {
-	if hz > 0 {
-		tickBudgetUs = 1_000_000 / int64(hz)
-	}
-}
-
-// Per-phase accumulators (microseconds).
-var (
-	btSamples   int64
-	btOcclusUs  int64
-	btCopyUs    int64
-	btFlushUs   int64
-	btTotalUs   int64 // occlusion+copy+flush
-	btMaxUs     int64
-	btMaxOccUs  int64
-	btMaxCopyUs int64
-	btMaxFlshUs int64
-
-	// blitAllWindows timing
-	btAllCount   int64
-	btAllTotalUs int64
-	btAllMaxUs   int64
-)
-
-// blitTimingRecord records one blit's phase durations.
-func blitTimingRecord(occUs, copyUs, flushUs int64) {
-	btSamples++
-	btOcclusUs += occUs
-	btCopyUs += copyUs
-	btFlushUs += flushUs
-	total := occUs + copyUs + flushUs
-	btTotalUs += total
-	if total > btMaxUs {
-		btMaxUs = total
-	}
-	if occUs > btMaxOccUs {
-		btMaxOccUs = occUs
-	}
-	if copyUs > btMaxCopyUs {
-		btMaxCopyUs = copyUs
-	}
-	if flushUs > btMaxFlshUs {
-		btMaxFlshUs = flushUs
-	}
-}
-
-// blitAllTimingRecord records one blitAllWindows duration.
-func blitAllTimingRecord(totalUs int64) {
-	btAllCount++
-	btAllTotalUs += totalUs
-	if totalUs > btAllMaxUs {
-		btAllMaxUs = totalUs
-	}
-}
-
-// blitTimingReport prints accumulated stats and resets counters.
-func blitTimingReport() {
-	if btSamples == 0 {
-		return
-	}
-	avgTotal := btTotalUs / btSamples
-	avgOcc := btOcclusUs / btSamples
-	avgCopy := btCopyUs / btSamples
-	avgFlush := btFlushUs / btSamples
-
-	pctAvg := avgTotal * 100 / tickBudgetUs
-	pctMax := btMaxUs * 100 / tickBudgetUs
-
-	fmt.Printf("[blit:timing] n=%d avg=%dus (occ=%d copy=%d flush=%d) max=%dus (occ=%d copy=%d flush=%d) tick=%dus avg%%=%d max%%=%d\n",
-		btSamples, avgTotal, avgOcc, avgCopy, avgFlush, btMaxUs, btMaxOccUs, btMaxCopyUs, btMaxFlshUs, tickBudgetUs, pctAvg, pctMax)
-
-	if btAllCount > 0 {
-		avgAll := btAllTotalUs / btAllCount
-		pctAll := btAllMaxUs * 100 / tickBudgetUs
-		fmt.Printf("[blit:timing] blitAll n=%d avg=%dus max=%dus max%%=%d\n",
-			btAllCount, avgAll, btAllMaxUs, pctAll)
-	}
-
-	// Reset.
-	btSamples = 0
-	btOcclusUs = 0
-	btCopyUs = 0
-	btFlushUs = 0
-	btTotalUs = 0
-	btMaxUs = 0
-	btMaxOccUs = 0
-	btMaxCopyUs = 0
-	btMaxFlshUs = 0
-	btAllCount = 0
-	btAllTotalUs = 0
-	btAllMaxUs = 0
-}
-
-// timedExposedRegion wraps exposedRegion with timing.
-func timedExposedRegion(sid int) ([]image.Rectangle, time.Duration) {
-	t0 := time.Now()
-	r := exposedRegion(sid)
-	return r, time.Since(t0)
-}
-
-// timedBlitWindow wraps blitWindow with timing.
-func timedBlitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int, focused bool) time.Duration {
-	t0 := time.Now()
-	blitWindow(sid, regions, fb, fbStride, focused)
-	return time.Since(t0)
-}
-
-// timedFlushRect wraps flushRect with timing.
-func timedFlushRect(x, y, w, h int) time.Duration {
-	t0 := time.Now()
-	flushRect(x, y, w, h)
-	return time.Since(t0)
-}
-
-// timedBlitAllWindows wraps blitAllWindows with timing.
-func timedBlitAllWindows() {
-	t0 := time.Now()
-	blitAllWindows()
-	blitAllTimingRecord(time.Since(t0).Microseconds())
 }

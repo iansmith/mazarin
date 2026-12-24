@@ -41,17 +41,16 @@ func MazarinMain() {
 func NewKeyMapper(name string) mancini.KeyMapper {
 	switch strings.ToLower(name) {
 	case "us":
-		return &usKeyMapper{}
+		return newUSKeyMapper()
 	case "dvorak-qwerty":
-		return &dvorakQwertyKeyMapper{}
+		return newDvorakQwertyKeyMapper()
 	default:
 		return &identityKeyMapper{}
 	}
 }
 
 // forceKeyMapperMethods ensures the linker includes the KeyMapper
-// interface method implementations for usKeyMapper, dvorakQwertyKeyMapper,
-// and identityKeyMapper. Without this, the linker may set Ifn=-1
+// interface method implementations for tableKeyMapper and identityKeyMapper. Without this, the linker may set Ifn=-1
 // causing "unreachable method called" panics.
 //
 //go:noinline
@@ -62,7 +61,6 @@ func forceKeyMapperMethods(km mancini.KeyMapper) {
 
 func main() {
 	// Force the linker to include method implementations.
-	forceKeyMapperMethods(&usKeyMapper{})
-	forceKeyMapperMethods(&dvorakQwertyKeyMapper{})
+	forceKeyMapperMethods(&tableKeyMapper{})
 	forceKeyMapperMethods(&identityKeyMapper{})
 }

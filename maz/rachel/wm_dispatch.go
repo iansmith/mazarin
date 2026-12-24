@@ -32,49 +32,6 @@ import (
 // keycodes before forwarding to shepherds. Set during main() init.
 var wmKeyMapper mancini.KeyMapper
 
-// --- Keymapper diagnostics ---
-// Tracks translation results and timing for every key event sent to
-// the keymapper. Periodically dumps a summary to the serial console.
-
-var kmDiagMapCalls int64      // total Map() invocations
-var kmDiagMapNanos int64      // cumulative nanoseconds in Map()
-var kmDiagUntranslated int64  // press events where ch==0 && action==""
-var kmDiagChars int64         // press events that produced a character
-var kmDiagActions int64       // press events that produced an action
-var kmDiagLastDumpAt int64    // kmDiagMapCalls value at last summary dump
-
-const kmDiagInterval = 50 // dump summary every N Map() calls
-
-// kmDiagLog logs every key-down translation result and periodic summaries.
-func kmDiagLog(code uint16, pressed bool, mods uint64, ch rune, action wm.Action, elapsed time.Duration) {
-	kmDiagMapCalls++
-	kmDiagMapNanos += elapsed.Nanoseconds()
-
-	if pressed {
-		if ch == 0 && action == wm.ActionNone {
-			kmDiagUntranslated++
-			// Always log untranslated presses — these are the ones we need to fix.
-			sys.UartWriteString(fmt.Sprintf("[keymap:MISS] code=%d (%s) mods=0x%x elapsed=%v\n",
-				code, keyName(code), mods, elapsed))
-		} else if ch != 0 {
-			kmDiagChars++
-		} else {
-			kmDiagActions++
-		}
-	}
-
-	// Periodic summary.
-	if kmDiagMapCalls-kmDiagLastDumpAt >= kmDiagInterval {
-		kmDiagLastDumpAt = kmDiagMapCalls
-		avgUs := int64(0)
-		if kmDiagMapCalls > 0 {
-			avgUs = kmDiagMapNanos / kmDiagMapCalls / 1000
-		}
-		fmt.Printf("[keymap:stat] calls=%d chars=%d actions=%d MISS=%d avg=%dµs\n",
-			kmDiagMapCalls, kmDiagChars, kmDiagActions, kmDiagUntranslated, avgUs)
-	}
-}
-
 // --- Interactors ---
 
 // WMInteractor represents rachel herself as an input target.
@@ -221,15 +178,11 @@ func (w *WindowInteractor) Move(ev *input.InputEvent) bool {
 func (w *WindowInteractor) KeyDown(ev *input.InputEvent) bool {
 	var ch rune
 	var action wm.Action
-	var elapsed time.Duration
 	if wmKeyMapper != nil {
-		t0 := time.Now()
 		r, astr := wmKeyMapper.Map(ev.Code, true, ev.Mods)
-		elapsed = time.Since(t0)
 		ch = r
 		action = wm.ActionByName(astr)
 	}
-	kmDiagLog(ev.Code, true, ev.Mods, ch, action, elapsed)
 	kp := wm.KeyPress{
 		Code: ev.Code, Mods: ev.Mods,
 		Char: uint32(ch), Action: action,
@@ -246,15 +199,11 @@ func (w *WindowInteractor) KeyDown(ev *input.InputEvent) bool {
 func (w *WindowInteractor) KeyUp(ev *input.InputEvent) bool {
 	var ch rune
 	var action wm.Action
-	var elapsed time.Duration
 	if wmKeyMapper != nil {
-		t0 := time.Now()
 		r, astr := wmKeyMapper.Map(ev.Code, false, ev.Mods)
-		elapsed = time.Since(t0)
 		ch = r
 		action = wm.ActionByName(astr)
 	}
-	kmDiagLog(ev.Code, false, ev.Mods, ch, action, elapsed)
 	// Stop key-repeat animation before sending release.
 	stopKeyRepeat(ev.Code)
 	msg := wm.EncodeKeyRelease(&wm.KeyRelease{
@@ -514,13 +463,8 @@ func (a *DragAgent) startDragResize(wi *WindowInteractor, pressX, pressY int32, 
 	}
 
 	// Determine max total buffer size for the oversized backing store.
-	maxAppW := a.resizeMaxW
-	maxAppH := a.resizeMaxH
-	if edge == EdgeBottom {
-		maxAppH = a.resizeMaxH
-	}
-	maxTotalW := maxAppW + int32(borderLeft) + int32(borderRight)
-	maxTotalH := maxAppH + int32(borderTop) + int32(borderBottom)
+	maxTotalW := a.resizeMaxW + int32(borderLeft) + int32(borderRight)
+	maxTotalH := a.resizeMaxH + int32(borderTop) + int32(borderBottom)
 	maxBytes := int(maxTotalW) * 4 * int(maxTotalH)
 	maxPages := (maxBytes + 4095) / 4096
 
@@ -558,8 +502,6 @@ func (a *DragAgent) startDragResize(wi *WindowInteractor, pressX, pressY int32, 
 	ta.bsStride = maxTotalW * 4
 
 	// Re-render decorations for current (not yet resized) dimensions.
-	decorTimingReset()
-	decorPhaseReset()
 	preRenderDecorations(ta)
 
 	// Share oversized buffer with target app.
@@ -684,8 +626,6 @@ func (a *DragAgent) dragMoveResize(ev *input.InputEvent, wi *WindowInteractor) {
 // for a given drag — if BackingStoreReady arrives interleaved with resizes,
 // the app will skip a draw that should have been the final one.
 func (a *DragAgent) dragEndResize(wi *WindowInteractor) {
-	decorTimingReport()
-	decorPhaseReport()
 	dragIsResize = false
 	ta := wi.ta
 
@@ -703,7 +643,6 @@ func (a *DragAgent) dragEndResize(wi *WindowInteractor) {
 	// Re-render decorations at final size.
 	preRenderDecorations(ta)
 
-	dumpWindowGeometry("dragEndResize/preEndComposite", ta)
 	endDragComposite()
 
 	// Allocate final-size backing store.
@@ -721,21 +660,18 @@ func (a *DragAgent) dragEndResize(wi *WindowInteractor) {
 
 	// Copy content from oversized buffer to final buffer.
 	oversized := a.oversizedBuf
-	oversizedStride := int(ta.bsWidth) * 4 // bsWidth was updated during resize
-	// The oversized buffer may have a wider stride from allocation.
-	// We compute the actual oversized stride from the max dimensions.
+	// The oversized buffer's stride comes from the max width it was allocated for.
 	maxTotalW := int(a.resizeMaxW) + borderLeft + borderRight
-	actualOversizedStride := maxTotalW * 4
+	oversizedStride := maxTotalW * 4
 	finalStride := int(finalW) * 4
 	for row := 0; row < int(finalH); row++ {
-		srcOff := row * actualOversizedStride
+		srcOff := row * oversizedStride
 		dstOff := row * finalStride
 		copyLen := finalStride
 		if srcOff+copyLen <= len(oversized) && dstOff+copyLen <= len(finalBuf) {
 			copy(finalBuf[dstOff:dstOff+copyLen], oversized[srcOff:srcOff+copyLen])
 		}
 	}
-	_ = oversizedStride // used above
 
 	// Update trackedApp to use final buffer.
 	ta.backingStore = finalBuf

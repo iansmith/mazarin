@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sync"
-	"time"
 
 	"mazzy/shared/blockdev"
 )
@@ -197,18 +196,12 @@ func (fs *FileSystem) readBlocks(blockNums []uint32, dst []byte) error {
 
 	// Try batch path.
 	if bdev, ok := fs.device.(blockdev.BatchBlockDevice); ok {
-		if h := ReadBlocksPreHook; h != nil && len(blockNums) > 100 {
-			h(len(blockNums))
-		}
 		// Build LBA list — one device LBA per device sector.
 		// Each fs block may span multiple device sectors.
-		tLBA := time.Now()
 		// Allocate per-call to avoid data races when multiple goroutines
 		// read concurrently (e.g. boot sequence + IPC serve loop).
 		needed := len(blockNums) * int(sectorsPerFSBlock)
 		lbas := make([]uint64, needed)
-		tMake := time.Since(tLBA)
-		tLoopStart := time.Now()
 		if sectorsPerFSBlock == 1 {
 			for i, bn := range blockNums {
 				lbas[i] = uint64(bn)
@@ -223,20 +216,7 @@ func (fs *FileSystem) readBlocks(blockNums []uint32, dst []byte) error {
 				}
 			}
 		}
-		tLoop := time.Since(tLoopStart)
-		tLBADone := time.Since(tLBA)
-		tRead := time.Now()
-		err := bdev.ReadBlocks(lbas, dst)
-		tReadDone := time.Since(tRead)
-		if len(blockNums) > 100 {
-			if ReadBlocksTimingHook != nil {
-				ReadBlocksTimingHook(len(blockNums), tMake, tLoop, tLBADone, tReadDone)
-			}
-			if h := ReadBlocksPostHook; h != nil {
-				h(len(blockNums))
-			}
-		}
-		return err
+		return bdev.ReadBlocks(lbas, dst)
 	}
 
 	// Fallback: individual reads.
