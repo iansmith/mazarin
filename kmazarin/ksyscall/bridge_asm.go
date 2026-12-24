@@ -13,6 +13,17 @@ import (
 //go:linkname getCurrentThreadSIDAndTID main.GetCurrentThreadPIDAndTID
 func getCurrentThreadSIDAndTID() (proc.ShepherdId, int16)
 
+// getCurrentThreadSID returns the PID of the current thread, 0 in kernel
+// context.
+//
+//go:nosplit
+func getCurrentThreadSID() int16 {
+	return getCurrentThreadSIDWrapper()
+}
+
+//go:linkname getCurrentThreadSIDWrapper main.getCurrentThreadSIDWrapper
+func getCurrentThreadSIDWrapper() int16
+
 // getBlockDeviceOwnerPID returns the PID of the block device owner shepherd.
 //
 //go:linkname getBlockDeviceOwnerPID main.GetBlockDeviceOwnerPID

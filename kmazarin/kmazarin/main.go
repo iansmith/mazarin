@@ -150,9 +150,6 @@ func init() {
 	ksyscall.RingPushParkCountFn = GetKernelRingPushParkCount
 	ksyscall.HandlerCtxDropsFn = GetSoftIRQHandlerCtxDrops
 
-	// Initialize channel subsystem for kernel-to-shepherd async messaging
-	InitChannels()
-
 	// Initialize critical early devices (UART, GIC, Timer, RNG)
 	EarlyInit()
 

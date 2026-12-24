@@ -289,3 +289,16 @@ func kernelYieldForKsyscall() {
 func setThread0PendingDeadlineForKsyscall(deadline uint64) {
 	thread0PendingDeadline = deadline
 }
+
+// getCurrentThreadSIDWrapper returns the PID of the currently running thread.
+// Called via linkname from ksyscall package.
+//
+//go:nosplit
+//go:noinline
+func getCurrentThreadSIDWrapper() int16 {
+	t := GetCurrentThread()
+	if t == nil {
+		return 0 // kernel context (no thread) uses PID 0
+	}
+	return int16(t.PID)
+}
