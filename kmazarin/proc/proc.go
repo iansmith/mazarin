@@ -193,7 +193,7 @@ type Shepherd struct {
 	// arrived before the thread's context was saved and were applied after
 	// the save (applyParkedWake, MAZ-204). Written with atomic adds under
 	// schedulerLock. Test-only reader: DebugMarkerParkedWakes, for xfertest's
-	// block/wake stress stage.
+	// [schedtest] and [bwstress] stages.
 	ParkedWakesApplied uint64
 }
 

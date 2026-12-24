@@ -288,7 +288,8 @@ func (p *pagePeer) deliver(v any) {
 // space, with want, and then, if fill is true, to overwrite them with
 // fillWith. It returns the peer's count of wrong bytes and the offset of the
 // first one. The wait for the answer has no limit of its own: the caller is a
-// stage under Runner.Run. Answers to earlier requests are skipped.
+// stage under Runner.Run, and the wait ends when that stage is given up.
+// Answers to earlier requests are skipped.
 func (p *pagePeer) check(st *teststage.Stage, va uintptr, length int, want byte, fill bool, fillWith byte) (wrong, firstBad uint32, ok bool) {
 	req := ipc.PageCheckReqPayload{
 		ReqID:  p.nextID.Add(1),
@@ -306,9 +307,13 @@ func (p *pagePeer) check(st *teststage.Stage, va uintptr, length int, want byte,
 		return 0, 0, false
 	}
 	for {
-		resp := <-p.resp
-		if resp.ReqID == req.ReqID {
-			return resp.Wrong, resp.FirstBad, true
+		select {
+		case resp := <-p.resp:
+			if resp.ReqID == req.ReqID {
+				return resp.Wrong, resp.FirstBad, true
+			}
+		case <-st.GivenUp():
+			return 0, 0, false
 		}
 	}
 }

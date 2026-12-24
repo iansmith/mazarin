@@ -177,3 +177,43 @@ func TestSayOutsideRunPrintsWithTheTag(t *testing.T) {
 		t.Errorf("output = %q, want %q", got, want)
 	}
 }
+
+// Two stages wait on one channel. The first is given up; the message that
+// comes afterwards belongs to the second and must reach it.
+func TestAbandonedStageDoesNotTakeTheNextStagesMessage(t *testing.T) {
+	r, c, _ := newTestRunner()
+	msgs := make(chan int)
+	left := make(chan struct{})
+	wait := func(s *Stage) bool {
+		select {
+		case <-msgs:
+			return true
+		case <-s.GivenUp():
+			close(left)
+			return false
+		}
+	}
+	entered := make(chan struct{})
+	done := make(chan bool, 1)
+	go func() {
+		done <- r.Run("first", time.Second, func(s *Stage) bool {
+			close(entered)
+			return wait(s)
+		})
+	}()
+	<-entered
+	c.fire(0)
+	if result(t, done) {
+		t.Fatalf("Run returned true for a stage that timed out")
+	}
+	select {
+	case <-left:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the abandoned stage is still waiting on the shared channel")
+	}
+	go func() { done <- r.Run("second", time.Second, wait) }()
+	msgs <- 1
+	if !result(t, done) {
+		t.Errorf("the second stage did not get its message")
+	}
+}

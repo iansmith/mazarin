@@ -105,8 +105,8 @@ func HandlerCtxDropCount() uint64 {
 // kernel has applied late: the wake arrived after the thread had marked
 // itself blocked and before its context was saved, so it was parked and
 // applied once the save was done (the publish-to-save race, MAZ-204).
-// Test-only: xfertest's block/wake stress stage samples it before and after
-// to show the race was reached. Marker 0xDBE is reserved by
+// Test-only: xfertest's [schedtest] and [bwstress] stages print how much it
+// rose while they ran. Marker 0xDBE is reserved by
 // ksyscall.DebugMarkerParkedWakes.
 //
 //go:nosplit

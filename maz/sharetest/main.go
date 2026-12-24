@@ -127,13 +127,19 @@ func lookupPeer(name string) (transfer.ShepherdID, bool) {
 	return transfer.ShepherdID(sid), true
 }
 
-// waitRelease blocks until the Release for the given ShareID arrives. It has
-// no limit of its own: every caller is a stage under Runner.Run. A Release
-// for another ShareID belongs to a stage that was given up; it is dropped.
-func waitRelease(id transfer.ShareID) {
-	for got := range releaseDone {
-		if got == id {
-			return
+// waitRelease blocks until the Release for the given ShareID arrives and
+// returns true, or until the stage is given up and returns false. It has no
+// limit of its own: every caller is a stage under Runner.Run. A Release for
+// another ShareID came too late for a stage that was given up; it is dropped.
+func waitRelease(st *teststage.Stage, id transfer.ShareID) bool {
+	for {
+		select {
+		case got := <-releaseDone:
+			if got == id {
+				return true
+			}
+		case <-st.GivenUp():
+			return false
 		}
 	}
 }
@@ -162,7 +168,9 @@ func testBasicShare(st *teststage.Stage, consumer transfer.ShepherdID) bool {
 		st.Say("FAIL basic share: Share: " + err.Error())
 		return false
 	}
-	waitRelease(id)
+	if !waitRelease(st, id) {
+		return false
+	}
 
 	// shareprobe writes PatternB before releasing — verify bidirectional mapping.
 	b := slab.Bytes()
@@ -193,7 +201,9 @@ func testSubRangeShare(st *teststage.Stage, consumer transfer.ShepherdID) bool {
 		st.Say("FAIL sub-range share: ShareRange: " + err.Error())
 		return false
 	}
-	waitRelease(id)
+	if !waitRelease(st, id) {
+		return false
+	}
 
 	// The consumer overwrites every byte of the view it was given. Its
 	// writes must cover the sub-range and nothing else: a view that is too
@@ -246,7 +256,9 @@ func testMultiShareIsolation(st *teststage.Stage, consumer transfer.ShepherdID) 
 		st.Say("FAIL multi-share: ShareRange#1: " + err.Error())
 		return false
 	}
-	waitRelease(id1)
+	if !waitRelease(st, id1) {
+		return false
+	}
 
 	// After share1 is released, page1 must still be PatternA (isolation).
 	b := slab.Bytes()
@@ -264,7 +276,9 @@ func testMultiShareIsolation(st *teststage.Stage, consumer transfer.ShepherdID) 
 		st.Say("FAIL multi-share: ShareRange#2: " + err.Error())
 		return false
 	}
-	waitRelease(id2)
+	if !waitRelease(st, id2) {
+		return false
+	}
 
 	for i := transfer.PageSize; i < 2*transfer.PageSize; i++ {
 		if b[i] != sharepayload.PatternB {
@@ -328,7 +342,10 @@ func testChainShare(st *teststage.Stage, fixtureSID, probeSID transfer.ShepherdI
 	}
 
 	// Wait for shareprobe (C) to write PatternB and release.
-	waitRelease(reshareID)
+	if !waitRelease(st, reshareID) {
+		_ = sh.Release()
+		return false
+	}
 
 	// Release back to test-fixture-http (A). Its releaseHook verifies PatternB.
 	if err := sh.Release(); err != nil {

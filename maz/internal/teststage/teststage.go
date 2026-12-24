@@ -56,9 +56,15 @@ type Runner struct {
 // Stage is what a running stage prints through.
 type Stage struct {
 	r *Runner
-	// abandoned is set, under r.mu, when the limit passed.
-	abandoned bool
+	// gaveUp is closed, under r.mu, when the limit passed.
+	gaveUp chan struct{}
 }
+
+// GivenUp returns a channel that is closed when the stage's limit has
+// passed. A stage that waits on a channel the stages after it read too must
+// also wait on this one: its abandoned goroutine would otherwise take the
+// next stage's message, and one hang would fail every stage after it.
+func (s *Stage) GivenUp() <-chan struct{} { return s.gaveUp }
 
 // New returns a Runner whose lines start with tag (for example
 // "[xfertest] ") and are handed to write, one call per line, newline
@@ -78,8 +84,10 @@ func (r *Runner) Say(line string) {
 func (s *Stage) Say(line string) {
 	s.r.mu.Lock()
 	defer s.r.mu.Unlock()
-	if s.abandoned {
+	select {
+	case <-s.gaveUp:
 		return
+	default:
 	}
 	s.r.write(s.r.tag + line + "\n")
 }
@@ -89,7 +97,7 @@ func (s *Stage) Say(line string) {
 // package comment and returns false; fn is left running and its Stage prints
 // nothing more.
 func (r *Runner) Run(name string, limit time.Duration, fn func(*Stage) bool) bool {
-	s := &Stage{r: r}
+	s := &Stage{r: r, gaveUp: make(chan struct{})}
 	timeout := r.after(limit)
 	done := make(chan bool, 1) // buffered: an abandoned fn must be able to return
 	go func() { done <- fn(s) }()
@@ -98,7 +106,7 @@ func (r *Runner) Run(name string, limit time.Duration, fn func(*Stage) bool) boo
 		return ok
 	case <-timeout:
 		r.mu.Lock()
-		s.abandoned = true
+		close(s.gaveUp)
 		r.write(r.tag + "FAIL " + name + " timed out after " +
 			strconv.FormatInt(int64(limit/time.Second), 10) + " s\n")
 		r.mu.Unlock()

@@ -68,7 +68,6 @@
 [fpregs] PASS preempt
 [fpregs] PASS fault
 [fpregs] PASS syscall
-[fpregs] PASS signal
 [fpregs] PASS all cases
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake

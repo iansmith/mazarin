@@ -156,8 +156,8 @@ var HandlerCtxDropsFn func() uint64
 // DebugMarkerParkedWakes returns, via the syscall's int64 return value, how
 // many wakes of the calling shepherd's threads arrived before the thread's
 // context was saved and were applied after the save (the publish-to-save
-// race of MAZ-204; see applyParkedWake). Test-only: xfertest's block/wake
-// stress stage samples it to show that the race it is for was reached.
+// race of MAZ-204; see applyParkedWake). Test-only: xfertest's [schedtest]
+// and [bwstress] stages print how much it rose while they ran.
 // Userspace wrapper: mazarin/sys.ParkedWakeCount.
 const DebugMarkerParkedWakes = 0xDBE
 
