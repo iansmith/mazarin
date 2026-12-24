@@ -44,18 +44,17 @@ type softIRQRing struct {
 }
 
 type topHalfDev struct {
-	irqNum          uint32
-	usedVA          uintptr // VA of VirtQUsed (Device-mapped)
-	evtBufVA        uintptr // VA of EventBuffers array (Device-mapped)
-	availVA         uintptr // VA of VirtQAvailable (Device-mapped)
-	descVA          uintptr // VA of descriptor table (Device-mapped)
-	notifyAddr      uintptr // VA of notify register (Device-mapped MMIO)
-	evtBufPA        uintptr // PA of EventBuffers (for descriptor addr field)
-	isrBase         uintptr // VA of VirtIO ISR register (read to deassert PCI INTx)
-	lastUsedIdx     uint16
-	queueSize       uint16
-	nextAvailIdx    uint16
-	lastUsedIdxSync *uint16 // points to VirtQueue.LastUsedIdx to prevent double-drain
+	irqNum       uint32
+	usedVA       uintptr // VA of VirtQUsed (Device-mapped)
+	evtBufVA     uintptr // VA of EventBuffers array (Device-mapped)
+	availVA      uintptr // VA of VirtQAvailable (Device-mapped)
+	descVA       uintptr // VA of descriptor table (Device-mapped)
+	notifyAddr   uintptr // VA of notify register (Device-mapped MMIO)
+	evtBufPA     uintptr // PA of EventBuffers (for descriptor addr field)
+	isrBase      uintptr // VA of VirtIO ISR register (read to deassert PCI INTx)
+	lastUsedIdx  uint16
+	queueSize    uint16
+	nextAvailIdx uint16
 	// Debug counters
 	dbgPushOK   uint32 // events written to the io_uring CQ
 	dbgPushFail uint32 // events dropped (CQ full)
@@ -211,7 +210,7 @@ func GetBlockEmptySnapped() uint32 { return atomic.LoadUint32(&dbgBlockEmptySnap
 // SetTopHalfDev is called during input init to register device pointers
 // for the nosplit top-half path.
 // devType: 0=keyboard, 1=mouse, 2=tablet
-func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr, evtBufPA, isrBase uintptr, queueSize, initAvailIdx uint16, devType int, lastUsedIdxSync *uint16) {
+func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr, evtBufPA, isrBase uintptr, queueSize, initAvailIdx uint16, devType int) {
 	dev := &topHalfKbd
 	if devType == 1 {
 		dev = &topHalfMouse
@@ -229,7 +228,6 @@ func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr,
 	dev.lastUsedIdx = 0
 	dev.queueSize = queueSize
 	dev.nextAvailIdx = initAvailIdx
-	dev.lastUsedIdxSync = lastUsedIdxSync
 }
 
 // ringPush adds one HIDEvent to the ring buffer.
@@ -327,10 +325,8 @@ func NonTimerIRQTopHalf() {
 
 	// Keyboard / mouse: VirtIO input devices on PCI INTx (not MSI-X).
 	// IRQ hot path: assembly reads GICC_IAR → NonTimerIRQTopHalf → here.
-	// Note: GICv2.DispatchIRQ and RegisterHandler are NOT the event delivery
-	// path. input.DispatchIRQ (input.go) is wired but only acks the VirtIO ISR;
-	// all event draining happens below. input.DrainEvents is intentionally
-	// bypassed to avoid racing with this nosplit top-half.
+	// GICv2.DispatchIRQ and RegisterHandler are not part of the event delivery
+	// path: all event draining happens below.
 	var dev *topHalfDev
 	if irqNum == topHalfKbd.irqNum && topHalfKbd.usedVA != 0 {
 		dev = &topHalfKbd
@@ -405,11 +401,6 @@ func NonTimerIRQTopHalf() {
 		}
 
 		dev.lastUsedIdx++
-	}
-
-	// Sync VirtQueue.LastUsedIdx so DrainEvents does not re-drain.
-	if dev.lastUsedIdxSync != nil {
-		*dev.lastUsedIdxSync = dev.lastUsedIdx
 	}
 
 	if reposted {
@@ -511,11 +502,6 @@ func topHalfTabletHandler() {
 		}
 
 		dev.lastUsedIdx++
-	}
-
-	// Sync LastUsedIdx.
-	if dev.lastUsedIdxSync != nil {
-		*dev.lastUsedIdxSync = dev.lastUsedIdx
 	}
 
 	if reposted {

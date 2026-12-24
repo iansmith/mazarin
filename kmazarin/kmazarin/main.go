@@ -474,7 +474,7 @@ func initVirtIOInputDevices() {
 		evtBufPA := dev.EventBuffersPA
 		initAvailIdx := vq.Available.Idx
 		SetTopHalfDev(dev.IRQNum, usedVA, evtBufVA, availVA, descVA,
-			notifyAddr, evtBufPA, dev.ISRBase, vq.QueueSize, initAvailIdx, devType, &vq.LastUsedIdx)
+			notifyAddr, evtBufPA, dev.ISRBase, vq.QueueSize, initAvailIdx, devType)
 	}
 
 }
