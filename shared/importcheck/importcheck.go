@@ -101,8 +101,8 @@ func ReadHost(path string) (*Host, error) {
 	return h, nil
 }
 
-// symbolBytes returns the bytes of a defined data symbol, up to its
-// first NUL. It finds them by address, through the PT_LOAD segments, as
+// symbolBytes returns the bytes of a defined data symbol, without the NUL
+// that ends it. It finds them by address, through the PT_LOAD segments, as
 // the loader does in memory. The symbol's section index is no help:
 // mazlink's .dynsym entries carry one that does not match the section
 // the address lies in.
@@ -118,8 +118,7 @@ func symbolBytes(f *elf.File, s elf.Symbol) (string, bool) {
 		if _, err := p.ReadAt(data, int64(s.Value-p.Vaddr)); err != nil {
 			return "", false
 		}
-		text, _, _ := strings.Cut(string(data), "\x00")
-		return text, true
+		return strings.TrimSuffix(string(data), "\x00"), true
 	}
 	return "", false
 }
@@ -301,7 +300,7 @@ func (h *Host) checkABI(f *elf.File, dynsyms []elf.Symbol, add func(symbol, form
 
 func sectionBytes(f *elf.File, name string) ([]byte, error) {
 	s := f.Section(name)
-	if s == nil || s.Type == elf.SHT_NOBITS {
+	if s == nil {
 		return nil, nil
 	}
 	return s.Data()
@@ -391,6 +390,11 @@ func (p *Policy) OwnCopies(plugin string) ([]Finding, error) {
 // defines one, and rightly. The same goes for a method-value wrapper
 // ("fsclient.FSClient.ReadFile-fm"), which the compiler emits where the
 // method value is taken.
+//
+// The name is all there is to go by here; the linker goes by the package a
+// symbol was compiled in. A runtime function that is named into another
+// package by go:linkname ("sync.runtime_Semacquire") is therefore missed. A
+// plugin with its own runtime defines thousands that are not.
 func (p *Policy) packageOf(symbol string) (string, bool) {
 	if strings.Contains(symbol, "[") || strings.HasSuffix(symbol, "-fm") {
 		return "", false

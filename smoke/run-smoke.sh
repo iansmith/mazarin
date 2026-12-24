@@ -11,8 +11,8 @@
 #                        internal/runtime/..., so that it carries its own
 #                        copy: a broken input
 #
-# Nothing is built here. The script runs the host five times: once as the
-# test proper, and four times on an input that one of the checks must
+# Nothing is built here. The script runs the host six times: once as the
+# test proper, and five times on an input that one of the checks must
 # refuse. A check that passes its broken input is a check that cannot
 # fail, which is what this test used to be made of (MAZ-258).
 #
@@ -102,6 +102,11 @@ echo
 echo "==> 5. broken input: a file that is not a plugin (the host itself)"
 run "${HOST}" "${HOST}"
 refused "mazdl.Open" "expected ET_DYN"
+
+echo
+echo "==> 6. broken input: a plugin whose runtime.GC is not the host's"
+run env MAZSMOKE_INJECT=other-runtime "${HOST}" "${PLUGIN}"
+refused "one runtime" "the plugin is bound to another runtime"
 
 rm -f "${OUT}"
 echo

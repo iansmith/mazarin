@@ -2,23 +2,25 @@
 // plugin.maz with mazdl and checks, while the plugin's code runs, that
 // host and plugin are one Go program with one runtime.
 //
-// It is built by the root Taskfile (mazlink-smoke-build-*) with the
+// It is built by the root Taskfile (mazlink-smoke-build) with the
 // flags a production host gets, except -tags mazhost; the Taskfile says
 // why. smoke/run-smoke.sh runs it in a container.
 //
 // The checks, each of which exits non-zero with a message:
 //
 //  1. Hello, Bump and Stress, called through Handle.Sym, return what
-//     the plugin's source says.
+//     the plugin's source says, and the plugin's code finds runtime.GC
+//     at the address the host's code finds it at: one runtime.
 //  2. Each system goroutine that every Go program starts exists exactly
-//     once, and each lazily started one at most once. A plugin whose
-//     runtime had been started would have its own. See systemDump for
-//     where the list of goroutines comes from.
+//     once in the host's runtime, and each lazily started one at most
+//     once: loading a plugin neither stops one nor starts one again. A
+//     second runtime's goroutines would not be listed; check 1 is for
+//     that. See systemDump for where the list comes from.
 //  3. What the plugin allocates shows in the host's MemStats.
 //  4. A second 1000-iteration Stress returns the right string.
 //
-// MAZSMOKE_INJECT selects one of the smoke test's negative controls for
-// check 2; see ownStack and injectDuplicate.
+// MAZSMOKE_INJECT selects one of the smoke test's negative controls:
+// other-runtime for check 1; for check 2 see ownStack and injectDuplicate.
 package main
 
 import (
@@ -27,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"syscall"
 	"time"
@@ -155,12 +158,9 @@ func checkSingletons(dump []byte) []string {
 
 // injectDuplicate is the negative control for the singleton check. It
 // returns the dump with the record of the forcegchelper goroutine in it
-// twice, which is what the dump of a process with two runtimes running
-// would show. The record is the real one; only its repetition is made
-// up. A real second runtime cannot be produced to test with: mazlink
-// refuses to link an arm64 plugin that carries a runtime, and mazdl
-// refuses to load any plugin linked with another policy than the
-// host's, which run-smoke.sh checks as well.
+// twice, which is what the dump would show had loading the plugin run the
+// runtime's start-up code again. The record is the real one; only its
+// repetition is made up.
 func injectDuplicate(dump []byte) []byte {
 	for _, rec := range bytes.Split(dump, []byte("\n\n")) {
 		if bytes.Contains(rec, []byte("\nruntime.forcegchelper(")) {
@@ -199,21 +199,46 @@ func main() {
 		die("Sym(Hello): %v", err)
 	}
 	hello := funcPtr[func() string](helloAddr)
-	fmt.Printf("mazlink smoke: %s\n", hello())
+	if got := hello(); got != "hello from mazlink plugin" {
+		die("mazlink smoke: exit1 FAIL: Hello() returned %q", got)
+	}
 
 	bumpAddr, err := h.Sym("Bump")
 	if err != nil {
 		die("Sym(Bump): %v", err)
 	}
 	bump := funcPtr[func() int](bumpAddr)
-	fmt.Printf("mazlink smoke: bump=%d bump=%d\n", bump(), bump())
+	// Two calls: the second sees what the first left in the plugin's data.
+	if a, b := bump(), bump(); a != 1 || b != 2 {
+		die("mazlink smoke: exit1 FAIL: Bump() returned %d, then %d; want 1, then 2", a, b)
+	}
 
 	stressAddr, err := h.Sym("Stress")
 	if err != nil {
 		die("Sym(Stress): %v", err)
 	}
 	stress := funcPtr[func(int) string](stressAddr)
-	fmt.Printf("mazlink smoke: stress=%s\n", stress(8))
+	if got := stress(8); got != "stressed 8 times" {
+		die("mazlink smoke: exit1 FAIL: Stress(8) returned %q", got)
+	}
+
+	// The plugin's runtime is this one: an address inside the runtime that
+	// the plugin's code resolves is the address the host's code resolves.
+	// A plugin bound to a second runtime would give that runtime's. The
+	// goroutine count below cannot see this: a dump lists the goroutines
+	// of the runtime that prints it, and of no other.
+	rtAddr, err := h.Sym("RuntimeAddr")
+	if err != nil {
+		die("Sym(RuntimeAddr): %v", err)
+	}
+	theirs, ours := funcPtr[func() uintptr](rtAddr)(), reflect.ValueOf(runtime.GC).Pointer()
+	if os.Getenv("MAZSMOKE_INJECT") == "other-runtime" {
+		fmt.Println("mazlink smoke: MAZSMOKE_INJECT: moving the runtime address the plugin reported")
+		theirs++
+	}
+	if theirs != ours {
+		die("mazlink smoke: exit1 FAIL: the plugin is bound to another runtime: its runtime.GC is at %#x, the host's at %#x", theirs, ours)
+	}
 
 	fmt.Println("mazlink smoke: exit1 ok")
 
