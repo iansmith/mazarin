@@ -699,7 +699,7 @@ func MazarinMain() {
 	// 5. Load linux-ui.maz and inject LinuxIO.
 	uiPath := sys.LoadMazByName("/linux-ui")
 	fmt.Printf("[linux] loading linux-ui from %s...\n", uiPath)
-	uiMain, uiInitAddr, uiErr := mazhost.LoadMazBootstrap(fsClient, uiPath, nil)
+	uiMain, uiInitAddr, uiErr := mazhost.LoadMazBootstrap(fsClient, uiPath)
 	if uiErr != nil {
 		panic(fmt.Sprintf("[linux] LoadMazBootstrap(linux-ui) failed: %v", uiErr))
 	}

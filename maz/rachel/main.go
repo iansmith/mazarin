@@ -1666,7 +1666,7 @@ func MazarinMain() {
 	kmInit := &mancini.KeyMapperInit{KeymapName: rachelCfg.Keymap}
 	forceKeyMapperItab(kmInit)
 	kmPath := sys.LoadMazByName("/keymapper")
-	kmMain, kmInitAddr, kmErr := mazhost.LoadMazBootstrap(rachelFS, kmPath, nil)
+	kmMain, kmInitAddr, kmErr := mazhost.LoadMazBootstrap(rachelFS, kmPath)
 	if kmErr != nil {
 		sys.UartWriteString("[rachel] LoadMazBootstrap(keymapper) failed: " + kmErr.Error() + "\n")
 	} else {
@@ -1692,7 +1692,7 @@ func MazarinMain() {
 
 	// Load fontsvc.maz — it registers a handler callback for font requests.
 	fontSvcPath := sys.LoadMazByName("/fontsvc")
-	fontSvcMain, fontSvcInitAddr, fontSvcErr := mazhost.LoadMazBootstrap(rachelFS, fontSvcPath, nil)
+	fontSvcMain, fontSvcInitAddr, fontSvcErr := mazhost.LoadMazBootstrap(rachelFS, fontSvcPath)
 	if fontSvcErr != nil {
 		fmt.Printf("[rachel] LoadMazBootstrap(fontsvc) failed: %v\n", fontSvcErr)
 	} else {

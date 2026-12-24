@@ -62,7 +62,7 @@ func main() {
 
 	mazhost.HostFSClient = fc
 
-	mazMain, mazShepherdAddr, err := mazhost.LoadMazBootstrap(fc, pluginPath, nil)
+	mazMain, mazShepherdAddr, err := mazhost.LoadMazBootstrap(fc, pluginPath)
 	if err != nil {
 		panic(fmt.Sprintf("[shepherd] LoadMazBootstrap(%q): %v", pluginPath, err))
 	}
