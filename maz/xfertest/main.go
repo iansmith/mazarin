@@ -739,14 +739,13 @@ func testChdir() bool {
 const pipeTag = "[pipe2test] "
 
 // fdCloexec reports whether F_GETFD says the close-on-exec bit is set on fd.
-// fcntl(F_GETFD) is delegated to the linux shepherd (MAZ-119); the second
-// return is false when the fcntl itself errored (e.g. not reachable here).
-func fdCloexec(fd uintptr) (set bool, ok bool) {
+// fcntl(F_GETFD) is delegated to the linux shepherd (MAZ-119).
+func fdCloexec(fd uintptr) (set bool, errno syscall.Errno) {
 	r, _, errno := syscall.Syscall(syscall.SYS_FCNTL, fd, uintptr(syscall.F_GETFD), 0)
 	if errno != 0 {
-		return false, false
+		return false, errno
 	}
-	return r&uintptr(syscall.FD_CLOEXEC) != 0, true
+	return r&uintptr(syscall.FD_CLOEXEC) != 0, 0
 }
 
 // testPipe2 proves the MAZ-121 DoD from the guest side: os.Pipe() round-trips
@@ -770,14 +769,22 @@ func testPipe2() bool {
 	rfd := r.Fd()
 	wfd := w.Fd()
 
-	// (DoD 3) O_CLOEXEC is set on both ends — os.Pipe passes O_CLOEXEC. We only
-	// assert when F_GETFD is reachable on both ends; if it isn't, skip rather
-	// than fail (the round-trip below is the load-bearing proof).
-	rSet, rOK := fdCloexec(rfd)
-	wSet, wOK := fdCloexec(wfd)
-	if rOK && wOK && (!rSet || !wSet) {
-		sys.UartWriteString(pipeTag + "FAIL cloexec not set on both ends\n")
-		return false
+	// (DoD 3) O_CLOEXEC is set on both ends — os.Pipe passes O_CLOEXEC. An
+	// fcntl(F_GETFD) that fails is a FAIL too: skipping the check then would
+	// let a broken F_GETFD delegation remove it without a trace.
+	for _, end := range []struct {
+		name string
+		fd   uintptr
+	}{{"read", rfd}, {"write", wfd}} {
+		set, errno := fdCloexec(end.fd)
+		if errno != 0 {
+			sys.UartWriteString(pipeTag + "FAIL fcntl(F_GETFD) on the " + end.name + " end: " + errno.Error() + "\n")
+			return false
+		}
+		if !set {
+			sys.UartWriteString(pipeTag + "FAIL cloexec not set on the " + end.name + " end\n")
+			return false
+		}
 	}
 
 	// (DoD 1) Write a known sequence to the write end, read it back from the
