@@ -44,14 +44,13 @@ type Shepherd struct {
 
 	// Per-process userspace memory management.
 	// BumpPointer is the next VA to hand out. Zero means uninitialized;
-	// lazily set to userMmapStart on first mmap call.
+	// lazily set to kmem.UserMmapStart on first mmap call.
 	BumpPointer uint64
 
 	// IPCBumpPointer is a separate bump pointer for cross-shepherd VA
 	// allocations (IPC data pages, mailbox pages, shared pages, mmap page
-	// fill). Uses a different VA range (ipcDataVAStart) to avoid collisions
-	// with Go's heap allocator, which also allocates from userMmapStart.
-	// Zero means uninitialized.
+	// fill). Uses a different VA range (ipcDataVAStart) from BumpPointer so the
+	// two cannot hand out the same VA. Zero means uninitialized.
 	IPCBumpPointer uint64
 
 	// Spans tracks reserved VA ranges for this process (mmap hint reservations,

@@ -31,17 +31,17 @@ func currentShepherdID() int16 {
 }
 
 // currentShepherdBumpEnd returns the current bump allocation end for the current
-// shepherd, or userMmapStart if there is no current shepherd or no allocations yet.
+// shepherd, or UserMmapStart if there is no current shepherd or no allocations yet.
 //
 //go:nosplit
 func currentShepherdBumpEnd() uint64 {
 	p := proc.CurrentShepherd()
 	if p == nil {
-		return userMmapStart
+		return UserMmapStart
 	}
 	v := atomic.LoadUint64(&p.BumpPointer)
 	if v == 0 {
-		return userMmapStart
+		return UserMmapStart
 	}
 	return v
 }
@@ -79,7 +79,7 @@ func currentShepherdSpanContains(addr uint64) bool {
 
 // inAllocatedUserRegion returns true if va falls within a region the
 // current shepherd has been granted: the MAP_FIXED slot below
-// userMmapStart, the bump-allocated mmap region, or any registered
+// UserMmapStart, the bump-allocated mmap region, or any registered
 // span. Used as the gate before demand-mapping a frame so a crafted
 // address can't force the kernel to materialize a mapping outside the
 // shepherd's allocations.
@@ -90,7 +90,7 @@ func inAllocatedUserRegion(va uint64) bool {
 	if va < minUserAddr {
 		return false
 	}
-	if va < userMmapStart {
+	if va < UserMmapStart {
 		return true
 	}
 	if va < currentShepherdBumpEnd() {
@@ -544,12 +544,6 @@ func HandlePageFault(faultAddr uintptr) bool {
 
 	return true
 }
-
-// userMmapStart is arch-specific (see mmap_addr_*.go in this package).
-// Must match ksyscall/mmap_addr_*.go values.
-//
-// userMmapEnd is shared across all arches.
-const userMmapEnd = 0x0000700000000000 // 112TB - plenty of VA space
 
 // Repeat-fault detector: if the same user VA faults more than repeatFaultMax times,
 // something is broken (mapping not taking effect). Return false to halt.
