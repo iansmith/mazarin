@@ -11,10 +11,6 @@ func GetCurrentThread() uintptr
 // Returns the TID of the current thread.
 func GetCurrentThreadTID() int16
 
-// AddDeadlineStatic is provided by main package via go:linkname.
-// Adds a deadline to the static (nosplit-safe) deadline queue.
-func AddDeadlineStatic(deadline uint64, tid int32)
-
 // ThreadBlockSleep is provided by main package via go:linkname.
 // Marks the current thread as sleeping until deadline (an absolute counter
 // value; 0 = until an explicit wake) and returns the next ready thread's

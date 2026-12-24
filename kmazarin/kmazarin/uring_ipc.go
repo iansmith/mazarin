@@ -453,8 +453,7 @@ func UringSendKernel(senderSID, targetSID int16, ringIdx uint8, msgKVA uintptr) 
 		// Register a 10ms deadline so a wedged consumer doesn't strand us.
 		freq := uint64(kirq.GetTimerFrequency())
 		deadline := kirq.ReadCounterValue() + (freq*uringSendBlockDeadlineMs)/1000
-		// Already under schedulerLock — touch the queue directly instead of
-		// AddDeadlineStatic (which would re-acquire the lock).
+		// Remove first: the thread may still have an entry from an earlier wait.
 		staticDeadlineQueue.Remove(int16(senderThread.TID))
 		staticDeadlineQueue.Insert(int16(senderThread.TID), deadline)
 
@@ -593,71 +592,6 @@ func KernelPublishProcessNotify(targetSID proc.ShepherdId, ev proc.NotificationE
 	// Layout-identical copy — see the size assertion above.
 	*(*proc.NotificationEvent)(unsafe.Pointer(&msg.Payload[0])) = ev
 	return KernelWriteToRing(int16(targetSID), &msg)
-}
-
-// KernelWriteToRingFromIRQ is a nosplit-safe version of KernelWriteToRing
-// for use from IRQ top-half handlers. Always writes to ring 0.
-// Instead of returning the woken thread's context pointer, it sets the
-// priorityWakePending flag so the IRQ return path triggers an immediate
-// context switch.
-//
-// MUST be called with IRQs already disabled (top-half context).
-// The caller MUST already hold no locks (schedulerLock is acquired internally).
-//
-//go:nosplit
-//go:noinline
-func KernelWriteToRingFromIRQ(targetSID int16, msg *ipc.UringIPCMsg) {
-	if targetSID < 0 || int(targetSID) >= proc.MaxLiveShepherds {
-		return
-	}
-
-	slot := &uringIPCSlots[targetSID][0]
-
-	// MAZ-15: hold StateLock across the liveness check AND the copy — same
-	// teardown race as UringSendKernel (IRQs are already masked here, so the
-	// lock's own mask nests as a no-op).
-	slot.StateLock.Lock()
-	if slot.OwnerSID != targetSID || slot.KVA[0] == 0 || slot.Dead {
-		slot.StateLock.Unlock()
-		return
-	}
-
-	hdr := ringHeader(slot)
-
-	acquireProducerLock(hdr)
-
-	// Check ring full
-	head := atomic.LoadUint32(&hdr.Head)
-	tail := atomic.LoadUint32(&hdr.Tail)
-	if tail-head >= ipc.UringIPCCapacity {
-		releaseProducerLock(hdr)
-		slot.StateLock.Unlock()
-		return // drop message if ring full
-	}
-
-	// Write message to slot
-	slotIdx := tail & ipc.UringIPCMask
-	dstKVA := ringSlotKVA(slot, slotIdx)
-	src := (*[ipc.UringIPCSlotSize]byte)(unsafe.Pointer(msg))
-	dst := (*[ipc.UringIPCSlotSize]byte)(unsafe.Pointer(dstKVA))
-	*dst = *src
-
-	// Advance tail
-	atomic.StoreUint32(&hdr.Tail, tail+1)
-	releaseProducerLock(hdr)
-	slot.StateLock.Unlock()
-
-	// Wake blocked receiver if any
-	schedulerLock.Lock()
-
-	if t := wakeBlockedReceiverSchedLockHeld(slot); t != nil {
-		// MAZ-135: RecvWithRing is always P-released (entersyscallblock).
-		if fastWakeAllowedForWaiter(t.PReleasedWaiter) {
-			atomic.StoreUint32(&priorityWakePending, 1)
-		}
-	}
-
-	schedulerLock.Unlock()
 }
 
 // ============================================================================

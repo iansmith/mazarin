@@ -14,8 +14,3 @@ import (
 //
 //go:linkname getPreemptOffsets runtime.GetPreemptOffsets
 func getPreemptOffsets() preemptOffsetsType
-
-// TimerIRQHandlerAsm is the pure assembly timer IRQ handler.
-// Implemented in preempt_arm64.s. Does NOT call any Go functions.
-// Sets g.preempt and g.stackguard0 directly for cooperative preemption.
-func TimerIRQHandlerAsm()

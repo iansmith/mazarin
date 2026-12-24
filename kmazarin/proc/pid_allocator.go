@@ -36,9 +36,8 @@ const (
 	//
 	// MAZ-150 (Option A): capped to MaxLiveShepherds-1 so an allocated PID is always a
 	// valid direct index into the kernel arrays that index by raw ShepherdId and are
-	// sized [MaxLiveShepherds] — notifyQueues (ksyscall/constraint_notify.go), the
-	// uring IPC slots (kmazarin/uring_ipc.go), and the channel pending-message arrays
-	// (kmazarin/channels.go). (Other per-shepherd pools — deathSubscribers, uringIDMap,
+	// sized [MaxLiveShepherds] — notifyQueues (ksyscall/constraint_notify.go) and the
+	// uring IPC slots (kmazarin/uring_ipc.go). (Other per-shepherd pools — deathSubscribers, uringIDMap,
 	// deferredCleanups — linear-scan a stored SID field, so they bound the live COUNT,
 	// not the PID value, and do not constrain MaxPID.)
 	//

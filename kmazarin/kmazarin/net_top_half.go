@@ -35,7 +35,6 @@ import (
 	"mazzy/kmazarin/device/virtio/net"
 	"mazzy/kmazarin/kirq"
 	"mazzy/shared/constants"
-	"mazzy/shared/hid"
 	"mazzy/shared/iouring"
 	"sync/atomic"
 	"unsafe"
@@ -139,5 +138,4 @@ func netTopHalf() {
 	}
 
 	WakeIOUringFromIRQ()
-	WakeSlotForIRQ(hid.NetVirtualIRQ)
 }

@@ -31,7 +31,7 @@ const (
 	ProtoFSResponse      uint32 = 5 // Filesystem syscall response (fs shepherd → caller)
 	ProtoFontRequest     uint32 = 6 // Font request (shepherd → fontsvc)
 	ProtoFontResponse    uint32 = 7 // Font response (fontsvc → shepherd)
-	ProtoHIDNotify       uint32 = 8 // HID input event notification (kernel → WM)
+	_                    uint32 = 8 // reserved (was ProtoHIDNotify)
 	ProtoFSDelegateReq   uint32 = 9  // Delegated FS syscall request (kernel → handler)
 	_                    uint32 = 10 // reserved (was ProtoFSDelegateResp — replies go through SyscallReply syscall)
 	ProtoFSIPCReq        uint32 = 11 // Shepherd → fs file operation request

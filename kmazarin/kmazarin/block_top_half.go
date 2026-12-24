@@ -38,7 +38,6 @@ import (
 	"mazzy/kmazarin/device/virtio"
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/proc"
-	"mazzy/shared/hid"
 	"mazzy/shared/iouring"
 	"sync/atomic"
 	"unsafe"
@@ -74,12 +73,6 @@ func blockTopHalf() {
 			tag := uint16(info.Tag)
 			meta := &blockAsyncSlots[tag]
 
-			// Read status from sidecar (Device-nGnRnE, no cache mgmt needed)
-			status := uint16(0)
-			if meta.sidecarStatusVA != 0 {
-				status = uint16(*(*uint8)(unsafe.Pointer(meta.sidecarStatusVA)))
-			}
-
 			// Invalidate cache on data page so userspace sees device-written data
 			if meta.dataKernelVA != 0 && meta.dataLen > 0 {
 				asm.InvalidateDCacheRange(meta.dataKernelVA, uintptr(meta.dataLen))
@@ -108,7 +101,8 @@ func blockTopHalf() {
 
 			atomic.AddUint32(&dbgBlockAsyncEvents, 1)
 
-			// Write completion: io_uring CQ if active and not full, else legacy path.
+			// Write completion to the io_uring CQ. The device's status byte is not
+			// read, so a failed request completes like a successful one.
 			cqWritten := false
 			if ioRing != nil {
 				cqTail := ioRing.CQTail
@@ -126,21 +120,8 @@ func blockTopHalf() {
 				}
 			}
 			if !cqWritten {
-				// No active CQ, or CQ full: fall back to the legacy completion ring.
+				// No io_uring ring, or its CQ is full: the completion is dropped.
 				atomic.AddUint32(&dbgBlockCQEMissed, 1)
-				ev := hid.HIDEvent{
-					Type:  tag,
-					Code:  status,
-					Value: info.UsedLen,
-				}
-				crKVA := blockCompletionRingKVA
-				if crKVA != 0 {
-					if !completionRingPush(crKVA, ev) {
-						atomic.AddUint32(&dbgBlockRingFull, 1)
-					}
-				} else {
-					ringPush(&topHalfBlockRing, ev)
-				}
 			}
 
 			// Clear metadata slot
@@ -166,9 +147,7 @@ func blockTopHalf() {
 		atomic.StoreUint32(&dbgBlockLastAvailIdx, uint32(eng.VQ.Available.Idx))
 
 		atomic.AddUint32(&dbgBlockIRQAsync, 1)
-		// Wake: try io_uring direct wake, fall back to legacy slot.
 		WakeIOUringFromIRQ()
-		WakeSlotForIRQ(hid.BlockVirtualIRQ)
 	} else {
 		// Sync mode: signal IOComplete for the early-boot WFI spin loop.
 		// See file header for why this path is retained.

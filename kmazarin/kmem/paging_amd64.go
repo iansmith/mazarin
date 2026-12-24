@@ -118,11 +118,6 @@ func verifyUserspaceShepherdL0(l0PA uintptr, asid uint16) {
 	}
 }
 
-// VerifyCurrentSATPL3E0 is a no-op on x86_64 (no SATP register).
-//
-//go:nosplit
-func VerifyCurrentSATPL3E0() {}
-
 // constructTTBR0Value constructs the CR3 register value for x86_64.
 // CR3 format: [63:12]=PML4 PA, [11:0]=PCID (using lower bits for ASID)
 //

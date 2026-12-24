@@ -3,10 +3,9 @@ package ksyscall
 // block_submit.go — SysBlockSubmit async block I/O syscall (Phase 4).
 //
 // Submits a single block I/O request and returns immediately with an IOTag.
-// The request completes asynchronously — the IRQ top-half drains the engine
-// used ring, pushes completion events to the block softIRQ ring, and wakes
-// any thread blocked on WaitSoftIRQ. Userspace receives completions as
-// HIDEvents with Type=IOTag, Code=status, Value=usedLen.
+// The request completes asynchronously: the IRQ top-half (blockTopHalf) drains
+// the engine's used ring and writes a completion entry to the owner's io_uring
+// ring, with UserData=IOTag and Res=usedLen.
 //
 // Requires a registered DMA pool (Phase 3) — I/O goes directly to userspace
 // pages (zero-copy).

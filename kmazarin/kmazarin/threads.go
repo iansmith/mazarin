@@ -9,10 +9,8 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/ksyscall"
-	"mazzy/kmazarin/ktime"
 	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
-	"mazzy/kmazarin/util"
 	"mazzy/kmazarin/vfork"
 	"mazzy/shared/constants"
 	"mazzy/shared/ipc"
@@ -94,10 +92,6 @@ var kmazarinFSBase uint64
 // Safe as a global because interrupts are disabled during exception handling.
 var savedExcFSBase uint64
 
-// timerDiagCount is incremented by the assembly timer handler on each timer
-// interrupt (before any Go code runs). Used to diagnose timer hangs.
-var timerDiagCount uint64
-
 // topHalfTimeUpdateHook is called from ProcessDeadlinesTopHalf via function
 // pointer (indirect call) so the nosplit checker doesn't trace the
 // TopHalfTickTimeUpdate → dirtyPropagate chain against ExceptionVectorTable's
@@ -178,16 +172,11 @@ var timerCtxSwitchCount uint64
 // timerNoSwitchCount counts timer interrupts where no switch happened.
 var timerNoSwitchCount uint64
 
-// timerHandlerDoneCount counts timer interrupts where TimerIRQHandler completed
-// (rearm happened). If this trails timerDiagCount, the Go handler is hanging.
-var timerHandlerDoneCount uint64
-
 // scanTimerCount is incremented by ProcessDeadlinesTopHalf on every timer IRQ.
 // ProcessDeadlinesTopHalf is called from the timer top-half on both
 // architectures (exceptions_arm64.s, exceptions_amd64.s — grep for the CALL;
-// line numbers drift). kirq.TimerIRQCount is only incremented by
-// kirq.TimerIRQHandlerAsm which is NOT called on x86_64, so this counter is
-// arch-universal.
+// line numbers drift). kirq.TimerIRQCount counts the same interrupts, in
+// kirq.TimerIRQHandlerAsm on ARM64 and TimerIRQHandlerCanPreempt on x86_64.
 var scanTimerCount uint64
 
 // scanLastTick records the scanTimerCount value at the last A/D bit scan.
@@ -197,9 +186,6 @@ var scanLastTick uint64
 // from kernel config (ad_scan_enabled, default false — MAZ-171) in simpleMain
 // before the idle loop starts; read-only after that.
 var adScanEnabled bool
-
-// syscallDiagCount counts total syscalls from user threads.
-var syscallDiagCount uint64
 
 // excStackTopForSyscall is the kernel exception stack top address — BOOT
 // WINDOW ONLY. It is NOT the live syscall-entry stack top: after
@@ -371,13 +357,9 @@ type Thread struct {
 	Context       ThreadContext
 
 	// Preemption tracking - deadline-based (raw tick counts, no division in timer handler)
-	LastSeenG                uint64 // g pointer seen at last timer tick
-	StartTick                uint64 // timer tick when this THREAD started running
-	GoroutineStart           uint64 // timer tick when this GOROUTINE started running
-	ThreadPreemptDeadline    uint64 // timer tick when thread preemption should occur
-	GoroutinePreemptDeadline uint64 // timer tick when goroutine preemption should occur
-	PreemptElapsed           uint64 // elapsed ticks saved when thread switched away
-	GoroutineElapsed         uint64 // elapsed goroutine ticks saved when thread switched away
+	StartTick             uint64 // timer tick when this THREAD started running
+	ThreadPreemptDeadline uint64 // timer tick when thread preemption should occur
+	PreemptElapsed        uint64 // elapsed ticks saved when thread switched away
 	// Runtime accounting
 	TotalTicksRunning   uint64 // Cumulative timer ticks this thread has been running
 	TicksStartedRunning uint64 // Timer tick count when this thread started its current run (0 = not running)
@@ -549,7 +531,7 @@ func initThreadOffsets() {
 // Id implements the ds.Ider interface
 // Returns the TID (unique thread ID), NOT the slot index
 // Id returns the thread's ID as int32.
-// Uses pointer receiver to avoid copying the entire Thread struct (368 bytes).
+// Uses pointer receiver to avoid copying the entire Thread struct.
 func (t *Thread) Id() int32 {
 	return int32(t.TID)
 }
@@ -580,24 +562,6 @@ func threadLookupByPID(pid int16) *Thread {
 		}
 	}
 	return nil
-}
-
-// hasReadyThreadForPID returns true if any thread with the given PID is in
-// ThreadReady state, excluding excludeTID.  Used by threadBlockFutexImpl to
-// prevent blocking the last runnable thread of a shepherd.
-// REQUIRES: schedulerLock held.
-//
-//go:nosplit
-func hasReadyThreadForPID(pid ShepherdId, excludeTID ThreadId) bool {
-	for i := 0; i < MaxThreads; i++ {
-		if threadListInUse[i] &&
-			threadListData[i].PID == pid &&
-			threadListData[i].TID != excludeTID &&
-			threadListData[i].State == ThreadReady {
-			return true
-		}
-	}
-	return false
 }
 
 // WakeThreadForSignal moves a blocked thread to the ready queue so that
@@ -742,13 +706,6 @@ var schedulerLock ds.Spinlock
 // Exported for access from assembly (kirq package timer handler).
 var CurrentThread unsafe.Pointer // Points to *Thread
 
-// Global tick counter (incremented by timer)
-var globalTickCounter uint64 = 0
-
-// Thread preemption threshold in 10ms intervals
-// Goroutine preemption is at 5 intervals (50ms), thread preemption is 2x that
-const ThreadPreemptionThreshold = 10 // 100ms
-
 // Syscall context switch signaling
 // Primary storage is per-thread (Thread.SyscallSwitch) to prevent race conditions
 // when timer IRQ preempts mid-syscall. Global is fallback during early boot before
@@ -770,11 +727,6 @@ var syscallSPSR uint64 = 0
 
 // threadsInitialized tracks if InitThreads has been called
 var threadsInitialized bool = false
-
-// deadlineQueue holds TimerDeadlines sorted by deadline time (ascending).
-// Used for nanosleep and other timed wakeups.
-// nil until InitDeadlineQueue is called.
-var deadlineQueue *ds.OrderedList[*util.TimerDeadline]
 
 // setSyscallELRInternal is called by assembly via ABI stub to store the current ELR
 // Stores to the current thread's SyscallELR field to prevent race conditions.
@@ -1104,49 +1056,6 @@ func currentShepherdImpl() *proc.Shepherd {
 	return proc.FindShepherdBySID(t.PID)
 }
 
-// InitDeadlineQueue initializes the deadline queue.
-// Call this after the heap is ready.
-//
-//go:noinline
-func InitDeadlineQueue() {
-	if deadlineQueue == nil {
-		deadlineQueue = ds.NewOrderedList[*util.TimerDeadline](true) // ascending order
-	}
-}
-
-// ProcessDeadlines processes all deadlines that have passed.
-// Wakes up sleeping threads whose deadlines have been reached.
-// Uses the hardware timer counter (CNTVCT_EL0) for accurate timing.
-//
-//go:nosplit
-func ProcessDeadlines() {
-	if deadlineQueue == nil {
-		return
-	}
-	currentTick := kirq.ReadCounterValue()
-	for !deadlineQueue.IsEmpty() && deadlineQueue.Peek() <= currentTick {
-		td := deadlineQueue.Pop()
-		td.Execute()
-	}
-}
-
-// AddDeadlineStatic adds a deadline to the static (nosplit-safe) deadline queue.
-// Acquires schedulerLock and masks IRQs.
-//
-//go:nosplit
-//go:noinline
-func AddDeadlineStatic(deadline uint64, tid int16) {
-	savedDAIF := SaveAndDisableIRQs()
-	schedulerLock.Lock()
-	// Remove any existing deadline for this thread to prevent duplicates.
-	// A thread can accumulate multiple entries if woken by futex before its
-	// previous deadline fires, then calls nanosleep/futex_wait again.
-	staticDeadlineQueue.Remove(tid)
-	staticDeadlineQueue.Insert(tid, deadline)
-	schedulerLock.Unlock()
-	RestoreIRQs(savedDAIF)
-}
-
 // processStaticDeadlinesSchedLockHeld processes expired deadlines from the static queue.
 // REQUIRES: schedulerLock held, IRQs masked.
 // All operations are nosplit-safe — no interface dispatch, no heap allocation.
@@ -1163,14 +1072,6 @@ func processStaticDeadlinesSchedLockHeld() {
 		if tid == -1 {
 			break // No more expired deadlines
 		}
-		// Timer deadlines are encoded as negative slot IDs: -(slot+2).
-		// Decode and push events to the slot, waking whatever thread is blocked.
-		if tid <= -2 {
-			sec, nsec := ktime.GetTime()
-			PushTimerEventAndWake(sec, nsec)
-			continue
-		}
-
 		// Find the thread by TID and wake it
 		t := threadLookupByTID(int32(tid))
 		if t == nil {
@@ -1580,7 +1481,6 @@ func printEpochStatus() {
 var dbgIdleCount uint64
 var DbgFutexPIDMismatch uint64 // futex_wake: address matched but PID didn't
 var wfiCount uint64
-var trapReturnCount uint64
 var dbgZeroProgressCount uint64
 var dbgZeroProgressT0Count uint64 // zero-progress for TID 0 only (idle loop, expected)
 var dbgZPLastTID uint64           // TID of last non-TID0 zero-progress thread
@@ -1605,7 +1505,6 @@ var dbgLastEL1hSPSR uint64 // SPSR when timer skipped due to EL1h
 var dbgDelegate10sLatch [threadArraySize]uint8
 
 var prevSVCCountBySID [32]uint64
-var prevSID0Syscalls [256]uint64
 var prevSysIDCounts [ksyscall.NumSyscallIDs]uint64
 var prevSysIDDelegated [ksyscall.NumSyscallIDs]uint64
 var dbgBoostAttempt uint64    // times boostThread0ForPendingWork was called
@@ -1646,21 +1545,8 @@ func KernelIdleLoop() {
 		// Bottom-half goroutines get CPU time via Go's async preemption or
 		// when they're woken by channel sends and scheduled by the runtime.
 
-		// Bridge IRQ flags to bottom-half channels.
-		// IRQ handlers set atomic flags; we convert them to channel sends
-		// so the channel-based bottom-half goroutines wake up.
-		if atomic.SwapUint32(&uartRxPending, 0) == 1 {
-			select {
-			case uartRxEventChan <- struct{}{}:
-			default:
-			}
-		}
-		if atomic.SwapUint32(&DeadlinePending, 0) == 1 {
-			select {
-			case deadlineEventChan <- struct{}{}:
-			default:
-			}
-		}
+		// Bridge the page-tracking flag to its bottom-half channel: the
+		// producer sets an atomic flag, the send here wakes the goroutine.
 		if atomic.SwapUint32(&kmem.PageTrackingPending, 0) == 1 {
 			select {
 			case pageTrackingEventChan <- struct{}{}:
@@ -1718,7 +1604,6 @@ func KernelIdleLoop() {
 		// Process deadlines with IRQs disabled (critical section)
 		savedDAIF := SaveAndDisableIRQs()
 		schedulerLock.Lock()
-		ProcessDeadlines()
 		processStaticDeadlinesSchedLockHeld()
 		hasReady := hasAnyReadyThreads()
 
@@ -2449,15 +2334,6 @@ func threadExitImpl(sf *SchedulerFunc) uintptr {
 	return uintptr(unsafe.Pointer(&next.Context))
 }
 
-// threadExitInternal is the ABI0-compatible wrapper around threadExitImpl.
-// Called from exception handler assembly via ThreadExitAsm stub.
-// Returns uint64 (pointer to next ThreadContext, or 0 if no threads left).
-//
-//go:nosplit
-func threadExitInternal() uint64 {
-	return uint64(threadExitImpl(&NormalSchedulerFunc))
-}
-
 // DeferredCleanupEntry holds state for deferred shepherd page reclamation.
 // ALL shepherd deaths defer page reclamation here now (not just the in-flight
 // delegate case): CleanupShepherdPages walks the whole page table freeing every
@@ -2623,8 +2499,6 @@ func TerminateShepherd(pid ShepherdId, status int64) uintptr {
 	if !isLinuxShepherd(pid) {
 		ksyscall.WriteBackSharedMmapOnDeath(int16(pid))
 	}
-	CleanupBlockCompletionRing(int16(pid))
-	CleanupInputCompletionRing(int16(pid))
 	CleanupSoftIRQSlotsForShepherd(int16(pid))
 	CleanupInputFocusForShepherd(int16(pid))
 	CleanupPageSharingForShepherd(int16(pid))
@@ -2777,14 +2651,6 @@ func terminateShepherdImpl(sf *SchedulerFunc, pid ShepherdId, status int64, defe
 	return uintptr(unsafe.Pointer(&next.Context))
 }
 
-// terminateShepherdInternal is the ABI0-compatible wrapper for TerminateShepherd.
-// Called from assembly via TerminateShepherdAsm tail-call stub.
-//
-//go:nosplit
-func terminateShepherdInternal(pid uint64, status int64) uint64 {
-	return uint64(TerminateShepherd(ShepherdId(pid), status))
-}
-
 // releaseShepherdSchedLockHeld releases a shepherd when its last thread exits.
 // MUST be called with schedulerLock held.
 // Performs TLB shootdown for the ASID before releasing the shepherd ID,
@@ -2864,14 +2730,6 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 //go:nosplit
 func CreateUserspaceThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr) int16 {
 	return createUserspaceThreadImpl(&NormalSchedulerFunc, entryPoint, stackPtr, pageTableL0PA)
-}
-
-// GetShepherdByPID finds a shepherd by its PID.
-// Returns nil if not found.
-//
-//go:nosplit
-func GetShepherdByPID(pid ShepherdId) *Shepherd {
-	return proc.FindShepherdBySID(pid)
 }
 
 // CreateCloneExecThread creates the child thread for a clone_exec, populating
@@ -3082,31 +2940,6 @@ func enqueueReadyToHomeCPU(t *Thread) {
 
 	perCPU := GetPerCPUByID(uint64(targetCPU))
 	perCPU.LocalReadyQueue.PushNoDuplicate(t.TID)
-}
-
-// enqueueReadyToCurrentCPU adds thread to current CPU's local queue (TAIL).
-// Used when no HomeCPU affinity is desired (e.g., newly created threads).
-// REQUIRES: schedulerLock held.
-//
-//go:nosplit
-func enqueueReadyToCurrentCPU(t *Thread) {
-	cpuID := GetCPUID()
-	t.HomeCPU = int8(cpuID) // Set affinity to current CPU
-
-	perCPU := GetPerCPU()
-	perCPU.LocalReadyQueue.PushNoDuplicate(t.TID)
-}
-
-// enqueueReadyByTIDSchedLockHeld is like enqueueReadySchedLockHeld but looks up the
-// thread by TID first. Used when only the TID is available.
-// REQUIRES: schedulerLock held.
-//
-//go:nosplit
-func enqueueReadyByTIDSchedLockHeld(tid ThreadId) {
-	t := threadLookupByTID(int32(tid))
-	if t != nil {
-		enqueueReadyToHomeCPU(t)
-	}
 }
 
 // pluckFromAllQueues removes a thread from any per-CPU ready queue.
@@ -3655,15 +3488,6 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 	return uintptr(unsafe.Pointer(&next.Context)), true
 }
 
-// ThreadWakeFutex wakes threads blocked on the given futex address
-// Returns number of threads woken
-// Signature matches ksyscall linkname declaration (int32 args for ABI compatibility)
-//
-//go:nosplit
-func ThreadWakeFutex(futexAddr uint64, maxWake int32) int32 {
-	return threadWakeFutexImpl(&NormalSchedulerFunc, futexAddr, int16(maxWake))
-}
-
 // ThreadWakeFutexWithSwitch wakes futex waiters and returns a context switch
 // target for the first woken thread. This matches Linux behavior: futex_wake
 // triggers immediate scheduling of the woken thread, preempting the waker.
@@ -3715,59 +3539,6 @@ func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 		return woken, uintptr(unsafe.Pointer(&firstWoken.Context))
 	}
 	return woken, 0
-}
-
-// threadWakeFutexImpl is the internal implementation with sf for testing
-//
-//go:nosplit
-func threadWakeFutexImpl(sf *SchedulerFunc, futexAddr uint64, maxWake int16) int32 {
-	// BEGIN CRITICAL SECTION - protect thread state modifications
-	savedDAIF := sf.DisableAndSaveDAIF()
-	schedulerLock.Lock()
-
-	// Get caller's PID to scope futex matching — each shepherd has its own
-	// address space, so the same VA in different shepherds is a different futex.
-	callerSID := ShepherdId(-1)
-	if caller := GetCurrentThread(); caller != nil {
-		callerSID = caller.PID
-	}
-
-	woken := int32(0)
-	queueSize := blockedQueue.Size()
-
-	// Scan blocked queue
-	for i := 0; i < queueSize && woken < int32(maxWake); i++ {
-		tid := blockedQueue.Pop()
-		t := threadLookupByTID(int32(tid)) // FindByIdAll to include kernel threads
-
-		if t == nil {
-			// Invalid TID in queue - skip it
-			klog.Errf("ThreadWakeFutex: invalid TID %d in blockedQueue\n", tid)
-			continue
-		}
-
-		if t.FutexAddr == futexAddr && t.PID == callerSID {
-			t.FutexAddr = 0
-			pluckFromAllQueues(tid)
-			wakeOrPark(t, WakeKindNoMutate) // MAZ-204
-			woken++
-		} else {
-			if t.FutexAddr == futexAddr && t.PID != callerSID {
-				atomic.AddUint64(&DbgFutexPIDMismatch, 1)
-			}
-			blockedQueue.PushNoDuplicate(tid)
-		}
-	}
-
-	if sf.StateCheck != nil {
-		sf.StateCheck("futex-wake-complete")
-	}
-
-	// END CRITICAL SECTION
-	schedulerLock.Unlock()
-	sf.EnableAndRestoreDAIF(savedDAIF)
-
-	return woken
 }
 
 // ThreadBlockSleep marks current thread as sleeping and context-switches
@@ -3871,14 +3642,6 @@ func ThreadWakeSleeper(sf *SchedulerFunc, tidParam uintptr) {
 	sf.EnableAndRestoreDAIF(savedDAIF)
 }
 
-// ThreadIncrementTick increments the global tick counter
-// Called from timer interrupt
-//
-//go:nosplit
-func ThreadIncrementTick() {
-	globalTickCounter++
-}
-
 // GetCurrentThreadTID returns the TID of the current thread.
 // Returns -1 if no thread is running.
 //
@@ -3889,13 +3652,6 @@ func GetCurrentThreadTID() ThreadId {
 		return -1
 	}
 	return t.TID
-}
-
-// GetGlobalTickCounter returns the global tick counter
-//
-//go:nosplit
-func GetGlobalTickCounter() uint64 {
-	return globalTickCounter
 }
 
 // checkThreadPreemptionInternal is the wrapper called from assembly.
@@ -4539,42 +4295,4 @@ func wakeOrParkAt(t *Thread, kind uint32, head bool) bool {
 func wakeOrParkPriority(t *Thread, kind uint32) bool {
 	t.PriorityWoken = true
 	return wakeOrParkHead(t, kind)
-}
-
-// GetThreadContext returns a pointer to a thread's context by index
-//
-//go:nosplit
-func GetThreadContext(idx uintptr) *ThreadContext {
-	if idx >= MaxThreads {
-		return nil
-	}
-	t := threadList.Get(int(idx))
-	if t == nil {
-		return nil
-	}
-	return &t.Context
-}
-
-// GetThread returns a pointer to a thread entry by index
-//
-//go:nosplit
-func GetThread(idx uintptr) *Thread {
-	if idx >= MaxThreads {
-		return nil
-	}
-	return threadList.Get(int(idx))
-}
-
-// printTickDistributionNoSplit is a no-op retained for call-site compatibility.
-//
-//go:nosplit
-func printTickDistributionNoSplit(now uint64) {
-}
-
-// PrintTickDistribution is a no-op retained for call-site compatibility.
-func PrintTickDistribution() {
-}
-
-// PrintThreadStateSummary is a no-op retained for call-site compatibility.
-func PrintThreadStateSummary() {
 }

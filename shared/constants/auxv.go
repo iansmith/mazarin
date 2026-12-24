@@ -26,7 +26,6 @@ const (
 	AT_KERNEL_UART_BASE = 0x1006 // High-memory UART base
 	AT_KERNEL_GIC_BASE  = 0x1007 // High-memory GIC base
 	AT_TTBR1_L0_PHYS    = 0x1008 // Physical address of TTBR1 L0 page table
-	AT_STARTUP_PARAMS   = 0x1009 // High-memory address of StartupParams BSS array
 	AT_FRAMEBUFFER_PHYS = 0x100A // Physical address of VirtIO GPU framebuffer
 	AT_FRAMEBUFFER_SIZE = 0x100B // Size of framebuffer in bytes
 

@@ -2,8 +2,8 @@
 //
 // The kernel allocates every shepherd/child PID from PIDAllocator over
 // [MinPID, MaxPID]. Several kernel-side arrays — notifyQueues
-// (ksyscall/constraint_notify.go), the uring IPC slots (kmazarin/uring_ipc.go), and
-// the channel pending-message arrays (kmazarin/channels.go) — are sized
+// (ksyscall/constraint_notify.go) and the uring IPC slots (kmazarin/uring_ipc.go)
+// — are sized
 // [MaxLiveShepherds] and indexed DIRECTLY by the raw ShepherdId, rejecting any
 // PID >= MaxLiveShepherds. So the allocator must never hand out a PID that would
 // overflow (or be silently rejected by) those satellite arrays. (Pools that

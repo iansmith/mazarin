@@ -17,14 +17,6 @@ func getRuntimeConfigForKmem() any {
 	return getFullConfig()
 }
 
-// processDeadlinesForKirq provides deadline processing to kirq package via linkname
-//
-//go:linkname processDeadlinesForKirq mazzy/kmazarin/kirq.processDeadlines
-//go:nosplit
-func processDeadlinesForKirq() {
-	ProcessDeadlines()
-}
-
 // getRuntimeConfigForKsyscall provides runtime config to ksyscall package via linkname
 //
 //go:linkname getRuntimeConfigForKsyscall mazzy/kmazarin/ksyscall.getRuntimeConfig
@@ -79,14 +71,6 @@ func setSyscallCloneTLSForKsyscall(tls uint64) {
 //go:nosplit
 func recordDelegateBlockForKsyscall(sysID uint16) {
 	RecordDelegateBlock(sysID)
-}
-
-// AddDeadlineStatic wrapper — uses the static (nosplit-safe) deadline queue
-//
-//go:linkname addDeadlineStaticForKsyscall mazzy/kmazarin/ksyscall.AddDeadlineStatic
-//go:nosplit
-func addDeadlineStaticForKsyscall(deadline uint64, tid int32) {
-	AddDeadlineStatic(deadline, int16(tid))
 }
 
 // CloneThread wrapper
@@ -288,4 +272,17 @@ func kernelYieldForKsyscall() {
 //go:nosplit
 func setThread0PendingDeadlineForKsyscall(deadline uint64) {
 	thread0PendingDeadline = deadline
+}
+
+// getCurrentThreadSIDWrapper returns the PID of the currently running thread.
+// Called via linkname from ksyscall package.
+//
+//go:nosplit
+//go:noinline
+func getCurrentThreadSIDWrapper() int16 {
+	t := GetCurrentThread()
+	if t == nil {
+		return 0 // kernel context (no thread) uses PID 0
+	}
+	return int16(t.PID)
 }

@@ -139,14 +139,6 @@ func DispatchSyscall(syscallNum uint64, arg0, arg1, arg2, arg3, arg4, arg5 uint6
 	return result
 }
 
-// printKernelTimeStats prints kernel time accounting stats
-func printKernelTimeStats() {
-	printThreadStateSummary()
-}
-
-//go:linkname printThreadStateSummary main.PrintThreadStateSummary
-func printThreadStateSummary()
-
 // dispatchMazzySyscall handles Mazzy-specific syscalls (1000+)
 //
 //go:nosplit
