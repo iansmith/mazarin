@@ -1020,8 +1020,6 @@ func packExecveDataPage(handlerSID int16, handlerShepherd *proc.Shepherd, pathVA
 	return pa, va, len(blob), 0
 }
 
-var allocStrDbg int
-
 // zeroPage zeroes a 4096-byte page at the given kernel VA.
 func zeroPage(va uintptr) {
 	p := (*[4096]byte)(unsafe.Pointer(va))
@@ -1451,28 +1449,6 @@ func copyDataPageToCaller(pagePA uintptr, callerBufVA uintptr, callerL0PA uintpt
 	return kmem.CopyToUserWithL0(callerBufVA, callerL0PA, src, int(count))
 }
 
-// writeU16ToUser writes a uint16 to userspace memory via scratch mapping.
-// Returns false if the page is not mapped (no demand-faulting — would use
-// the wrong address space in cross-process contexts).
-func writeU16ToUser(addr uintptr, val uint16, l0PA uintptr) bool {
-	pa := kmem.WalkUserPageTableWithL0(addr, l0PA)
-	if pa == 0 {
-		return false
-	}
-	kernelVA := kmem.MapPAToKernelScratch(pa)
-	if kernelVA == 0 {
-		return false
-	}
-	*(*uint16)(unsafe.Pointer(kernelVA)) = val
-	kmem.CleanCacheLine(kernelVA)
-	return true
-}
-
-// writeI16ToUser writes an int16 to userspace memory via scratch mapping.
-func writeI16ToUser(addr uintptr, val int16, l0PA uintptr) bool {
-	return writeU16ToUser(addr, uint16(val), l0PA)
-}
-
 // Linkname bridge functions — implemented in kmazarin/kmazarin/ipc_bridge.go
 //
 //go:linkname blockForDelegatedSyscall main.BlockForDelegatedSyscall
@@ -1491,9 +1467,6 @@ func wakeDelegateCallerThreadNoReturn(pid int16, tid int32)
 //
 //go:linkname RecordDelegateBlock main.RecordDelegateBlock
 func RecordDelegateBlock(sysID uint16)
-
-//go:linkname readThreadRAX main.ReadThreadRAX
-func readThreadRAX(pid int16, tid int32) uint64
 
 // RetireDelegateSlotForThread marks the in-flight delegate call owned by a
 // dying thread (keyed by its TID) as CallerDead — the single-thread analogue of

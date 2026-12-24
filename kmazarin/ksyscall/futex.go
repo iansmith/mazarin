@@ -37,14 +37,6 @@ var (
 	SysIDDelegated [NumSyscallIDs]uint64 // delegated calls by SysID
 )
 
-// PrintFutexStats prints futex statistics for debugging
-func PrintFutexStats() (waitCalls, blocked, eagain, wakeCalls uint64) {
-	return atomic.LoadUint64(&FutexWaitCalls),
-		atomic.LoadUint64(&FutexWaitBlocked),
-		atomic.LoadUint64(&FutexWaitEagain),
-		atomic.LoadUint64(&FutexWakeCalls)
-}
-
 // TODO(ABI0): This file uses the tail-call stub workaround for SyscallFutex.
 // We should investigate why the compiler-generated ABI0 wrapper doesn't work
 // correctly when called via function pointer from the dispatch table, and fix

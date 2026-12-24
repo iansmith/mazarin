@@ -8,8 +8,7 @@ import (
 	"mazzy/kmazarin/proc"
 	"mazzy/shared/constants"
 	"sync/atomic"
-
-	"unsafe"
+	_ "unsafe" // for go:linkname
 )
 
 // getCPUCountForAffinity returns the number of CPUs that are online
@@ -120,39 +119,6 @@ func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 	}
 
 	return 0 // Success
-}
-
-// runtimeMLocks reads m.locks from the current goroutine's M structure.
-// Uses the same offsets as the timer IRQ preemption check in assembly.
-// Returns 0 if locks are not held (safe to yield), non-zero if held.
-//
-//go:nosplit
-func runtimeMLocks() int32 {
-	gmOff := kirq.PreemptGMOffset
-	mLocksOff := kirq.PreemptMLocksOffset
-
-	// If offsets aren't initialized yet (early boot), allow yield
-	if gmOff == 0 && mLocksOff == 0 {
-		return 0
-	}
-
-	// g pointer is in X28 (ARM64) / R14 (x86_64) / X27 (RISC-V)
-	// Read it via assembly helper linked from main package
-	gRaw := getGPointer()
-	if gRaw == 0 {
-		return 0
-	}
-	gPtr := uintptr(gRaw)
-
-	// g.m is at g + GMOffset
-	mPtr := *(*uintptr)(unsafe.Pointer(gPtr + gmOff))
-	if mPtr == 0 {
-		return 0
-	}
-
-	// m.locks is at m + MLocksOffset (int32)
-	locks := *(*int32)(unsafe.Pointer(mPtr + mLocksOff))
-	return locks
 }
 
 // SyscallSigaltstack is now in signal.go

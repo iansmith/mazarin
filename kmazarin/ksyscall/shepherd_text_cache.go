@@ -95,18 +95,6 @@ func computeELFFingerprint(data []byte) uint64 {
 	return fnv1aFingerprint(data[:n])
 }
 
-// lookupCachedSegment returns the cached segment matching (startVA, memsz, flags)
-// or nil if none. Must be called with c.lock held and c.populated true.
-func (c *shepherdTextCache) lookupCachedSegment(startVA, memsz uint64, flags uint32) *sharedSegment {
-	for i := range c.segments {
-		seg := &c.segments[i]
-		if seg.startVA == startVA && seg.memsz == memsz && seg.flags == flags {
-			return seg
-		}
-	}
-	return nil
-}
-
 // cacheSnapshot is what loadELF receives after consulting the cache: either
 // a hit (populated matching entry) or a miss (caller will populate).
 type cacheSnapshot struct {
