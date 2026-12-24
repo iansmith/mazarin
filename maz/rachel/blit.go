@@ -88,28 +88,6 @@ func windowVisibleRect(ta *trackedApp, focused bool) image.Rectangle {
 	return faceScreenRect(ta)
 }
 
-// dumpWindowGeometry prints diagnostic info about a tracked window's geometry.
-// Used to investigate edge artifacts: backing-store size vs face vs visible rect.
-func dumpWindowGeometry(reason string, ta *trackedApp) {
-	if ta == nil {
-		return
-	}
-	// geometry dump removed — per-event noise
-}
-
-// dumpAllWindowGeometry prints geometry for every tracked window in z-order.
-func dumpAllWindowGeometry(reason string) {
-	// all-window geometry dump removed — per-event noise
-	for i, sid := range zOrder {
-		ta, ok := trackedApps[sid]
-		if !ok {
-			continue
-		}
-		dumpWindowGeometry(fmt.Sprintf("%s[z=%d]", reason, i), ta)
-	}
-	// per-window geometry dump removed — per-event noise
-}
-
 // exposedRegion returns the set of non-overlapping rectangles that
 // represent the visible portion of the window identified by sid.
 // It subtracts the bounds of every window above sid in z-order.
@@ -227,7 +205,7 @@ func restoreBorderBackground(sid int, exposed []image.Rectangle, fb []byte, fbSt
 			}
 		}
 		if len(clipped) > 0 {
-			blitWindow(belowSID, clipped, fb, fbStride, belowSID == mouseFocusSID)
+			blitWindow(belowSID, clipped, fb, fbStride)
 		}
 	}
 }
@@ -276,9 +254,7 @@ func fillDesktopBG(dst []byte) {
 // blitWindow copies the exposed region of sid's backing store to the
 // framebuffer. Each exposed rect is copied scanline by scanline.
 // fb is the framebuffer pixel slice, fbStride is bytes per framebuffer row.
-// blit debug counter removed — per-event noise
-
-func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int, focused bool) {
+func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int) {
 	ta, ok := trackedApps[sid]
 	if !ok || ta.backingStore == nil {
 		return
@@ -286,11 +262,6 @@ func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int, foc
 	bs := ta.backingStore
 	bsStride := int(ta.bsStride)
 	winX, winY := screenOrigin(ta) // top-left of full buffer on screen
-
-	// blit counter removed — per-event noise
-
-	// Log first 3 blits per SID for debugging.
-	// First 3 blits + every-500th geometry dump removed — per-event noise
 
 	bsW := int(ta.bsWidth)
 	bsH := int(ta.bsHeight)
@@ -600,13 +571,6 @@ func applyDecorations(ta *trackedApp, focused bool) {
 
 // --- Drag compositing helpers ---
 
-// windowScreenRect returns the full window rect (including borders) in screen
-// coordinates.
-func windowScreenRect(ta *trackedApp) image.Rectangle {
-	ox, oy := screenOrigin(ta)
-	return image.Rect(ox, oy, ox+int(ta.bsWidth), oy+int(ta.bsHeight))
-}
-
 // exposedRegionExcluding is like exposedRegion but ignores excludeSID when
 // computing occlusion. Used to render the drag background as if the dragged
 // window doesn't exist.
@@ -713,7 +677,6 @@ func startDragComposite(sid int) {
 // endDragComposite cleans up after a titlebar drag ends.
 func endDragComposite() {
 	dragActive = false
-	dumpAllWindowGeometry("endDragComposite")
 	blitAllWindows()
 }
 
@@ -752,7 +715,7 @@ func compositeDragWindow() {
 		}
 
 		// 3. Blit the resized window.
-		blitWindow(dragSID, []image.Rectangle{newClip}, fbPix, fbStride, true)
+		blitWindow(dragSID, []image.Rectangle{newClip}, fbPix, fbStride)
 	}
 
 	// 4. Flush union of old and new rects.

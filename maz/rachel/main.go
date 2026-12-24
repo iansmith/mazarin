@@ -50,27 +50,6 @@ const (
 	REL_WHEEL = 8
 )
 
-// Key names for common keys (Linux evdev keycodes)
-var keyNames = [256]string{
-	1: "ESC", 2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9",
-	11: "0", 12: "-", 13: "=", 14: "BACKSPACE", 15: "TAB",
-	16: "Q", 17: "W", 18: "E", 19: "R", 20: "T", 21: "Y", 22: "U", 23: "I", 24: "O", 25: "P",
-	26: "[", 27: "]", 28: "ENTER", 29: "LCTRL",
-	30: "A", 31: "S", 32: "D", 33: "F", 34: "G", 35: "H", 36: "J", 37: "K", 38: "L",
-	39: ";", 40: "'", 41: "`", 42: "LSHIFT", 43: "\\",
-	44: "Z", 45: "X", 46: "C", 47: "V", 48: "B", 49: "N", 50: "M",
-	51: ",", 52: ".", 53: "/", 54: "RSHIFT", 55: "KP*",
-	56: "LALT", 57: "SPACE", 58: "CAPSLOCK",
-	59: "F1", 60: "F2", 61: "F3", 62: "F4", 63: "F5", 64: "F6",
-	65: "F7", 66: "F8", 67: "F9", 68: "F10",
-	87: "F11", 88: "F12",
-	96: "KPENTER", 97: "RCTRL", 100: "RALT",
-	102: "HOME", 103: "UP", 104: "PGUP",
-	105: "LEFT", 106: "RIGHT",
-	107: "END", 108: "DOWN", 109: "PGDN",
-	110: "INSERT", 111: "DELETE",
-}
-
 // Mouse button codes (Linux evdev)
 const (
 	BTN_LEFT   = 0x110
@@ -107,13 +86,6 @@ func switchInput(newType int) {
 	lastInputType = newType
 }
 
-func keyName(code uint16) string {
-	if int(code) < len(keyNames) && keyNames[code] != "" {
-		return keyNames[code]
-	}
-	return fmt.Sprintf("KEY_%d", code)
-}
-
 func buttonName(code uint16) string {
 	switch code {
 	case BTN_LEFT:
@@ -136,9 +108,6 @@ func processRawEvent(ev hid.HIDEvent, keyHeld *[256]bool, modState *input.Modifi
 
 	switch ev.Type {
 	case EV_KEY:
-		if ev.Code >= BTN_LEFT {
-			pickWindow(int64(mouseX), int64(mouseY))
-		}
 		// Update modifier state; consume modifier key events (not forwarded).
 		if input.IsModifierKey(ev.Code) {
 			modState.Update(ev.Code, ev.Value == 1)
@@ -1024,7 +993,7 @@ func moveWindowTo(ta *trackedApp, newX, newY int32) {
 			}
 
 			// 3. Blit the dragged window at its new position (with alpha).
-			blitWindow(ta.sid, []image.Rectangle{newClip}, fbPix, fbStride, true)
+			blitWindow(ta.sid, []image.Rectangle{newClip}, fbPix, fbStride)
 		}
 
 		// 4. Flush only the union of old and new rects (clipped).
@@ -1154,7 +1123,7 @@ func blitAllWindows() {
 			// (which calls restoreBorderBackground on every MsgBlit).
 			restoreBorderBackground(sid, regions, fbPix, fbStride)
 		}
-		blitWindow(sid, regions, fbPix, fbStride, focused)
+		blitWindow(sid, regions, fbPix, fbStride)
 	}
 	// Flush the entire display once.
 	flushRect(0, 0, int(displayWidth), int(displayHeight))
@@ -1255,16 +1224,11 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 	fmt.Printf("[rachel:wm] event loop started\n")
 	var keyHeld [256]bool
 	var modState input.ModifierState
-	var rachelMsgAppStart, rachelMsgBlit, rachelMsgOther, rachelHIDEvents int64
-	var rachelNotifyCount int64
 	var prevNanos int64
-	droppedBlits := make(map[int]int64) // sid → count of dropped blits (loop detection)
 
 	for {
 		select {
 		case raw := <-wmCh:
-			rachelNotifyCount++
-
 			// Handle shepherd death (kernel-authoritative, routed from OnDeath).
 			if death, ok := raw.(shepherdDeath); ok {
 				handleShepherdDeath(int(death.sid))
@@ -1273,15 +1237,11 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 
 			wmMsg, ok := raw.(wm.WMNotifyMsg)
 			if !ok {
-				rachelMsgOther++
 				continue
 			}
 			senderSID := int(wmMsg.SenderSID)
 			switch msg := wmMsg.Msg.(type) {
 			case wm.AppStart:
-				rachelMsgAppStart++
-				// AppStart + placement detail removed — per-event noise
-
 				// Track the shepherd's AppWindow Bounds in rachel's constraint space.
 				if trackAppBounds(senderSID) == nil {
 					sys.UartWriteString("[rachel:wm] trackAppBounds failed\n")
@@ -1318,8 +1278,6 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				ta.x = int32(appX)
 				ta.y = int32(appY)
 
-				// placement detail removed — per-event noise
-
 				// Allocate backing store pages.
 				bsBytes := totalW * 4 * totalH
 				bsPages := (bsBytes + 4095) / 4096
@@ -1333,7 +1291,6 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				// Pre-render both focused and unfocused decorations.
 				// Apply focused state since new windows get focus immediately.
 				preRenderDecorations(ta)
-				dumpWindowGeometry("AppStart/postPreRender", ta)
 
 				// Share pages with the client shepherd.
 				bsVA := uintptr(unsafe.Pointer(&bsSlice[0]))
@@ -1362,7 +1319,6 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				if err := uring.Send(senderSID, &bsr); err != nil {
 					sys.UartWriteString("[rachel:wm] uring.Send BackingStoreReady failed\n")
 				}
-				// backing store detail removed — per-event noise
 
 				// Grant focus to this new shepherd.
 				grantFocus(senderSID)
@@ -1373,15 +1329,9 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				blitAllWindows()
 
 			case wm.Blit:
-				rachelMsgBlit++
-
 				ta, ok := trackedApps[senderSID]
 				if !ok || ta.backingStore == nil {
-					// Shepherd is sending blits but isn't registered or has no
-					// backing store — this indicates a loop cycle. Log every 50th
-					// dropped blit to avoid flooding the serial console.
-					droppedBlits[senderSID]++
-					// Dropped blit warning removed — per-event noise
+					// Not registered, or no backing store: drop the blit.
 					continue
 				}
 				// Update last-drawn dimensions from Blit message.
@@ -1433,7 +1383,7 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				// groove and handle pixels. Restore them before compositing.
 				applyDecorations(ta, focused)
 
-				blitWindow(senderSID, regions, fbPix, fbStride, focused)
+				blitWindow(senderSID, regions, fbPix, fbStride)
 
 				// If this shepherd has an active overlay, re-composite it on top
 				// so the regular window blit doesn't obscure the overlay pixels.
@@ -1458,9 +1408,6 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 
 			case wm.OverlayRelease:
 				handleOverlayRelease(senderSID, msg)
-
-			default:
-				rachelMsgOther++
 			}
 
 		case <-eagerCh:
@@ -1473,7 +1420,6 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 			prevNanos = nowNanos
 
 		case ev := <-inputCh:
-			rachelHIDEvents++
 			var posChanged bool
 			processRawEvent(ev, &keyHeld, &modState, &posChanged, wmd)
 
