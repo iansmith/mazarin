@@ -179,14 +179,6 @@ var timerNoSwitchCount uint64
 // kirq.TimerIRQHandlerAsm on ARM64 and TimerIRQHandlerCanPreempt on x86_64.
 var scanTimerCount uint64
 
-// scanLastTick records the scanTimerCount value at the last A/D bit scan.
-var scanLastTick uint64
-
-// adScanEnabled gates the periodic A/D-bit sweep in KernelIdleLoop. Set once
-// from kernel config (ad_scan_enabled, default false — MAZ-171) in simpleMain
-// before the idle loop starts; read-only after that.
-var adScanEnabled bool
-
 // excStackTopForSyscall is the kernel exception stack top address — BOOT
 // WINDOW ONLY. It is NOT the live syscall-entry stack top: after
 // copyGDTToOwnedBuffer splits the stack and arms the rotations, the live top
@@ -1154,8 +1146,8 @@ func ProcessDeadlinesTopHalf() {
 	// violation below fires, this is the PC of the code that was running when the
 	// timer hit — i.e. the holder of schedulerLock with IRQs enabled.
 	interruptedPC := readELR_EL1()
-	// Increment arch-universal scan counter (used by KernelIdleLoop A/D scan).
-	// This is the only call site that fires on all 3 architectures.
+	// Count timer interrupts; processDeadlinesPostLock times its periodic work
+	// by this count.
 	cnt := atomic.AddUint64(&scanTimerCount, 1)
 	savedDAIF := SaveAndDisableIRQs()
 	// INVARIANT: schedulerLock is only ever held in an IRQ-masked, non-preemptible
@@ -1554,44 +1546,6 @@ func KernelIdleLoop() {
 		// ProcessDeadlinesTopHalf (timer ISR, 10Hz). The idle loop no longer
 		// writes time attributes — doing so here would double-fire dirty
 		// propagation and exceed the intended 10Hz cadence.
-
-		// Periodic A/D bit scan. Clears hardware Accessed bits on all mapped
-		// userspace pages and propagates Dirty state into PageDescriptors.
-		// This is the "clock" algorithm reference-bit sweep — foundation for
-		// page replacement.
-		//
-		// GATED OFF by default (MAZ-171, config ad_scan_enabled): with swap
-		// I/O stubs-only the sweep has no consumer, and measurement showed it
-		// consuming ~49 points of a host core (96.7% -> 48.0% steady state
-		// with the sweep off) while keeping thread 0 perpetually runnable so
-		// the machine never idled. Flip the config on when Stage-5 page
-		// replacement lands — and make the sweep table-direct first (walk
-		// each L3 table once, clear A bits through the PTE pointer in hand)
-		// rather than re-enabling this per-VA form.
-		//
-		// scanTimerCount is incremented in ProcessDeadlinesTopHalf (called
-		// from the timer top-half), i.e. once per kernel tick. The sweep
-		// interval is expressed in wall-clock terms and derived from the
-		// tick rate (MAZ-172 discipline — the old literal 300 silently
-		// meant 0.9 s at 330 Hz and 1.8 s at 165 Hz).
-		if adScanEnabled {
-			const scanIntervalMs = 900
-			// Floor 1 (the same guard every derived tick count in
-			// kirq.InitPreemptConfig carries): a tick rate below ~2 Hz would
-			// truncate to 0 and make the sweep fire on every iteration.
-			scanIntervalTicks := kirq.KernelTickRate * scanIntervalMs / 1000
-			if scanIntervalTicks < 1 {
-				scanIntervalTicks = 1
-			}
-			currentTick := atomic.LoadUint64(&scanTimerCount)
-			if currentTick-scanLastTick >= scanIntervalTicks {
-				scanLastTick = currentTick
-				proc.Shepherds.ForEach(func(p *proc.Shepherd) bool {
-					kmem.ScanAccessedBits(p.PID)
-					return true
-				})
-			}
-		}
 
 		// Process deadlines with IRQs disabled (critical section)
 		savedDAIF := SaveAndDisableIRQs()

@@ -251,8 +251,8 @@ type SpanVisitor func(start, length uint64)
 // ForEach snapshots the span array under the lock, then iterates
 // the copy without holding it. This prevents deadlock when a page
 // fault handler calls Contains on the same LockedSpanGroup while
-// the ForEach callback (e.g. A/D bit scan) is running on another
-// thread — the lock is held only for the copy, not the callback.
+// the ForEach callback is running on another thread — the lock is
+// held only for the copy, not the callback.
 func (g *LockedSpanGroup) ForEach(fn SpanVisitor) {
 	var buf [SpansPerProcess]spanImpl
 	g.acquireLock()

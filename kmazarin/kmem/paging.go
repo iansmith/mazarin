@@ -719,18 +719,6 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 		return false
 	}
 
-	// Check if PTE has swap reference before allocating a new frame.
-	// Currently isSwapPTE always returns false (stubs), so this never triggers.
-	pte, _, pteOk := platformReadPTEAt(faultAddr)
-	if pteOk && isSwapPTE(pte) {
-		slot := extractSwapSlot(pte)
-		_, err := SwapInPage(faultAddr, slot, proc.ShepherdId(currentShepherdID()))
-		if err == nil {
-			return true
-		}
-	}
-	// Fall through to normal demand-page allocation.
-
 	// Allocate a physical frame from userspace pool
 	framePA := AllocUserFrame()
 	if framePA == 0 {
@@ -1845,29 +1833,8 @@ func WalkUserPageTable(va uintptr) uintptr {
 // If l0PA is 0, reads the current process's page table from TTBR0_EL1.
 // Returns the physical address, or 0 if not mapped.
 //
-// nosplit-budget note (MAZ-171): this used to be a self-contained leaf; it is
-// now one hop deeper (→ WalkUserPageTableWithNext), spending a small frame on
-// nosplit chains such as HandleUserPageFault → WalkUserPageTable → here. The
-// build's mazlink nosplit-chain check verifies the budget; the chains known to
-// be tightest (signal-frame building) already use WalkUserPTLean instead, and
-// the two-line wrapper is inlineable.
-//
 //go:nosplit
 func WalkUserPageTableWithL0(va uintptr, l0PAParam uintptr) uintptr {
-	pa, _ := WalkUserPageTableWithNext(va, l0PAParam)
-	return pa
-}
-
-// WalkUserPageTableWithNext is WalkUserPageTableWithL0 plus a scan cursor: it
-// also returns the next VA worth visiting. For a mapped page (or a hole only
-// at L3) that is va+PageSize; when an upper-level table entry is absent it is
-// the start of the next L2/L1/L0 region (2 MB / 1 GB / 512 GB), so a sweep
-// over sparse spans skips unmapped holes at table granularity instead of
-// paying a full walk per 4 KB page (MAZ-171 — the idle-loop A/D scan was
-// burning ~90% of the CPU walking demand-page holes page by page).
-//
-//go:nosplit
-func WalkUserPageTableWithNext(va uintptr, l0PAParam uintptr) (uintptr, uintptr) {
 	// Lazy initialization
 	if !pagingInitialized {
 		InitPaging()
@@ -1875,7 +1842,7 @@ func WalkUserPageTableWithNext(va uintptr, l0PAParam uintptr) (uintptr, uintptr)
 
 	// Userspace addresses must have bit 63 = 0
 	if (va>>63)&1 != 0 {
-		return 0, va + PageSize
+		return 0
 	}
 
 	// Extract indices
@@ -1896,51 +1863,51 @@ func WalkUserPageTableWithNext(va uintptr, l0PAParam uintptr) (uintptr, uintptr)
 	}
 	l0VA := paToVA(l0PA)
 	if l0VA == 0 {
-		return 0, va + PageSize
+		return 0
 	}
 
-	// L0 entry — absent means a 512 GB hole
+	// L0 entry
 	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
 	if !pteIsValid(l0Entry) {
-		return 0, ((va >> L0Shift) + 1) << L0Shift
+		return 0
 	}
 
-	// L1 table — absent entry means a 1 GB hole
+	// L1 table
 	l1PA := pteExtractPA(l0Entry)
 	l1VA := paToVA(l1PA)
 	if l1VA == 0 {
-		return 0, va + PageSize
+		return 0
 	}
 	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
 	if !pteIsValid(l1Entry) {
-		return 0, ((va >> L1Shift) + 1) << L1Shift
+		return 0
 	}
 
-	// L2 table — absent entry means a 2 MB hole
+	// L2 table
 	l2PA := pteExtractPA(l1Entry)
 	l2VA := paToVA(l2PA)
 	if l2VA == 0 {
-		return 0, va + PageSize
+		return 0
 	}
 	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
 	if !pteIsValid(l2Entry) {
-		return 0, ((va >> L2Shift) + 1) << L2Shift
+		return 0
 	}
 
 	// L3 table
 	l3PA := pteExtractPA(l2Entry)
 	l3VA := paToVA(l3PA)
 	if l3VA == 0 {
-		return 0, va + PageSize
+		return 0
 	}
 	l3Entry := *(*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
 	if !pteIsValid(l3Entry) {
-		return 0, va + PageSize
+		return 0
 	}
 
 	// Extract PA from L3 entry and add page offset
 	pa := pteExtractPA(l3Entry)
-	return pa | (va & (PageSize - 1)), va + PageSize
+	return pa | (va & (PageSize - 1))
 }
 
 // WalkUserPTLean translates a userspace VA to PA using an explicit L0 page table.

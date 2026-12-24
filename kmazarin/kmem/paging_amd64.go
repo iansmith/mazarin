@@ -342,16 +342,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 		flags |= PF_Execute
 	}
 
-	// Accessed: bit 5
-	if pte&(1<<5) != 0 {
-		flags |= PF_Accessed
-	}
-
-	// Dirty: bit 6
-	if pte&(1<<6) != 0 {
-		flags |= PF_Dirty
-	}
-
 	// Device: PCD bit 4 (Page Cache Disable) indicates uncacheable
 	if pte&(1<<4) != 0 {
 		flags |= PF_Device
@@ -496,45 +486,6 @@ func platformWritePTEAt(va uintptr, newPTE uint64) bool {
 
 	*ptPtr = newPTE
 	return true
-}
-
-// platformClearAccessed clears the Accessed bit (bit 5) on the PTE for va.
-// Returns whether the flag was set before clearing.
-//
-//go:nosplit
-func platformClearAccessed(va uintptr) (wasAccessed bool) {
-	pte, level, ok := platformReadPTEAt(va)
-	if !ok || level != 3 {
-		return false
-	}
-
-	wasAccessed = pte&(1<<5) != 0
-	if wasAccessed {
-		newPTE := pte &^ (1 << 5)
-		platformWritePTEAt(va, newPTE)
-		// INVLPG to ensure TLB picks up the change
-		tlbiVAE1IS(va)
-	}
-	return wasAccessed
-}
-
-// platformClearDirty clears the Dirty bit (bit 6) on the PTE for va.
-// Returns whether the flag was set before clearing.
-//
-//go:nosplit
-func platformClearDirty(va uintptr) (wasDirty bool) {
-	pte, level, ok := platformReadPTEAt(va)
-	if !ok || level != 3 {
-		return false
-	}
-
-	wasDirty = pte&(1<<6) != 0
-	if wasDirty {
-		newPTE := pte &^ (1 << 6)
-		platformWritePTEAt(va, newPTE)
-		tlbiVAE1IS(va)
-	}
-	return wasDirty
 }
 
 // platformFlushTLBPage invalidates TLB entries for a single VA.

@@ -15,16 +15,14 @@ package kmem
 type PTEFlags uint64
 
 const (
-	PF_Valid    PTEFlags = 1 << 0 // Entry is present/valid
-	PF_Write    PTEFlags = 1 << 1 // Writable
-	PF_User     PTEFlags = 1 << 2 // User-accessible (EL0/ring 3)
-	PF_Execute  PTEFlags = 1 << 3 // Executable
-	PF_Accessed PTEFlags = 1 << 4 // Hardware accessed bit
-	PF_Dirty    PTEFlags = 1 << 5 // Hardware dirty bit
-	PF_Device   PTEFlags = 1 << 6 // Device/uncacheable memory
-	PF_Global   PTEFlags = 1 << 7 // Global (not ASID-tagged)
-	PF_Pinned   PTEFlags = 1 << 8 // Software: do not evict
-	PF_Shared   PTEFlags = 1 << 9 // Software: shared between shepherds
+	PF_Valid   PTEFlags = 1 << 0 // Entry is present/valid
+	PF_Write   PTEFlags = 1 << 1 // Writable
+	PF_User    PTEFlags = 1 << 2 // User-accessible (EL0/ring 3)
+	PF_Execute PTEFlags = 1 << 3 // Executable
+	PF_Device  PTEFlags = 1 << 4 // Device/uncacheable memory
+	PF_Global  PTEFlags = 1 << 5 // Global (not ASID-tagged)
+	PF_Pinned  PTEFlags = 1 << 6 // Software: do not evict
+	PF_Shared  PTEFlags = 1 << 7 // Software: shared between shepherds
 )
 
 // Has returns true if all the specified flags are set.

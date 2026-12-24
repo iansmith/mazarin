@@ -456,18 +456,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 		flags |= PF_Execute
 	}
 
-	// Accessed: AF bit 10
-	if pte&PTE_AF != 0 {
-		flags |= PF_Accessed
-	}
-
-	// Dirty: ARM64 without FEAT_HAFDBS has no hardware dirty bit.
-	// For now, report dirty if the page is writable (conservative).
-	// Stage 5 will implement software dirty tracking via the AP bit trick.
-	if flags.Has(PF_Write) {
-		flags |= PF_Dirty
-	}
-
 	// Device: MAIR index in bits [4:2]. Index 1 = device-nGnRnE.
 	attrIdx := (pte >> 2) & 0x7
 	if attrIdx == 1 {
@@ -658,46 +646,6 @@ func platformWritePTEAt(va uintptr, newPTE uint64) bool {
 	dcCIVAC(uintptr(unsafe.Pointer(l3Ptr)))
 	dsbSY()
 	return true
-}
-
-// platformClearAccessed clears the AF (Access Flag, bit 10) on the PTE for va.
-// Returns whether the flag was set before clearing.
-// NOTE: Clearing AF will cause an Access Flag fault on next access. Only use
-// this for page replacement scanning where the fault handler will re-set AF.
-//
-//go:nosplit
-func platformClearAccessed(va uintptr) (wasAccessed bool) {
-	pte, level, ok := platformReadPTEAt(va)
-	if !ok || level != 3 {
-		return false
-	}
-
-	wasAccessed = pte&PTE_AF != 0
-	if wasAccessed {
-		newPTE := pte &^ PTE_AF
-		platformWritePTEAt(va, newPTE)
-		tlbiVAE1IS(va)
-		dsbSY()
-	}
-	return wasAccessed
-}
-
-// platformClearDirty clears the dirty state for the PTE at va.
-// ARM64 without FEAT_HAFDBS has no hardware dirty bit, so this is a no-op.
-//
-// TODO(Stage 5 deferred): Implement software dirty tracking via the "AP bit
-// permission trick": map writable pages as read-only (AP=11), catch the
-// permission fault on first write in the page fault handler, set a software
-// dirty flag in PageDescriptor, and remap as writable (AP=01). This requires
-// changes to makeUserPagePTE (initial RO mapping), HandleUserPageFault
-// (permission fault → set dirty + remap RW), and this function (clear dirty
-// = set page back to RO). Only needed when swap is implemented — dirty pages
-// must be written back before eviction. Since swap I/O is stubs-only, deferred.
-// See also page_scanner.go architecture note.
-//
-//go:nosplit
-func platformClearDirty(va uintptr) (wasDirty bool) {
-	return false
 }
 
 // platformFlushTLBPage invalidates TLB entries for a single VA.
