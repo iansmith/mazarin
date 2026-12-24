@@ -6,7 +6,7 @@
 // Why this is in `internal/`: maz/linux's main package is `package main`
 // (a shepherd binary), which makes unit-testing painful. Lifting the
 // decision logic here keeps the shepherd thin and gives us a testable home.
-// Matches the pattern at maz/linux/internal/execve.
+// Matches the pattern at maz/linux/internal/fdtable.
 //
 // Concurrency: the Reaper IS goroutine-safe. wait4 dispatch runs on the
 // linux shepherd's ring-2 file-lane WORKER POOL (several goroutines), while

@@ -5,8 +5,6 @@ import (
 	"syscall"
 	"unsafe"
 
-	"mazzy/maz/linux/internal/execve"
-	"mazzy/maz/linux/internal/fdtable"
 	"mazzy/mazarin/mem"
 	"mazzy/mazarin/sys"
 	"mazzy/shared/linuxabi"
@@ -51,7 +49,7 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 
 	// 2. Resolve the target path against the caller's cwd.
 	fdt := h.getShepherd(req.CallerPID).FDT
-	resolved := execve.ResolvePath(path, fdt.Cwd)
+	resolved := fdt.ResolvePath(path)
 
 	// 3a. Load the target ELF off disk.
 	elfData, rerr := h.fs.ReadFile(resolved)
@@ -77,7 +75,7 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 	// is already known — the vfork path, where the kernel reserved it at
 	// clone time (MAZ-156 root cause). The child starts running INSIDE
 	// sys.CloneExec, so its first delegated syscall can reach getShepherd
-	// before ANY post-SVC code here runs. The old post-SVC step 7a then
+	// before ANY post-SVC code here runs. The old post-SVC finalization
 	// evicted the LIVE child's state as if it were a dead predecessor's —
 	// destroying the correctly-primed table (closing its pipe fd1 write end,
 	// so the parent read EOF-empty) and re-priming an orphan copy of the
@@ -90,21 +88,23 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 	// which leaves the close-on-exec sweep. On CloneExec failure the finalized
 	// pending table is abandoned exactly as an unconsumed primed table is
 	// today — no new leak class.
+	//
+	// maskFDT is the table the child will get, for the redirect mask below.
+	// For a bare exec that is a copy of the parent's table.
+	maskFDT := fdt
 	reservedPID := sys.GetVforkReservedPID(req.CallerTID)
 	if reservedPID != 0 {
 		// Any state under the reserved PID at this point is definitively a
 		// dead predecessor's: the allocator only reserves free PIDs and the
 		// child cannot have run yet.
 		h.evictStaleChildShepherd(reservedPID)
-		childFDT := h.getOrCreatePendingChildFDT(reservedPID, fdt.Copy)
-		childFDT.CloseCloexecFDs(func(handle uint32) { h.fs.Close(handle) })
+		maskFDT = h.getOrCreatePendingChildFDT(reservedPID, fdt.Copy)
+		maskFDT.CloseCloexecFDs(func(handle uint32) { h.fs.Close(handle) })
 	}
 
-	// Compute the child's stdio redirect mask (MAZ-149). For vfork the
-	// pending table above is now FINAL; a bare exec reads the parent's table.
-	// Computed pre-SVC because the kernel must store it on the child
-	// Shepherd before the child is enqueued.
-	stdioMask := h.childStdioRedirectMask(req.CallerTID, fdt)
+	// Compute the child's stdio redirect mask (MAZ-149) pre-SVC: the kernel
+	// must store it on the child Shepherd before the child is enqueued.
+	stdioMask := maskFDT.StdioRedirectMask()
 
 	// 3d. Marshal the non-ELF params (faithful argv/envp, filename and
 	// redirect mask; no intent ops, no cwd) and stage them into their own
@@ -195,27 +195,6 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 		return
 	}
 	req.Reply(ret)
-}
-
-// childStdioRedirectMask computes the MAZ-149 per-process stdio redirect mask
-// for the child a sysExecve is about to create. It reads the table the child
-// will get: the pending one if the vfork transient primed
-// pendingChildFDTs[reservedPID] (its pre-execve dup3s were routed there by
-// resolveTargetFDT), else the parent's live table.
-//
-// The pending-table peek holds h.mu (the map's lock); the table itself is
-// quiescent by execve time — the transient issues its dup3s strictly before
-// its execve, and post-MAZ-150 the reserved PID cannot be concurrently reused.
-func (h *syscallHandler) childStdioRedirectMask(callerTID int16, parentFDT *fdtable.Table) uint8 {
-	base := parentFDT
-	if reservedPID := sys.GetVforkReservedPID(callerTID); reservedPID != 0 {
-		h.mu.Lock()
-		if pending := h.pendingChildFDTs[reservedPID]; pending != nil {
-			base = pending
-		}
-		h.mu.Unlock()
-	}
-	return base.StdioRedirectMask()
 }
 
 // mmapStage allocates page-aligned anonymous memory via mem.Mmap, copies data

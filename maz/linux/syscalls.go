@@ -349,8 +349,8 @@ func (h *syscallHandler) tearDownShepherdFDState(sid int16, s *ShepherdFilesyste
 // (step 3c) — the only point where it is genuinely race-free: the reserved
 // PID is not a live PID (the allocator only hands out free ones) and the
 // child does not exist yet, so any h.shepherds[pid] present is definitively
-// the dead predecessor's. MAZ-156: calling this AFTER CloneExec (the old
-// step 7a) destroyed the LIVE child's state whenever the child's first
+// the dead predecessor's. MAZ-156: calling this AFTER CloneExec, as
+// sysExecve once did, destroyed the LIVE child's state whenever the child's first
 // syscall beat the post-SVC code — the child starts running inside
 // CloneExec. Only the bare-exec fallback still calls it post-SVC (child PID
 // unknowable earlier; tripwire-logged). It deliberately does NOT touch

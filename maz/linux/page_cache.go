@@ -428,9 +428,8 @@ func readFromCachedPages(entries []pageCacheEntry, offset int64, buf []byte, cou
 	return written, true
 }
 
-// updateCachedPages copies write data into any overlapping cached pages
-// without requiring full coverage. Used as a fallback when the write goes
-// through ext2 but some pages happen to be cached.
+// updateCachedPages copies written data into any cached pages it overlaps,
+// after the write went to ext2.
 func updateCachedPages(entries []pageCacheEntry, offset int64, data []byte) {
 	if len(entries) == 0 {
 		return
