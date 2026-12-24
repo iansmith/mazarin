@@ -85,37 +85,6 @@ type VirtQueue struct {
 	UsedPA         uint64          // Physical address of used ring (for DMA)
 }
 
-// virtqueueSize calculates the total size needed for a virtqueue
-// Returns size in bytes
-//
-//go:nosplit
-func VirtqueueSize(queueSize uint16) uintptr {
-	// Descriptor table: queue_size * sizeof(VirtQDesc)
-	descSize := uintptr(queueSize) * unsafe.Sizeof(VirtQDesc{})
-
-	// Available ring: sizeof(VirtQAvailable) + queue_size * sizeof(uint16) + sizeof(uint16) (used_event)
-	// Structure: flags (2) + idx (2) + ring[queue_size] (2*queue_size) + used_event (2)
-	availSize := 2 + 2 + uintptr(queueSize)*2 + 2
-
-	// Used ring: sizeof(VirtQUsed) + queue_size * sizeof(VirtQUsedElem) + sizeof(uint16) (avail_event)
-	// Structure: flags (2) + idx (2) + ring[queue_size] (sizeof(VirtQUsedElem)*queue_size) + avail_event (2)
-	usedSize := 2 + 2 + uintptr(queueSize)*unsafe.Sizeof(VirtQUsedElem{}) + 2
-
-	// Total size (with alignment)
-	// Descriptors must be 16-byte aligned
-	// Available ring must be 2-byte aligned
-	// Used ring must be 4-byte aligned
-	totalSize := descSize + availSize + usedSize
-
-	// Align to 4096 bytes (page boundary) for better performance
-	pageSize := uintptr(4096)
-	if totalSize%pageSize != 0 {
-		totalSize = ((totalSize / pageSize) + 1) * pageSize
-	}
-
-	return totalSize
-}
-
 // virtqueueInit initializes a virtqueue
 // Allocates memory and sets up descriptor table, available ring, and used ring
 // Returns true on success, false on failure
@@ -207,21 +176,6 @@ func VirtqueueInit(vq *VirtQueue, queueSize uint16) bool {
 	return true
 }
 
-// VirtqueueInitDMA initializes a virtqueue using DMA-safe allocations.
-// Similar to VirtqueueInit but records physical addresses for each region
-// and uses page-table walks to populate the PA fields.
-// Returns true on success, false on failure.
-func VirtqueueInitDMA(vq *VirtQueue, queueSize uint16) bool {
-	if !VirtqueueInit(vq, queueSize) {
-		return false
-	}
-	// Record physical addresses via page table walk
-	vq.DescPA = VirtqueueGetPhysicalAddr(vq.DescTable)
-	vq.AvailPA = VirtqueueGetPhysicalAddr(unsafe.Pointer(vq.Available))
-	vq.UsedPA = VirtqueueGetPhysicalAddr(unsafe.Pointer(vq.Used))
-	return true
-}
-
 // VirtqueueInitOnDMAPage initializes a virtqueue using a pre-allocated DMA page.
 // The caller provides both the physical address and virtual address of the page,
 // plus an offset within the page. All structures (desc, avail, used) are placed
@@ -294,106 +248,6 @@ func VirtqueueInitOnDMAPage(vq *VirtQueue, queueSize uint16, pagePA, pageVA uint
 	vq.LastUsedIdx = 0
 
 	return endOff
-}
-
-// VirtqueueInitLegacy initializes a virtqueue for legacy VirtIO MMIO (version 1)
-// Legacy requires a single contiguous allocation with specific layout:
-// - Descriptor table at offset 0
-// - Available ring immediately after descriptors
-// - Used ring at page-aligned offset after available ring
-// Returns true on success, false on failure
-//
-//go:nosplit
-func VirtqueueInitLegacy(vq *VirtQueue, queueSize uint16) bool {
-	if queueSize == 0 || (queueSize&(queueSize-1)) != 0 {
-		return false
-	}
-
-	vq.QueueSize = queueSize
-	pageSize := uintptr(4096)
-
-	// Calculate sizes
-	descStride := unsafe.Sizeof(VirtQDesc{})
-	descTableSize := uintptr(queueSize) * descStride
-	availSize := uintptr(2 + 2 + int(queueSize)*2 + 2) // flags + idx + ring[] + used_event
-	usedSize := uintptr(2 + 2 + int(queueSize)*int(unsafe.Sizeof(VirtQUsedElem{})) + 2)
-
-	// Calculate used ring offset (page-aligned)
-	usedOffset := descTableSize + availSize
-	if usedOffset%pageSize != 0 {
-		usedOffset = ((usedOffset / pageSize) + 1) * pageSize
-	}
-
-	// Total size (must be contiguous)
-	totalSize := usedOffset + usedSize
-
-	// Allocate contiguous block with page alignment
-	// Add extra space for alignment
-	alloc := kmalloc(uint32(totalSize + pageSize))
-	if alloc == nil {
-		return false
-	}
-
-	// Align to page boundary
-	allocAddr := PointerToUintptr(alloc)
-	alignedAddr := allocAddr
-	if alignedAddr%pageSize != 0 {
-		alignedAddr = ((alignedAddr / pageSize) + 1) * pageSize
-	}
-
-	// Store allocation info (only one allocation for legacy)
-	vq.DescAlloc = alloc
-	vq.AvailableAlloc = nil // Not used in legacy mode
-	vq.UsedAlloc = nil      // Not used in legacy mode
-
-	// Set up pointers within contiguous region
-	vq.DescTable = unsafe.Pointer(alignedAddr)
-	vq.Available = CastToPointer[VirtQAvailable](alignedAddr + descTableSize)
-	vq.Used = CastToPointer[VirtQUsed](alignedAddr + usedOffset)
-
-	// Zero out entire region
-	Bzero4K(unsafe.Pointer(alignedAddr), uint32(totalSize))
-
-	// Initialize free descriptor list
-	vq.FreeHead = 0
-	vq.NumFree = queueSize
-	for i := uint16(0); i < queueSize-1; i++ {
-		descPtr := CastToPointer[VirtQDesc](PointerToUintptr(vq.DescTable) + uintptr(i)*descStride)
-		descPtr.Next = i + 1
-	}
-	lastDescPtr := CastToPointer[VirtQDesc](PointerToUintptr(vq.DescTable) + uintptr(queueSize-1)*descStride)
-	lastDescPtr.Next = 0xFFFF
-
-	// Initialize ring indices
-	vq.Available.Idx = 0
-	vq.Used.Idx = 0
-	vq.LastUsedIdx = 0
-
-	return true
-}
-
-// virtqueueCleanup frees memory allocated for a virtqueue
-//
-//go:nosplit
-func VirtqueueCleanup(vq *VirtQueue) {
-	if vq.DescAlloc != nil {
-		kfree(vq.DescAlloc)
-		vq.DescAlloc = nil
-	}
-	if vq.AvailableAlloc != nil {
-		kfree(vq.AvailableAlloc)
-		vq.AvailableAlloc = nil
-	}
-	if vq.UsedAlloc != nil {
-		kfree(vq.UsedAlloc)
-		vq.UsedAlloc = nil
-	}
-	vq.DescTable = nil
-	vq.Available = nil
-	vq.Used = nil
-	vq.DescAlloc = nil
-	vq.AvailableAlloc = nil
-	vq.UsedAlloc = nil
 }
 
 // touchSink prevents the compiler from optimizing away the page touch.
@@ -628,39 +482,4 @@ func VirtqueueNotify(vq *VirtQueue, notifyOffset uintptr, queueIndex uint16) {
 	// Read back to verify write completed
 	readback := asm.MmioRead16(notifyOffset)
 	_ = readback // Suppress unused variable warning
-}
-
-// virtqueueReset resets a virtqueue to initial state
-//
-//go:nosplit
-func VirtqueueReset(vq *VirtQueue) {
-	// Zero out all structures
-	if vq.DescTable != nil {
-		descSize := uintptr(vq.QueueSize) * unsafe.Sizeof(VirtQDesc{})
-		Bzero4K(vq.DescTable, uint32(descSize))
-	}
-	if vq.Available != nil {
-		availSize := 2 + 2 + uintptr(vq.QueueSize)*2 + 2
-		Bzero4K(unsafe.Pointer(vq.Available), uint32(availSize))
-	}
-	if vq.Used != nil {
-		usedSize := 2 + 2 + uintptr(vq.QueueSize)*unsafe.Sizeof(VirtQUsedElem{}) + 2
-		Bzero4K(unsafe.Pointer(vq.Used), uint32(usedSize))
-	}
-
-	// Reinitialize free descriptor list
-	vq.FreeHead = 0
-	vq.NumFree = vq.QueueSize
-	var descSize uintptr = unsafe.Sizeof(VirtQDesc{})
-	for i := uint16(0); i < vq.QueueSize-1; i++ {
-		descPtr := CastToPointer[VirtQDesc](PointerToUintptr(vq.DescTable) + uintptr(i)*descSize)
-		descPtr.Next = i + 1
-	}
-	lastDescPtr := CastToPointer[VirtQDesc](PointerToUintptr(vq.DescTable) + uintptr(vq.QueueSize-1)*descSize)
-	lastDescPtr.Next = 0xFFFF
-
-	// Reset indices
-	vq.Available.Idx = 0
-	vq.Used.Idx = 0
-	vq.LastUsedIdx = 0
 }
