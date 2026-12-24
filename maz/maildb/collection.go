@@ -281,7 +281,6 @@ func (cs *collectionStore) addMessage(msgId string, ts time.Time) {
 		for _, sid := range coll.subscribers {
 			sendMailMsg(int(sid), &msg)
 		}
-		// noise: per-message CollectionAdd trace disabled during scorch ENOENT investigation
 	}
 }
 

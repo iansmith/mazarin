@@ -28,7 +28,6 @@ import (
 type pendingIndex struct {
 	pagePtr  unsafe.Pointer
 	numPages int
-	display  string // short human-readable description (from — subject)
 }
 
 // ftiQueueItem holds the data needed to send one IndexDocument request to fti.
@@ -39,7 +38,6 @@ type ftiQueueItem struct {
 	sender    string
 	date      string
 	body      string
-	display   string
 }
 
 // ftiTracker manages fti IndexDocument requests. It accepts items into a queue
@@ -50,7 +48,6 @@ type ftiTracker struct {
 	pending map[string]pendingIndex // docId -> shared page info
 
 	queue        chan ftiQueueItem // incoming items to index
-	done         chan struct{}     // closed when all items are indexed
 	ftiSID       int
 	ftiDied      chan struct{} // closed when fti shepherd dies
 	ftiDiedOnce  sync.Once
@@ -68,7 +65,6 @@ func newFTITracker(ftiRespCh <-chan any, ftiSID int) *ftiTracker {
 	t := &ftiTracker{
 		pending: make(map[string]pendingIndex),
 		queue:   make(chan ftiQueueItem, 256),
-		done:    make(chan struct{}),
 		ftiSID:  ftiSID,
 		ftiDied: make(chan struct{}),
 	}
@@ -82,21 +78,14 @@ func (t *ftiTracker) enqueue(item ftiQueueItem) {
 }
 
 // close signals that no more items will be enqueued. The send loop will
-// drain remaining items and close t.done when finished.
+// drain the remaining items and exit.
 func (t *ftiTracker) close() {
 	close(t.queue)
-}
-
-// wait blocks until all queued items have been indexed.
-func (t *ftiTracker) wait() {
-	<-t.done
 }
 
 // sendLoop reads items from the queue one at a time, sends each to fti,
 // and waits for the confirmation response before sending the next.
 func (t *ftiTracker) sendLoop(ftiRespCh <-chan any) {
-	defer close(t.done)
-
 	var totalBytes int64
 	var totalDur time.Duration
 	count := 0
@@ -104,7 +93,7 @@ func (t *ftiTracker) sendLoop(ftiRespCh <-chan any) {
 	for item := range t.queue {
 		bodyLen := len(item.body)
 		t0 := time.Now()
-		if err := fireToFTI(item.messageId, item.subject, item.from, item.sender, item.date, item.body, t.ftiSID, t, item.display); err != nil {
+		if err := fireToFTI(item.messageId, item.subject, item.from, item.sender, item.date, item.body, t.ftiSID, t); err != nil {
 			mlogErrorf("[maildb] fti send failed (non-fatal): %v", err)
 			continue
 		}
@@ -115,10 +104,6 @@ func (t *ftiTracker) sendLoop(ftiRespCh <-chan any) {
 		count++
 		totalBytes += int64(bodyLen)
 		totalDur += elapsed
-
-		// noise: per-doc fti-indexed timing trace disabled during scorch ENOENT investigation
-		_ = bodyLen
-		_ = elapsed
 	}
 
 	if count > 0 {
@@ -235,7 +220,7 @@ func mailImport(mailPath string, tracker *ftiTracker,
 	}
 
 	mlogInfo("[maildb] mailImport: import complete, %d messages stored", state.count)
-	mlogInfo("Storage done: %d items stored", storedCount)
+	mlogInfo("Storage done: %d items stored", state.count)
 
 	// Signal that no more fti requests will be enqueued.
 	tracker.close()
@@ -253,10 +238,6 @@ type importState struct {
 	onMessage     func(msgId string, ts time.Time)
 	count         int
 }
-
-// storedCount tracks how many messages have been stored to badger, used for
-// throttled UI progress updates (every 50th message).
-var storedCount int
 
 // importBadgerDir is the absolute filesystem path used by openImportBadger.
 // Set once at maildb startup from sys.SetupScratchDir's return value, then
@@ -299,7 +280,6 @@ func storeRawRFC822(raw []byte, state *importState) {
 		return
 	}
 	state.count++
-	// noise: per-message parse trace disabled during scorch ENOENT investigation
 
 	var storedMsgId string
 	var storedTs time.Time
@@ -308,6 +288,10 @@ func storeRawRFC822(raw []byte, state *importState) {
 		mlogErrorf("[maildb] store error: %v", storeErr)
 		state.count--
 		return
+	}
+	// Throttled UI progress update.
+	if state.count%50 == 0 {
+		mlogInfo("Stored %d messages", state.count)
 	}
 	if state.count == 1 && state.onFirstCommit != nil {
 		state.onFirstCommit(state.db)
@@ -551,19 +535,6 @@ func storeParsedMessage(db *badger.DB, headers map[string]string, body string, t
 		*outTs = msg.Timestamp
 	}
 
-	// Build a short display string for UI notifications.
-	display := from
-	if subject != "" {
-		display += " — " + subject
-	}
-
-	// noise: per-message badger-store trace disabled during scorch ENOENT investigation
-	_ = display
-	storedCount++
-	if storedCount%50 == 0 {
-		mlogInfo("Stored %d messages", storedCount)
-	}
-
 	// Enqueue for fti indexing (tracker sends one at a time).
 	// Send the decoded text/plain variant — never the raw MIME envelope —
 	// so the index sees real words instead of boundary markers, =3D escapes,
@@ -580,7 +551,6 @@ func storeParsedMessage(db *badger.DB, headers map[string]string, body string, t
 		sender:    sender,
 		date:      date,
 		body:      ftiBody,
-		display:   display,
 	})
 
 	return nil
@@ -589,7 +559,7 @@ func storeParsedMessage(db *badger.DB, headers map[string]string, body string, t
 // fireToFTI allocates shared pages, writes the SharedPageHeader + fields +
 // body, shares the pages with fti, and sends an IndexDocument request.
 // Does NOT wait for a response — the ftiTracker handles that.
-func fireToFTI(messageId, subject, from, sender, date, body string, ftiSID int, tracker *ftiTracker, display string) error {
+func fireToFTI(messageId, subject, from, sender, date, body string, ftiSID int, tracker *ftiTracker) error {
 	headerAndFields := fti.SharedPageHeaderSize + len(subject) + len(from) + len(sender) + len(date)
 	totalBytes := headerAndFields + len(body)
 	numPages := (totalBytes + 4095) / 4096
@@ -614,7 +584,7 @@ func fireToFTI(messageId, subject, from, sender, date, body string, ftiSID int, 
 
 	// Register with tracker BEFORE sending so the response can't arrive first.
 	tracker.mu.Lock()
-	tracker.pending[messageId] = pendingIndex{pagePtr: pagePtr, numPages: numPages, display: display}
+	tracker.pending[messageId] = pendingIndex{pagePtr: pagePtr, numPages: numPages}
 	tracker.mu.Unlock()
 
 	doc := fti.PackIndexDocument(

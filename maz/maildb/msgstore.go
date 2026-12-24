@@ -7,6 +7,7 @@ import (
 	badger "github.com/dgraph-io/badger/v4"
 
 	"mazzy/maz/maildb/shared"
+	"mazzy/shared/mailproto"
 )
 
 // MessageRecord is one entry in the MessageStore.
@@ -120,7 +121,7 @@ func (ms *MessageStore) LoadBodyVariant(msgId string, variant uint32) ([]byte, e
 // variantSlot returns the cache pointer for the given variant within a
 // MessageRecord so LoadBodyVariant can read/write either field uniformly.
 func variantSlot(r *MessageRecord, variant uint32) *[]byte {
-	if variant == 1 { // BodyVariantHTML — avoid importing mailproto for one constant
+	if variant == mailproto.BodyVariantHTML {
 		return &r.bodyHTML
 	}
 	return &r.bodyText
@@ -129,7 +130,7 @@ func variantSlot(r *MessageRecord, variant uint32) *[]byte {
 // variantKey returns the badger key for the given variant + message id.
 // Mirrors the keys written by storeParsedMessage in mbox_import.go.
 func variantKey(variant uint32, msgId string) string {
-	if variant == 1 {
+	if variant == mailproto.BodyVariantHTML {
 		return "body:html:" + msgId
 	}
 	return "body:text:" + msgId
