@@ -234,13 +234,14 @@ func DeliverPendingSignal(thread *Thread) {
 // by the page fault handler. Maps the hardware exception to a Linux signal,
 // delivers it to a registered handler, or terminates the shepherd.
 //
-// excInfo: architecture-specific exception info (ESR on ARM64, vector on x86_64, scause on RISC-V)
-// faultAddr: faulting address (FAR on ARM64, CR2 on x86_64, stval on RISC-V)
-// faultPC: faulting instruction PC (ELR on ARM64, RIP on x86_64, SEPC on RISC-V)
+// excInfo: architecture-specific exception info (ESR on ARM64, vector on x86_64)
+// faultAddr: faulting address (FAR on ARM64, CR2 on x86_64)
+// faultPC: faulting instruction PC (ELR on ARM64, RIP on x86_64)
 //
-// Returns: 0 if signal was queued (caller should return via normal exception path,
-// which will load the modified ThreadContext that now points to the signal handler).
-// Non-zero: pointer to next ThreadContext (shepherd was killed, load this context).
+// Returns a ThreadContext pointer for the caller to load: the current thread's,
+// rewritten to enter the signal handler, or, after a kill, what
+// TerminateShepherd returns (0 if no thread remains). Also 0 if there is no
+// current thread.
 func HandleUnhandledException(excInfo, faultAddr, faultPC uint64) uintptr {
 	t := GetCurrentThread()
 	if t == nil {
@@ -272,7 +273,7 @@ func HandleUnhandledException(excInfo, faultAddr, faultPC uint64) uintptr {
 		// handler on the next exception return.
 		//
 		// We return the current thread's Context pointer (not 0) because the
-		// assembly exception return path (el0_return / iretq / sret) restores
+		// assembly exception return path (el0_return / iretq) restores
 		// from the exception frame on the stack, NOT from ThreadContext.
 		// BuildSignalFrame modifies ThreadContext, so we must tell the assembly
 		// to load from the modified ThreadContext instead of the stale exception frame.
@@ -304,7 +305,7 @@ func handleUnhandledExceptionInternal(excInfo, faultAddr, faultPC uint64) uint64
 }
 
 // PrintProcessDeathDiag prints diagnostic info when a process is killed by a signal.
-// Output goes to both serial UART and the soft IRQ console ring (linux shepherd display).
+// Output goes to the soft IRQ UART ring, not straight to serial.
 // Uses only nosplit-safe functions.
 //
 //go:nosplit

@@ -126,12 +126,11 @@ TEXT ·HandleUnhandledExceptionAsm(SB), $0-32
 	JMP	·handleUnhandledExceptionInternal(SB)
 
 // ============================================================================
-// YieldToReadyThread - Save thread 0 context and ERET to next ready thread
+// YieldToReadyThread - Save the current thread and ERET to the next ready one
 // ============================================================================
-// Saves ALL registers of the current thread (thread 0) into its ThreadContext,
-// puts it on the ready queue, then ERETs to the next ready thread.
-// When thread 0 is scheduled back via timer preemption, execution resumes
-// at the instruction after the call to YieldToReadyThread.
+// Saves the current thread's registers into its ThreadContext, puts it on the
+// ready queue, then ERETs to the next ready thread. The saved thread later
+// resumes at the instruction after the call to YieldToReadyThread.
 //
 // If no other thread is ready, returns without yielding.
 //

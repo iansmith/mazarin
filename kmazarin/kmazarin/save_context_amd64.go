@@ -78,11 +78,10 @@ func vectorFromFrame(framePtr uintptr) uint64 {
 	return *(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameVecOff))
 }
 
-// gLooksValid reports whether v is a plausible kernel goroutine pointer: nonzero
-// and low-canonical (bits 63:47 clear). Every kernel g — g0 and heap-allocated
-// g's alike — lives in the low half of the address space, so a high-half or
-// non-canonical value means the captured TLS-g slot held garbage (early boot /
-// clone-child bringup before TLS-g was established) and must not be trusted.
+// gLooksValid reports whether v is nonzero and below 0x0000800000000000. Of the
+// kernel's g values only g0, in the kernel image, passes. Goroutine g's come
+// from the kernel heap (a high address) and are rejected, so for them callers
+// use frame R14. A zero slot (TLS-g not set up yet) is rejected too.
 //
 //go:nosplit
 func gLooksValid(v uint64) bool {
@@ -94,10 +93,8 @@ func gLooksValid(v uint64) bool {
 // branch writes into Context.TLSG (and that load_context_and_iretq later restores
 // into TLS-g). Returns (effG, true) only for a kernel-mode frame (CS==kernelCS)
 // once kmazarinG0Addr is established; (0, false) for framePtr==0, a user-mode
-// frame, or pre-init. This is the single authoritative home for the fragile frame
-// layout knowledge (the CS index, the per-frame TLS-g slot offset, the R14
-// fallback), shared by gspUnsafeKernelResume (MAZ-143) and g0PreemptHoldsMLocks
-// (MAZ-147). SAFETY: dereferences only the exception frame (always mapped) — never
+// frame, or pre-init. gspUnsafeKernelResume (MAZ-143) and g0PreemptHoldsMLocks
+// (MAZ-147) use it; SaveContextFromFrame has its own copy of the same choice. SAFETY: dereferences only the exception frame (always mapped) — never
 // the captured g.
 //
 //go:nosplit
@@ -170,24 +167,15 @@ func SaveContextFromFrame(framePtr uintptr) {
 	// value. But when preempting a kernel thread, we need the kernel FSBase.
 	if frame[17] == kernelCS {
 		t.Context.FSBase = kmazarinFSBase
-		// MAZ-135/MAZ-136/MAZ-139 DoD#2: the live kernel TLS-g was captured into
-		// THIS exception level's per-frame slot (framePtr-excFrameExtSize+excFrameTLSGOff)
-		// at the first instructions of common_exception_entry, before the handler
-		// overwrote [kmazarinFSBase-8] with its own g0. It used to live in a single
-		// global that a nested exception's entry would clobber between this capture
-		// and this read; the per-frame slot is private to each nesting level, so a
-		// nested entry writes its OWN copy and cannot scramble ours. Prefer it over
-		// frame R14: in the systemstack exit window R14 is the stale g0 while the real
-		// curg lives only in that TLS slot, and restoring the stale value scrambles
-		// the runtime's g state (GC checkmark failures, netpoll throws, corrupted
-		// resume RIPs — the MAZ-136 crash family).
+		// The interrupted code's TLS g was captured into THIS exception level's
+		// per-frame slot (framePtr-excFrameExtSize+excFrameTLSGOff) at entry, before
+		// the handler overwrote [kmazarinFSBase-8] with its own g0 (MAZ-139: a
+		// nested exception has its own slot).
 		//
-		// BUT the TLS slot is only meaningful once the interrupted kernel code has
-		// established its TLS-g. During early boot and clone-child bringup it holds
-		// garbage (a non-canonical value), and propagating that gives the resumed
-		// thread a garbage g -> #GP the moment the runtime syncs TLS-g into R14.
-		// Fall back to the always-valid frame R14 when the captured slot is not a
-		// plausible kernel g pointer.
+		// gLooksValid accepts only g0 from that slot. For a heap goroutine g, or a
+		// zero slot, we take frame R14. In the systemstack exit window R14 is the
+		// stale g0, so the save records g0; gspUnsafeKernelResume makes
+		// checkThreadPreemption skip that window (MAZ-143).
 		kernelTLSG := *(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameTLSGOff))
 		if gLooksValid(kernelTLSG) {
 			t.Context.TLSG = kernelTLSG
@@ -199,10 +187,9 @@ func SaveContextFromFrame(framePtr uintptr) {
 		// MAZ-135: capture the SECOND g home — the live user TLS-g at
 		// [user-FS_BASE - 8]. Entry only switched FS_BASE + wrote the KERNEL TLS,
 		// so the USER TLS slot still holds the interrupted thread's g (= curg even
-		// when R14 is the stale g0 of systemstack's exit window). Restoring this
-		// faithfully (instead of forcing TLS-g = R14) is the fix. Ring-0 read of
-		// the user TLS page is safe (SMAP effectively off; the page is mapped — the
-		// thread was using g via it).
+		// when R14 is the stale g0 of systemstack's exit window). Restore this one,
+		// not frame R14. Ring-0 read of the user TLS page is safe (SMAP effectively
+		// off; the page is mapped — the thread was using g via it).
 		if savedExcFSBase != 0 {
 			t.Context.TLSG = *(*uint64)(unsafe.Pointer(uintptr(savedExcFSBase - 8)))
 		} else {
