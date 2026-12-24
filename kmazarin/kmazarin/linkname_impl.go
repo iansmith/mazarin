@@ -202,13 +202,6 @@ func wakeThreadForSignalForKsyscall(threadPtr uintptr) {
 	WakeThreadForSignal(t)
 }
 
-//go:linkname getThreadTIDForKsyscall mazzy/kmazarin/ksyscall.GetThreadTID
-//go:nosplit
-func getThreadTIDForKsyscall(threadPtr uintptr) int32 {
-	t := (*Thread)(unsafe.Pointer(threadPtr))
-	return int32(t.TID)
-}
-
 //go:linkname reservedKernelTIDsForKsyscall mazzy/kmazarin/ksyscall.ReservedKernelTIDs
 //go:nosplit
 func reservedKernelTIDsForKsyscall() int32 {

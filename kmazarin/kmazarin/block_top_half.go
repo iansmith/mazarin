@@ -130,7 +130,7 @@ func blockTopHalf() {
 			atomic.StoreUint64(&dbgBlockEmptyUsedPtr, uint64(usedVA))
 		}
 	}
-	// Snapshot VQ state for SVC-side logging
+	// Snapshot VQ state (nothing reads these)
 	atomic.StoreUint32(&dbgBlockLastNumFree, uint32(eng.VQ.NumFree))
 	atomic.StoreUint32(&dbgBlockLastUsedIdx, uint32(eng.VQ.LastUsedIdx))
 	atomic.StoreUint32(&dbgBlockLastAvailIdx, uint32(eng.VQ.Available.Idx))

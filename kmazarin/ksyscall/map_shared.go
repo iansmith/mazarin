@@ -17,7 +17,8 @@ import (
 // PD_SHARED mappings so a future client-death notification path can route a
 // reclaim callback to net.elf. In v1 the bit is informational only.
 //
-// The caller is the *owner* and arg0 is the *receiving* client. The page is resolved via the caller's own L0.
+// The caller is the *owner* and arg0 is the *receiving* client. The page is
+// resolved via the caller's own L0.
 //
 // Args:
 //

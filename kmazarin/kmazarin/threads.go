@@ -1803,7 +1803,6 @@ func recordVforkParent(parentTID ThreadId, reservedPID proc.ShepherdId) bool {
 // Returns 0, 0 if not found.
 //
 //go:nosplit
-//go:linkname lookupVforkParent mazzy/kmazarin/ksyscall.lookupVforkParent
 func lookupVforkParent(transientTID ThreadId) (parentTID ThreadId, reservedPID proc.ShepherdId) {
 	p, pid := vfork.Lookup(int16(transientTID))
 	return ThreadId(p), pid

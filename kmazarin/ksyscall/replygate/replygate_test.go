@@ -4,10 +4,10 @@ import "testing"
 
 // MAZ-155 — delegate-reply acceptance spec. SyscallReply must validate the
 // caller INCARNATION, not just the handler: delegateCallInfos is keyed by
-// caller TID, and a TID is reissued once the allocator wraps. A handler that holds a request past its
-// caller's death and replies late would otherwise fulfill an UNRELATED
-// delegate that reused the TID — corrupting its return value and unmapping
-// the wrong data page. The reply already carries the replier's recorded
+// caller TID, and a TID is reissued once the allocator wraps. A handler that
+// holds a request past its caller's death and replies late would otherwise
+// fulfill an UNRELATED delegate that reused the TID — corrupting its return
+// value and unmapping the wrong data page. The reply already carries the replier's recorded
 // caller SID (SyscallReply arg0); comparing it against the slot's CallerSID
 // is the incarnation check: shepherd PIDs are monotonic, so a dead caller's
 // SID can never match a reused slot.
