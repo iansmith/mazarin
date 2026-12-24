@@ -1637,21 +1637,8 @@ func KernelIdleLoop() {
 		// Bottom-half goroutines get CPU time via Go's async preemption or
 		// when they're woken by channel sends and scheduled by the runtime.
 
-		// Bridge IRQ flags to bottom-half channels.
-		// IRQ handlers set atomic flags; we convert them to channel sends
-		// so the channel-based bottom-half goroutines wake up.
-		if atomic.SwapUint32(&uartRxPending, 0) == 1 {
-			select {
-			case uartRxEventChan <- struct{}{}:
-			default:
-			}
-		}
-		if atomic.SwapUint32(&DeadlinePending, 0) == 1 {
-			select {
-			case deadlineEventChan <- struct{}{}:
-			default:
-			}
-		}
+		// Bridge the page-tracking flag to its bottom-half channel: the
+		// producer sets an atomic flag, the send here wakes the goroutine.
 		if atomic.SwapUint32(&kmem.PageTrackingPending, 0) == 1 {
 			select {
 			case pageTrackingEventChan <- struct{}{}:

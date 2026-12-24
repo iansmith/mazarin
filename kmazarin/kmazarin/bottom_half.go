@@ -2,7 +2,6 @@ package main
 
 import (
 	"mazzy/kmazarin/asm"
-	"mazzy/kmazarin/console"
 	"mazzy/kmazarin/device/virtio/gpu"
 	"mazzy/kmazarin/kmem"
 	"mazzy/shared/hid"
@@ -15,43 +14,12 @@ import (
 var buddyFreeHook func(pa uintptr, order int, pageType kmem.PageType)
 
 // ============================================================================
-// Bottom Half Processing - Safe Go Context for Deferred IRQ Work
+// Bottom Half Processing - Safe Go Context for Deferred Work
 // ============================================================================
 //
-// This file implements the "lower half" of interrupt handling using channels.
-//
-// Architecture:
-//   1. IRQ handlers (assembly) drain hardware FIFOs → ring buffers, set flags
-//   2. KernelIdleLoop (thread 0) checks flags → sends on channels (wakes bottom halves)
-//   3. Bottom half processors (goroutines) wait on channels → process in safe Go context
-//
-// Why this works:
-//   - IRQ handlers are pure assembly (no Go calls)
-//   - Flags are just atomic loads/stores (safe from any context)
-//   - KernelIdleLoop bridges flags to channels each iteration
-//   - Bottom half processors run in normal goroutine context (safe for Go code)
-
-// ============================================================================
-// UART Ring Buffers and Flags
-// ============================================================================
-
-// UART RX: IRQ handler writes, Go reads
-const uartRxRingSize = 4096
-
-var (
-	uartRxRingBuffer [uartRxRingSize]byte
-	uartRxRingHead   uint32 // Read position (Go code)
-	uartRxRingTail   uint32 // Write position (IRQ handler)
-	uartRxPending    uint32 // Flag: RX data available
-)
-
-// ============================================================================
-// Other Bottom Half Flags
-// ============================================================================
-
-var (
-	DeadlinePending uint32 // Flag: deadlines need processing
-)
+// A bottom half is a goroutine that waits on a channel and does, in normal Go
+// context, work that was asked for where Go code could not run: page tracking,
+// the status dump and the page audit.
 
 // topHalfIRQNum is set by the assembly IRQ handler before calling NonTimerIRQTopHalf.
 var topHalfIRQNum uint64
@@ -605,76 +573,10 @@ func topHalfTabletHandler() {
 // ============================================================================
 
 var (
-	uartRxEventChan       = make(chan struct{}, 1) // Buffered to avoid blocking poller
-	deadlineEventChan     = make(chan struct{}, 1)
 	pageTrackingEventChan = make(chan struct{}, 1)
 	epochStatusChan       = make(chan struct{}, 1) // Epoch status request from timer top-half
 	pageAuditChan         = make(chan struct{}, 1) // Page audit request from timer top-half (~30s)
 )
-
-// ============================================================================
-// UART RX Bottom Half
-// ============================================================================
-
-// uartRxBottomHalf processes received UART data in safe Go context.
-// It blocks on a channel until the event poller signals that data is available.
-func uartRxBottomHalf() {
-	for range uartRxEventChan {
-		// Process all available bytes from ring buffer
-		processUartRxBuffer()
-	}
-}
-
-// processUartRxBuffer reads bytes from the RX ring buffer (filled by IRQ handler)
-// and processes them. This runs in safe Go context.
-func processUartRxBuffer() {
-	for {
-		// Atomically read head and tail
-		head := atomic.LoadUint32(&uartRxRingHead)
-		tail := atomic.LoadUint32(&uartRxRingTail)
-
-		if head == tail {
-			// Ring buffer empty
-			return
-		}
-
-		// Read byte from buffer
-		b := uartRxRingBuffer[head&(uartRxRingSize-1)]
-
-		// Update head atomically
-		newHead := (head + 1) & (uartRxRingSize - 1)
-		if !atomic.CompareAndSwapUint32(&uartRxRingHead, head, newHead) {
-			// Race condition (shouldn't happen), retry
-			continue
-		}
-
-		// Process the byte in safe Go context
-		processRxByte(b)
-	}
-}
-
-// processRxByte handles a single received byte.
-// This is where protocol handling, echoing, etc. would go.
-// Runs in normal goroutine context, safe to call console functions.
-func processRxByte(b byte) {
-	// For now, just echo back using console abstraction
-	// In the future, this could build command buffers, parse protocols, etc.
-	console.KWriteByte(b)
-}
-
-// ============================================================================
-// Deadline Processing Bottom Half
-// ============================================================================
-
-// deadlineBottomHalf processes timer deadlines in safe Go context.
-// It blocks on a channel until the timer IRQ handler signals that
-// deadlines need to be checked.
-func deadlineBottomHalf() {
-	for range deadlineEventChan {
-		// Process deadline queue in safe Go context
-		ProcessDeadlines()
-	}
-}
 
 // ============================================================================
 // Page Tracking Bottom Half
@@ -746,8 +648,6 @@ func pageAuditBottomHalf() {
 // StartBottomHalfProcessors starts all bottom half processor goroutines.
 // Must be called during initialization, BEFORE enabling interrupts.
 func StartBottomHalfProcessors() {
-	go uartRxBottomHalf()
-	go deadlineBottomHalf()
 	go pageTrackingBottomHalf()
 	go epochStatusBottomHalf()
 	go pageAuditBottomHalf()
