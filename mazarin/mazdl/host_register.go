@@ -52,7 +52,7 @@ func hostLoadBase(f *elf.File, exePath string) (uintptr, error) {
 // RegisterHost reads the current process's own binary, extracts every
 // GLOBAL DEFINED FUNC/OBJECT entry from .dynsym (these are the symbols
 // mazlink marked with -dlopen-host-exports), and publishes them to the
-// global module table under the "mazarin-host" SONAME.
+// global module table under the name "mazarin-host".
 //
 // Must be called before any mazdl.Open. Idempotent: a second call
 // returns the existing host Handle.
