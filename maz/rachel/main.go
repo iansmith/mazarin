@@ -1816,8 +1816,6 @@ func MazarinMain() {
 	go wmEventLoop(wmCh, inputAcq.Events(), eagerCh, timeSeconds, timeNanos, intervalStart, intervalEndOpen, wmd)
 
 	// Publish ready status to constraint network using the well-known URI.
-	// This must happen BEFORE LaunchMaz("prefs") because prefs uses fmt.Printf
-	// which delegates to linux (stdio), and linux can't launch until rachel is ready.
 	ready := attr.ValueBool(wm.ReadyURI(attr.SID()), true)
 	_ = ready
 	sys.SetReady(true)
@@ -1832,9 +1830,6 @@ func MazarinMain() {
 
 	// Record time at rachel ready for blit rate reporting.
 	blitRateStart = time.Now()
-
-	// Load and launch prefs.maz (after ready, since this uses FS/stdio delegation).
-	mazhost.LaunchMaz(rachelFS, "prefs")
 
 	// Block main goroutine forever
 	select {}
