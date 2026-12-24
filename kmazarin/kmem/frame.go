@@ -215,22 +215,3 @@ func getRuntimeConfigTyped() *runtimeConfigStruct {
 	return (*runtimeConfigStruct)(ifacePtr.data)
 }
 
-// RuntimeConfig is an exported wrapper for accessing runtime configuration.
-// Used by other packages (like idalloc) that need kernel VA offset etc.
-type RuntimeConfig struct {
-	KernelVAOffset uint64
-}
-
-// GetRuntimeConfig returns an exported view of the runtime configuration.
-// Returns nil if config is not yet available.
-//
-//go:nosplit
-func GetRuntimeConfig() *RuntimeConfig {
-	cfg := getRuntimeConfigTyped()
-	if cfg == nil {
-		return nil
-	}
-	return &RuntimeConfig{
-		KernelVAOffset: cfg.KernelVAOffset,
-	}
-}
