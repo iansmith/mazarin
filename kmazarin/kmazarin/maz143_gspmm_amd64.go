@@ -51,13 +51,17 @@ var (
 	egtlsMarked       uint64 // one-shot guard for the first-hit serial "EGTLS" marker
 )
 
-// dumpEGTLSStats surfaces the MAZ-143 silent-morestack tripwire counters. Called from the
-// shepherd-exit dump (dumpPwakeRing) alongside dumpCanaryStats. The durable live signal is the
+// dumpEGTLSStats surfaces the MAZ-143 silent-morestack tripwire counters if a window was
+// corrected. Called from the shepherd-exit dump (dumpPwakeRing) alongside dumpCanaryStats. The durable live signal is the
 // one-shot "EGTLS" serial marker emitted by eret_kernel_tls the first time the fix corrects a
 // window — a normal boot need not reach a shepherd-exit dump, and a real crash halts before it.
 func dumpEGTLSStats() {
+	corrupt := atomic.LoadUint64(&egtlsCorruptCount)
+	if corrupt == 0 {
+		return
+	}
 	klog.Criticalf("egtls", "[egtls] silent-morestack detector: corrupt=%d lastSlot=%#x lastRIP=%#x lastRSP=%#x\n",
-		atomic.LoadUint64(&egtlsCorruptCount), atomic.LoadUint64(&egtlsLastSlot),
+		corrupt, atomic.LoadUint64(&egtlsLastSlot),
 		atomic.LoadUint64(&egtlsLastRIP), atomic.LoadUint64(&egtlsLastRSP))
 }
 

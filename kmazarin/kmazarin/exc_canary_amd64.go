@@ -25,9 +25,13 @@ var (
 	excCanaryAlarmCount uint64 // canary mismatches (per-frame slot reached by another level) — should be 0
 )
 
-// dumpCanaryStats reports the canary counters. Called from the shepherd-exit
-// diagnostic dump (klog-safe, non-nosplit context).
+// dumpCanaryStats reports the canary counters if there was an alarm. Called from
+// the shepherd-exit diagnostic dump (klog-safe, non-nosplit context).
 func dumpCanaryStats() {
+	alarms := atomic.LoadUint64(&excCanaryAlarmCount)
+	if alarms == 0 {
+		return
+	}
 	klog.Criticalf("xmm-nest", "[xmm-nest] D2 canary: checks=%d alarms=%d\n",
-		atomic.LoadUint64(&excCanaryCheckCount), atomic.LoadUint64(&excCanaryAlarmCount))
+		atomic.LoadUint64(&excCanaryCheckCount), alarms)
 }

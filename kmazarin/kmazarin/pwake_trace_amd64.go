@@ -106,8 +106,10 @@ func dumpPwakeRing() {
 		klog.Criticalf("pwake", "  #%d cs=%#x rip=%#x old=%d/%d next=%d/%d\n",
 			e.seq, e.cs, e.rip, e.oldTID, e.oldPID, e.nextTID, e.nextPID)
 	}
-	klog.Criticalf("gsp", "[gsp] skipped=%d (MAZ-143 guard: switches deferred)\n",
-		atomic.LoadUint64(&dbgGSPSkipped))
+	// The guard lines below print only when there is something to report.
+	if skipped := atomic.LoadUint64(&dbgGSPSkipped); skipped != 0 {
+		klog.Criticalf("gsp", "[gsp] skipped=%d (MAZ-143 guard: switches deferred)\n", skipped)
+	}
 	dumpCanaryStats() // MAZ-139: D2 canary counters, same exit channel
 	dumpEGTLSStats()  // MAZ-143 §12: silent-morestack (eret stale-R14 TLS-g) detector
 }
