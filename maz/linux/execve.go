@@ -85,9 +85,8 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 	//
 	// The transient's pre-execve dup3/chdir already primed
 	// pendingChildFDTs[reservedPID] (so pipe Fork() refs are already paid),
-	// which leaves the close-on-exec sweep. On CloneExec failure the finalized
-	// pending table is abandoned exactly as an unconsumed primed table is
-	// today — no new leak class.
+	// which leaves the close-on-exec sweep. Every failure after this point
+	// drops the pending table again (dropAbandonedPendingFDT).
 	//
 	// maskFDT is the table the child will get, for the redirect mask below.
 	// For a bare exec that is a copy of the parent's table.

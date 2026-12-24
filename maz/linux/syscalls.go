@@ -700,12 +700,6 @@ func (h *syscallHandler) releaseFDResources(sid int16, fd int, e *fdtable.Entry)
 // transient's pre-execve FD/cwd setup) and sysExecve (picking up whichever
 // table — freshly built or already primed by pre-execve setup — a just-forked
 // child should get), so the map is only ever get-or-created in one place.
-//
-// childStdioRedirectMask (execve.go) deliberately does NOT use this helper:
-// it needs a pre-SVC PEEK, and get-or-create would pay fdt.Copy()'s pipe
-// writer-ref Fork() increments (and store the table) before knowing the exec
-// succeeds — leaking writer refs on the failure paths. If this map's locking
-// or key semantics change (e.g. MAZ-151), update that peek in lockstep.
 func (h *syscallHandler) getOrCreatePendingChildFDT(pid int16, fallback func() *fdtable.Table) *fdtable.Table {
 	h.mu.Lock()
 	defer h.mu.Unlock()

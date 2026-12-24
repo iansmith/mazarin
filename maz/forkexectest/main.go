@@ -1,9 +1,9 @@
 // forkexectest is the MAZ-114 boot-time acceptance smoke for the fork/exec
 // core (the MAZ-62 umbrella DoD): a program running inside mazzy fork+exec's a
 // trivial child binary and recovers its exit status via wait4, end to end
-// through every layer (clone dispatch -> buffering window -> execve flush ->
-// kernel clone_exec -> child startup stub -> kernel child-exit notification ->
-// shepherd wait4 park/unpark).
+// through every layer (vfork-style clone in the kernel -> the child's dup3,
+// close and chdir applied to its pending FD table -> execve -> kernel
+// clone_exec -> kernel child-exit notification -> shepherd wait4 park/unpark).
 //
 // It is a FULL ELF (the net.elf / fs.elf shape), NOT a .maz plugin: os/exec
 // needs the Go runtime's init to have run (os.Stdout/Stderr, the pidfd probe,
