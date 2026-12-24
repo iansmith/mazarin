@@ -87,9 +87,9 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 	//
 	// The transient's pre-execve dup3/chdir already primed
 	// pendingChildFDTs[reservedPID] (so pipe Fork() refs are already paid),
-	// which leaves the close-on-exec sweep. On CloneExec failure the finalized pending table is
-	// abandoned exactly as an unconsumed primed table is today — no new
-	// leak class.
+	// which leaves the close-on-exec sweep. On CloneExec failure the finalized
+	// pending table is abandoned exactly as an unconsumed primed table is
+	// today — no new leak class.
 	reservedPID := sys.GetVforkReservedPID(req.CallerTID)
 	if reservedPID != 0 {
 		// Any state under the reserved PID at this point is definitively a
@@ -136,7 +136,7 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 
 	// 5a. On success: register the child in the reaper, and for the bare
 	// (non-vfork) path only, build+stash the child's inherited FD table
-	// (the vfork path finalized it pre-SVC at step 5c — MAZ-156).
+	// (the vfork path finalized it pre-SVC at step 3c — MAZ-156).
 	//
 	// RegisterChild closes the wait4 race: for vfork, wakeVforkParent fires
 	// inside DoCloneExecWork before sys.CloneExec returns, so the parent can

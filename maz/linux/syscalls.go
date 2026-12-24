@@ -206,7 +206,7 @@ func (h *syscallHandler) getShepherd(sid int16) *ShepherdFilesystemData {
 		// MAZ-156: a fork/exec child can reach this consume BEFORE sysExecve's
 		// post-CloneExec code runs (the child starts inside the SVC). That is
 		// safe ONLY because the pending table is fully finalized pre-SVC
-		// (execve.go step 5c) — do not move finalization back after the SVC.
+		// (execve.go step 3c) — do not move finalization back after the SVC.
 		fdt := h.pendingChildFDTs[sid]
 		if fdt != nil {
 			delete(h.pendingChildFDTs, sid)
@@ -249,7 +249,7 @@ func (h *syscallHandler) cleanupShepherd(sid int16) {
 // dropAbandonedPendingFDT removes pendingChildFDTs[pid] and closes any pipe
 // ends the table holds, waking readers parked on closed write ends. A pending
 // table that will never be consumed — its exec failed after priming (MAZ-156
-// step 5c unwind), or its child died before its first syscall — otherwise
+// step 3c unwind), or its child died before its first syscall — otherwise
 // keeps the Fork()'d pipe writer counts elevated forever: readers waiting for
 // EOF (e.g. os/exec's stdout capture or errpipe) hang, and a later kernel
 // reuse of the same PID would hand an unrelated child this stale table via
@@ -346,7 +346,7 @@ func (h *syscallHandler) tearDownShepherdFDState(sid int16, s *ShepherdFilesyste
 // child's transient just built — the redirected stdout / chdir silently vanish.
 //
 // sysExecve calls this for the reserved child PID BEFORE sys.CloneExec
-// (step 5c) — the only point where it is genuinely race-free: the reserved
+// (step 3c) — the only point where it is genuinely race-free: the reserved
 // PID is not a live PID (the allocator only hands out free ones) and the
 // child does not exist yet, so any h.shepherds[pid] present is definitively
 // the dead predecessor's. MAZ-156: calling this AFTER CloneExec (the old
