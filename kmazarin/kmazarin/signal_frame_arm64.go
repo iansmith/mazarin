@@ -60,8 +60,7 @@ const (
 // siCode: the si_code value for siginfo (e.g., SEGV_MAPERR; 0 for software signals)
 //
 // The signal frame is in userspace memory, so all writes go through the kernel
-// linear map (VA→PA walk + KernelVAOffset) since direct userspace access is
-// blocked by PAN.
+// linear map (VA→PA walk + KernelVAOffset).
 //
 //go:nosplit
 func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {

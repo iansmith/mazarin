@@ -2,8 +2,8 @@
 #include "textflag.h"
 
 // GIC-400 (GICv2) register offsets
-// NOTE: Using PHYSICAL addresses because high-memory GIC mapping has issues
-// The GIC device driver (gicv2.go) also uses physical addresses for the same reason
+// These are low (TTBR0) addresses, unlike the driver's (gicv2.go). Only
+// EnableGIC uses them, and nothing calls it.
 #define GICD_BASE	0x08000000
 #define GICC_BASE	0x08010000
 

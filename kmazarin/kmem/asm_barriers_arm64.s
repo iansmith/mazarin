@@ -16,7 +16,7 @@ TEXT ·dsbSYAsm(SB), NOSPLIT, $0
 // Using TLBI VMALLE1 (not ALLE1!) because ALLE1 requires EL2+
 // va parameter is ignored but kept for API compatibility
 TEXT ·tlbiVAE1ISAsm(SB), NOSPLIT, $0-8
-	// TLBI VMALLE1 - encoded as: 0xD508871F (same as Cardinal uses)
+	// TLBI VMALLE1 - encoded as: 0xD508871F
 	WORD	$0xD508871F
 	RET
 

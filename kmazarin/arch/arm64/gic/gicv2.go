@@ -284,7 +284,7 @@ func (g *GICv2) initHardware() {
 	}
 
 	// CRITICAL: Configure timer IRQ (27) as EDGE-TRIGGERED
-	// EnableTimerIRQ depends on this: it rearms the timer before enabling.
+	// Because of this, EnableTimerIRQ must rearm the timer before enabling it.
 	// GICD_ICFGR1 (offset 0xC04) covers IRQs 16-31, 2 bits per IRQ
 	// IRQ 27 = bits [23:22], 0b10 = edge-triggered
 	icfg1 := g.readDistReg(0xC04)

@@ -553,8 +553,7 @@ func findHighestVA(elfData []byte, hdr *elf64Header) uint64 {
 }
 
 // loadSegment loads a single ELF segment into memory
-// Uses kernel scratch mapping to copy data since kernel can't directly access
-// userspace pages (PAN/permission restrictions on ARM64).
+// Copies through the kernel's own mapping of each page, not the user address.
 // l0PA is the explicit L0 page table PA to use for mapping.
 //
 // IMPORTANT: Uses AllocAndMapUserPageWithL0 which zeros all pages before use.

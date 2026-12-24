@@ -247,8 +247,7 @@ unhandled_exception:
 	LSR	$26, R12, R12  // Extract EC (bits 31:26)
 	AND	$0x3F, R12
 
-	// Meant to print EC as 2 hex digits. The second store writes R11 again,
-	// so the high digit appears twice and the low digit is never printed.
+	// Print EC as 2 hex digits
 	LSR	$4, R12, R11
 	AND	$0xF, R11
 	CMP	$10, R11
@@ -1580,7 +1579,7 @@ maz197_halt_loop:
 // irq_exception_handler - Hardware interrupts (timer, UART, etc.)
 // ============================================================================
 // NOTE: Use high-memory GIC address since kmazarin runs at high memory
-// Cardinal maps GIC at 0xFFFFFFFF08000000 before jumping to us
+// diplomat maps GIC at 0xFFFFFFFF08000000 before jumping to us
 #define GIC_CPU_BASE	0xFFFFFFFF08010000
 #define GICC_IAR	0x000C  // Interrupt Acknowledge Register offset
 #define GICC_EOIR	0x0010  // End Of Interrupt Register offset
@@ -1824,8 +1823,9 @@ irq_skip_dispatch:
 	// ========================================================================
 	// Priority wake check — immediate scheduling for IRQ-woken threads
 	// ========================================================================
-	// Write EOIR first: the handler already cleared the interrupt source,
-	// and a context switch below leaves this path.
+	// Write EOIR now: a context switch below leaves this path. It must come
+	// after the handler has cleared the interrupt source: PCI INTx is
+	// level-triggered and would fire again at once.
 	MOVD	$(GIC_CPU_BASE + GICC_EOIR), R10
 	MOVW	R21, (R10)
 

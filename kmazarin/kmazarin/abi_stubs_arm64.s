@@ -146,8 +146,7 @@ TEXT ·HandleUnhandledExceptionAsm(SB), $0-32
 // TestFrameauditCoversFPStateAtEverySite audits this file.
 //
 TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
-	// Check CurrentThread using R0, so R20 is still untouched on the
-		// no-switch return path (yield_restore_return).
+	// Check CurrentThread
 	MOVD	·CurrentThread(SB), R0
 	CBZ	R0, yield_no_thread
 
@@ -452,7 +451,7 @@ yield_bad_resume_loop:
 
 yield_restore_return:
 	// No thread to switch to — return normally.
-	// Thread 0's context was saved but SaveThread0AndYield undid the queue change.
+	// The current thread's context was saved but SaveThread0AndYield undid the queue change.
 	// R30 (LR) was already restored from R19 above.
 	// R19 is clobbered (was used to temp-save LR) — restore from ThreadContext.
 	// R20 is clobbered (has return value 0) — restore from ThreadContext.

@@ -300,8 +300,9 @@ func ResetTickAccounting(startTime uint64) {
 // if such a thread picks up a non-blocking goroutine, the system
 // freezes permanently because the timer can never preempt it.
 //
-// SetupForCloneChild already enables interrupts in the child's saved state;
-// we do it here uniformly for safety.
+// ARM64's SetupForCloneChild already enables interrupts in the child's saved
+// state. AMD64's copies the parent's RFLAGS, so this call is what enables them
+// there.
 //
 //go:nosplit
 func FixCloneThreadIFFlags() {
