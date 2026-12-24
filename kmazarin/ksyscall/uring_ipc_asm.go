@@ -18,7 +18,7 @@ func uringSendKernel(senderSID, targetSID int16, ringIdx uint8, msgKVA uintptr) 
 func drainUringIPCRing(sid int16, ringIdx int) (uintptr, uint32, bool)
 
 //go:linkname advanceUringHead main.advanceUringHead
-func advanceUringHead(sid int16, ringIdx int, drainedHead uint32) uint64
+func advanceUringHead(sid int16, ringIdx int, drainedHead uint32)
 
 //go:linkname wakeSenderAfterDrain main.WakeSenderAfterDrain
 func wakeSenderAfterDrain(sid int16, ringIdx int)
