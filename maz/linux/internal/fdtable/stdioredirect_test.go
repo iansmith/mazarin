@@ -3,6 +3,7 @@ package fdtable
 import (
 	"testing"
 
+	"mazzy/maz/linux/internal/pipe"
 	"mazzy/shared/linuxabi"
 )
 
@@ -30,13 +31,15 @@ func TestStdioRedirectMaskConsoleDefault(t *testing.T) {
 	wantMask(t, New(), 0)
 }
 
-// TestStdioRedirectMaskBothRedirected — stdout to a file, stderr to another:
-// both bits set.
+// TestStdioRedirectMaskBothRedirected — stdout to a pipe (os/exec's captured
+// output), stderr to a file: both bits set.
 func TestStdioRedirectMaskBothRedirected(t *testing.T) {
 	tbl := New()
-	tbl.Put(5, &Entry{Kind: KindFile})
+	_, wEnd := pipe.New(0)
+	tbl.Put(5, &Entry{Kind: KindPipeWrite, Pipe: wEnd})
+	tbl.Put(6, &Entry{Kind: KindFile})
 	mustDup3(t, tbl, 5, 1, 0)
-	mustDup3(t, tbl, 5, 2, 0)
+	mustDup3(t, tbl, 6, 2, 0)
 	wantMask(t, tbl, linuxabi.StdioRedirectFd1|linuxabi.StdioRedirectFd2)
 }
 
