@@ -295,7 +295,6 @@ func walkPageTable(va uintptr) uintptr {
 const PTE_ADDR_MASK_2MB = 0x0000FFFFFFFE0000
 
 // DumpInstructionPageFault is a no-op on x86_64.
-// The RISC-V version walks Sv48 page tables for diagnostic output.
 func DumpInstructionPageFault(va uintptr) {
 }
 

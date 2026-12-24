@@ -45,7 +45,7 @@ func FreeProcessPageTable(l0PA uintptr) {
 	}
 
 	// Never free a page table the current CPU is translating through. On
-	// x86_64/RISC-V a TLB miss after the free could walk freed/reused pages.
+	// x86_64 a TLB miss after the free could walk freed/reused pages.
 	// The partial-init caller is a kernel worker that built this child L0 but
 	// never switched to it, so this is normally a no-op (savedL0PA ==
 	// kernelL0PA); mirror CleanupShepherdPages's guard for safety.

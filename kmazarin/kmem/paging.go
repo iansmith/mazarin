@@ -118,7 +118,7 @@ func debugPrintHex(val uint64) {
 }
 
 // Page table level shift constants (shared across all architectures).
-// For 4KB granule / Sv39: 4-level (ARM64/x86_64) or 3-level (RISC-V) tables.
+// For 4KB granule: 4-level tables.
 const (
 	L0Shift = 39
 	L1Shift = 30
@@ -126,7 +126,6 @@ const (
 	L3Shift = 12
 
 	// Address mask for PTEs (bits 47:12) — shared across ARM64 and x86_64.
-	// RISC-V uses PPN encoding but this mask is still useful for PA extraction.
 	PTE_ADDR_MASK = 0x0000FFFFFFFFF000
 )
 
@@ -205,7 +204,7 @@ func InitPaging() {
 
 // GetKernelL0PA returns the kernel's root page table physical address.
 // On ARM64 this is the TTBR1 page table; on x86_64 this is the initial CR3
-// (diplomat's PML4); on RISC-V this is the initial SATP root.
+// (diplomat's PML4).
 // Used by x86_64 to set Thread 0's PageTableL0PA so the context switch
 // restores the kernel page table instead of leaving the user's CR3 active.
 //
@@ -251,15 +250,10 @@ func CreateProcessPageTable() uintptr {
 		return 0
 	}
 
-	// Arch-specific initialization: on x86_64/RISC-V, copies kernel PML4/root
-	// entries so the process page table retains kernel mappings when CR3/SATP is
-	// switched. On ARM64, this is a no-op (TTBR0/TTBR1 are separate).
+	// Arch-specific initialization: on x86_64, copies kernel PML4 entries so the
+	// process page table retains kernel mappings when CR3 is switched. On ARM64,
+	// this is a no-op (TTBR0/TTBR1 are separate).
 	initProcessL0(l0VA)
-
-	// Map the sigreturn vDSO page into the process's page table.
-	// On RISC-V, U-mode can't execute kernel pages (PTE.U=0), so the sigreturn
-	// trampoline must be at a user-accessible VA. On ARM64/x86_64, this is a no-op.
-	mapSigreturnVDSOInProcessL0(l0PA)
 
 	// NOTE: We no longer set a global processL0PA here.
 	// The caller must store this L0PA in the Thread struct and use
@@ -280,10 +274,9 @@ func CreateProcessPageTable() uintptr {
 // Register value construction is arch-specific (via constructTTBR0Value):
 //
 //	ARM64 TTBR0: [63:48]=ASID, [47:1]=PA, [0]=CnP
-//	RISC-V SATP: [63:60]=MODE(9=Sv48), [59:44]=ASID, [43:0]=PPN(PA>>12)
 //	x86_64 CR3:  [63:12]=PML4 PA, [11:0]=PCID
 //
-// Page fault handlers read TTBR0/SATP/CR3 directly to get the current L0PA,
+// Page fault handlers read TTBR0/CR3 directly to get the current L0PA,
 // so no global state update is needed here.
 //
 //go:nosplit
@@ -299,7 +292,7 @@ func SwitchTTBR0WithASID(l0PA uintptr, asid uint16) {
 
 	// Memory barrier, write register, flush TLB
 	dsbISH()              // Memory barrier before page table operations
-	writeTTBR0Asm(regVal) // Write new TTBR0/SATP/CR3 value
+	writeTTBR0Asm(regVal) // Write new TTBR0/CR3 value
 	tlbiVMALLE1IS()       // Invalidate all TLB entries
 	dsbISH()              // Barrier to ensure write and TLB flush complete
 	isbSY()               // Instruction barrier for new translations
@@ -1260,18 +1253,6 @@ func IsbSY() {
 
 // zeroPageSlow zeros a 4KB page using regular stores.
 // This is slower than Bzero4K but more reliable for debugging.
-//
-// NOTE (2026-04-19): Removed stale ZERO_GUARD that hardcoded the RISC-V
-// direct-boot kernel base (0x90000000-0x90400000) as the kmazarin range.
-// On ARM64 (Cardinal/diplomat) and amd64, kmazarin lives at completely
-// different PAs, so the guard fired spuriously on legitimate pool pages
-// once the buddy allocator advanced past 0x90000000. If a real "buddy
-// allocator returned a kmazarin code page" regression appears, recreate
-// the check in BuddyAlloc{,Typed} using the runtime-config KmazarinPhysAddr
-// and KmazarinSize — that is where the bad page would be coming from, not
-// here at zero-time.
-//
-//go:nosplit
 func zeroPageSlow(ptr uintptr) {
 	// Zero 4KB in 8-byte chunks (512 iterations)
 	p := (*[512]uint64)(unsafe.Pointer(ptr))
@@ -1297,7 +1278,7 @@ func zeroPageSlow(ptr uintptr) {
 // Returns nil on success, error on failure.
 // MapDeviceMMIO is arch-specific — see paging_arm64.go and paging_amd64.go
 
-// mapDevicePage is arch-specific: see paging_arm64.go, paging_amd64.go, paging_riscv64.go.
+// mapDevicePage is arch-specific: see paging_arm64.go and paging_amd64.go.
 
 // ELF permission flags (from ksyscall/launch.go)
 const (
@@ -1847,7 +1828,7 @@ func DumpUserPTEWithL0(va uintptr, l0PAParam uintptr) {
 	}
 
 	// Decode PTE attributes (ARM64-specific bit positions)
-	// TODO: Make arch-specific when needed for x86_64/RISC-V debugging
+	// TODO: Make arch-specific when needed for x86_64 debugging
 	pa := uint64(pteExtractPA(l3Entry))
 	ap := (l3Entry >> 6) & 0x3
 	sh := (l3Entry >> 8) & 0x3

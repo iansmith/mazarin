@@ -32,7 +32,7 @@ func CleanupShepherdPages(shepherdID proc.ShepherdId, l0PA uintptr) {
 		return // No page table allocated (e.g., shepherd that never ran)
 	}
 
-	// CRITICAL: On x86_64/RISC-V, the current CR3/SATP may still point to the
+	// CRITICAL: On x86_64, the current CR3 may still point to the
 	// dying shepherd's page table (syscall entry doesn't change CR3). The walk
 	// frees the shepherd's L0/PDPT pages — if CR3 still points to them, any TLB
 	// miss after the free would walk through freed/reused pages → triple fault.
@@ -160,7 +160,7 @@ func walkAndFreePageTablePages(l0PA uintptr) int {
 
 	// Walk only the userspace half:
 	//   ARM64:        all 512 L0 entries (TTBR0 is entirely userspace)
-	//   x86_64/RISC-V: only 256 entries (upper half [256-511] is kernel)
+	//   x86_64: only 256 entries (upper half [256-511] is kernel)
 	maxEntry := platformUserL0MaxEntry()
 
 	for i := 0; i < maxEntry; i++ {
@@ -183,10 +183,10 @@ func walkAndFreePageTablePages(l0PA uintptr) int {
 			if isBlockEntry(l1e, 1) {
 				continue // 1GB block mapping (should not appear in userspace)
 			}
-			// On x86_64/RISC-V, L0[0]'s L1 table has entries shared with
-			// the kernel (PDPT[1] on x86_64, L2[1+] on RISC-V). These
-			// point to kernel PD/PT pages used by ALL shepherds. Freeing
-			// them destroys kernel mappings and causes triple faults.
+			// On x86_64, L0[0]'s L1 table has an entry shared with the
+			// kernel (PDPT[1]). It points to kernel PD/PT pages used by ALL
+			// shepherds. Freeing them destroys kernel mappings and causes
+			// triple faults.
 			if i == 0 && platformIsSharedKernelL1(j) {
 				continue
 			}
