@@ -518,6 +518,14 @@ func TestAnUnsentWriteStopsNobodyElse(t *testing.T) {
 	v.ret("fsync by the other", v.h.syncFile(testSID+1, other), 0)
 	v.holds("/tmp/a", "Z123")
 
+	v, writer, other = unsent(t)
+	v.ret("fsync by the other", v.h.syncFile(testSID+1, other), 0)
+	v.ret("fsync", v.h.syncFile(testSID, writer), enospc)
+	// There may be room now.
+	v.fs.full = false
+	v.ret("fsync with room", v.h.syncFile(testSID, writer), 0)
+	v.holds("/tmp/a", "0123x")
+
 	// A truncation needs no room.
 	v, writer, other = unsent(t)
 	v.write(writer, "yz")
@@ -547,6 +555,49 @@ func TestMunmapBesideAnUnsentWrite(t *testing.T) {
 	page[0] = 'M' // a store through the mapping
 	v.h.sysMmapPageFlush(request(testSID, sysid.MmapPageFlush, make([]byte, 4096), 3, testSID))
 	v.holds("/tmp/a", "M123")
+}
+
+func TestMunmapSendsPendingWritesFirst(t *testing.T) {
+	v, writer, _ := unsent(t)
+	v.fs.full = false
+	page := make([]byte, 4096)
+	v.h.sysMmapPageFill(request(testSID, sysid.MmapPageFill, page, 3, 0, 4096))
+	v.write(writer, "y")
+	page[5] = 'M' // fs does not have this byte yet
+	v.h.sysMmapPageFlush(request(testSID, sysid.MmapPageFlush, make([]byte, 4096), 3, testSID))
+	v.ret("fsync", v.h.syncFile(testSID, writer), 0)
+	v.holds("/tmp/a", "0123xM")
+}
+
+func TestAPageThatFailsDoesNotStopTheOthers(t *testing.T) {
+	const pages = 4
+	pc := newPageCache()
+	page := make([]byte, 4096)
+	for i := int64(0); i < pages; i++ {
+		pc.Add(testSID, 12, i*4096, uintptr(unsafe.Pointer(&page[0])), 1)
+	}
+	calls := 0
+	_, err := pc.FlushAllPagesForInum(testSID, 12, func(uint32, int64, []byte) (int, error) {
+		calls++
+		if calls == 1 {
+			return 0, fsclient.ErrnoErr(enospc)
+		}
+		return 4096, nil
+	})
+	if calls != pages || errToErrno(err) != enospc {
+		t.Fatalf("%d of %d pages tried, error %v", calls, pages, err)
+	}
+}
+
+// The close-on-exec sweep of a child is not the parent's close.
+func TestAChildDoesNotTakeTheErrorOfItsParent(t *testing.T) {
+	v, writer, _ := unsent(t)
+	child := v.h.getShepherd(testSID).FDT.Copy()
+	child.Get(3).Cloexec = true
+	child.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeEntry(testSID+2, e) })
+	if errno := v.h.syncFile(testSID, writer); errno == EOK {
+		t.Fatal("fsync reports success, and the byte is not in the file")
+	}
 }
 
 // mapped puts a page of e into the cache, as a page fault does.
