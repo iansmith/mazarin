@@ -44,10 +44,8 @@ var (
 
 // Futex operations
 const (
-	FutexWait        = 0
-	FutexWake        = 1
-	FutexWaitPrivate = 128
-	FutexWakePrivate = 129
+	FutexWait = 0
+	FutexWake = 1
 )
 
 // syscallFutexInternal implements the futex(2) syscall

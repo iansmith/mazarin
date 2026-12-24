@@ -16,9 +16,6 @@ import (
 //go:linkname getCPUCountForAffinity main.GetOnlineCPUCount
 func getCPUCountForAffinity() uint64
 
-// madviseDiagCount limits madvise userspace diagnostic log volume.
-var madviseDiagCount int32
-
 // ============================================================================
 // User Buffer Address Validation
 // ============================================================================

@@ -7,7 +7,6 @@ import (
 // Signal constants matching Linux definitions.
 const (
 	sigNSIG      = 65 // Linux signal count (1-64 + sentinel)
-	siKernel     = 0x80
 	ssDisable    = 2
 )
 

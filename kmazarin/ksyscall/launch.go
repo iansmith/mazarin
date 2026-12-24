@@ -51,7 +51,6 @@ func SetShepherdMemLimitMB(v int) {
 const (
 	ELF_MAGIC      = 0x464C457F // "\x7FELF"
 	ELF_CLASS64    = 2
-	ELF_DATA2LSB   = 1          // Little-endian
 	PT_LOAD = 1 // Loadable segment
 
 	PF_X = 1 // Executable

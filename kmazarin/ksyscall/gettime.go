@@ -6,14 +6,8 @@ import (
 	"mazzy/kmazarin/ktime"
 )
 
-// MazzyTimeSpec is the structure for GetTime results.
-type MazzyTimeSpec struct {
-	Seconds     uint64
-	Nanoseconds uint64
-}
-
 // SyscallGetTime implements Mazzy syscall 1000.
-// arg0: pointer to MazzyTimeSpec
+// arg0: pointer to two uint64s: seconds, then nanoseconds
 // Returns: 0 on success, -14 (EFAULT) if pointer is NULL or kernel address
 //
 //go:nosplit
