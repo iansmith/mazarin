@@ -11,7 +11,6 @@ import (
 	"mazzy/kmazarin/ksyscall"
 	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
-	"mazzy/kmazarin/util"
 	"mazzy/kmazarin/vfork"
 	"mazzy/shared/constants"
 	"mazzy/shared/ipc"
@@ -770,10 +769,6 @@ var syscallSPSR uint64 = 0
 // threadsInitialized tracks if InitThreads has been called
 var threadsInitialized bool = false
 
-// deadlineQueue holds TimerDeadlines sorted by deadline time (ascending).
-// Used for nanosleep and other timed wakeups.
-// nil until InitDeadlineQueue is called.
-var deadlineQueue *ds.OrderedList[*util.TimerDeadline]
 
 // setSyscallELRInternal is called by assembly via ABI stub to store the current ELR
 // Stores to the current thread's SyscallELR field to prevent race conditions.
@@ -1101,32 +1096,6 @@ func currentShepherdImpl() *proc.Shepherd {
 		return nil
 	}
 	return proc.FindShepherdBySID(t.PID)
-}
-
-// InitDeadlineQueue initializes the deadline queue.
-// Call this after the heap is ready.
-//
-//go:noinline
-func InitDeadlineQueue() {
-	if deadlineQueue == nil {
-		deadlineQueue = ds.NewOrderedList[*util.TimerDeadline](true) // ascending order
-	}
-}
-
-// ProcessDeadlines processes all deadlines that have passed.
-// Wakes up sleeping threads whose deadlines have been reached.
-// Uses the hardware timer counter (CNTVCT_EL0) for accurate timing.
-//
-//go:nosplit
-func ProcessDeadlines() {
-	if deadlineQueue == nil {
-		return
-	}
-	currentTick := kirq.ReadCounterValue()
-	for !deadlineQueue.IsEmpty() && deadlineQueue.Peek() <= currentTick {
-		td := deadlineQueue.Pop()
-		td.Execute()
-	}
 }
 
 // AddDeadlineStatic adds a deadline to the static (nosplit-safe) deadline queue.
@@ -1696,7 +1665,6 @@ func KernelIdleLoop() {
 		// Process deadlines with IRQs disabled (critical section)
 		savedDAIF := SaveAndDisableIRQs()
 		schedulerLock.Lock()
-		ProcessDeadlines()
 		processStaticDeadlinesSchedLockHeld()
 		hasReady := hasAnyReadyThreads()
 

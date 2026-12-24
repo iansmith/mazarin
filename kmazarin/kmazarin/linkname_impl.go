@@ -17,14 +17,6 @@ func getRuntimeConfigForKmem() any {
 	return getFullConfig()
 }
 
-// processDeadlinesForKirq provides deadline processing to kirq package via linkname
-//
-//go:linkname processDeadlinesForKirq mazzy/kmazarin/kirq.processDeadlines
-//go:nosplit
-func processDeadlinesForKirq() {
-	ProcessDeadlines()
-}
-
 // getRuntimeConfigForKsyscall provides runtime config to ksyscall package via linkname
 //
 //go:linkname getRuntimeConfigForKsyscall mazzy/kmazarin/ksyscall.getRuntimeConfig
