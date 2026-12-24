@@ -22,8 +22,6 @@ func PointerToUintptr(ptr unsafe.Pointer) uintptr {
 }
 
 // Bzero4K zeros a memory region
-// Note: In kmazarin we can be more flexible with alignment than Cardinal
-//
 //go:nosplit
 func Bzero4K(ptr unsafe.Pointer, size uint32) {
 	if size == 0 || ptr == nil {

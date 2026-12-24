@@ -630,7 +630,7 @@ func loadSegment(elfData []byte, phdr *elf64Phdr, l0PA uintptr) ([]uintptr, erro
 	//
 	// NOTE: Only D-cache clean here, NOT I-cache invalidation by VA.
 	// IC IVAU requires the userVA to be mapped in the current TTBR0, which is
-	// not guaranteed during LoadMaz/RunMaz (kernel worker goroutine may have a
+	// not guaranteed during launch (the kernel worker goroutine may have a
 	// different TTBR0). All callers perform global I-cache invalidation
 	// (InvalidateAllICache + FinalUserspaceSync) after all segments are loaded.
 	for page := uint64(0); page < numPages; page++ {

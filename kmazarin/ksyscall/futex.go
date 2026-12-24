@@ -53,7 +53,7 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 	case FutexWait:
 		// FUTEX_WAIT: Block until value changes or we're woken
 		// Check if value matches expected (spurious wakeup check)
-		// Read through kernel linear map (safe for SUM/PAN).
+		// Read through kernel linear map (safe under PAN).
 		// Aligned 32-bit reads are atomic on all supported architectures.
 		currentVal, ok := kmem.ReadUserUint32(uintptr(uaddr))
 		if !ok {

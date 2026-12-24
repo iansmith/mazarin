@@ -9,22 +9,16 @@ import (
 	"unsafe"
 )
 
-// unmapCardinal unmaps Cardinal's memory region at the L1 level.
-//
-// Memory layout in L0[0] (covers 0 - 512GB with L1 entries of 1GB each):
-//   L1[0]:   0x00000000 - 0x3FFFFFFF (unused)
-//   L1[1]:   0x40000000 - 0x7FFFFFFF (Cardinal + page tables)
-//   L1[2-255]: mostly unused
-//   L1[256]: 0x4000000000 - 0x403FFFFFFF (Go heap start)
-//
-// We zero L1[0-2] to unmap Cardinal while preserving L1[256+] for the heap.
-// Page tables at 0x41000000 are still accessible via TTBR1 (high memory).
+// unmapCardinal zeroes L1[1] and L1[2] under L0[0] of the boot TTBR0 tables,
+// removing any low mapping of 0x40000000-0xBFFFFFFF. The kernel reaches that
+// memory through TTBR1. L1[0] is left alone. The name dates from the Cardinal
+// bootloader, which diplomat replaced.
 //
 // SAFETY: This MUST be called only after:
 //   - We're executing from Kmazarin (high memory)
 //   - All RuntimeConfig data has been copied
 //   - Early devices are initialized
-//   - We no longer need any Cardinal code or data
+//   - Nothing still uses the low mapping
 //
 //go:nosplit
 func unmapCardinal() {
@@ -50,12 +44,7 @@ func unmapCardinal() {
 	l1Phys := l0Entry0 & 0x0000FFFFFFFFF000
 	l1VA := uintptr(l1Phys + vaOffset)
 
-	// Zero L1 entries 1-2 (covers 0x40000000 - 0xBFFFFFFF)
-	// This unmaps Cardinal (0x40100000) and page tables (0x41000000)
-	// but those are still accessible via TTBR1 high-memory mappings
-	//
-	// IMPORTANT: We keep L1[0] (0x0 - 0x3FFFFFFF) mapped because it contains
-	// device MMIO regions like UART (0x09000000), GIC (0x08000000), etc.
+	// Zero L1 entries 1-2 (covers 0x40000000 - 0xBFFFFFFF); L1[0] stays.
 	l1Table := (*[512]uint64)(unsafe.Pointer(l1VA))
 	for i := 1; i < 3; i++ { // Start from 1, not 0!
 		l1Table[i] = 0
@@ -73,7 +62,7 @@ func unmapCardinal() {
 // Called from init() before the Go runtime is fully initialized.
 //
 // Boot sequence:
-// 1. Set up MMIOUartConsole using Cardinal's UART base (allows debug output)
+// 1. Set up MMIOUartConsole at GetUartBase() (allows debug output)
 // 2. Initialize thread management
 // 3. Later, main() will run device discovery and wire up interrupts
 func EarlyInit() {

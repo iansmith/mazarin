@@ -64,7 +64,6 @@ func Disable() {
 //
 //	ARM64:   27 (GICv2 virtual timer PPI)
 //	x86_64:  platform-dependent (LAPIC timer vector)
-//	RISC-V:  5 (supervisor timer interrupt)
 //
 //go:nosplit
 func IRQNum() uint32 {

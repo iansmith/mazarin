@@ -6,8 +6,7 @@ import (
 )
 
 // This file contains go:linkname implementations that provide functions to
-// other packages (kirq, ksyscall, kmem). These are excluded during test builds
-// to avoid conflicting with stub implementations.
+// other packages (kirq, ksyscall, kmem).
 
 // getRuntimeConfigForKsyscall provides runtime config to ksyscall package via linkname
 //

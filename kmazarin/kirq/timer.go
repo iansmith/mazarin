@@ -36,7 +36,7 @@ func TimerIRQHandlerCanPreempt(irqNum uint64, framePtr uintptr, elr, spEl0 uint6
 	}
 	atomic.StoreUint64(&DbgTimerLatestCounter, now)
 
-	// Re-arm timer for next kernel tick (TickIntervalMs, derived in InitPreemptThresholds)
+	// Re-arm timer for next kernel tick (TickIntervalMs, derived in InitPreemptConfig)
 	ktimer.Rearm(TimerRearmTicks)
 
 	// Suppress unused warnings

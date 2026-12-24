@@ -55,7 +55,7 @@ func (d *PL011Driver) Init(node *dtb.Node) (deviceapi.Closable, error) {
 	reg := node.Reg[0]
 
 	// Map MMIO region before accessing hardware.
-	// Note: UART may already be mapped by Cardinal for early boot output.
+	// Note: UART may already be mapped by diplomat for early boot output.
 	// MapDeviceMMIO handles already-mapped pages gracefully.
 	if err := kmem.MapDeviceMMIO(reg.Address, reg.Size); err != nil {
 		return nil, err

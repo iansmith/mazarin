@@ -107,7 +107,8 @@ func (pt PageType) IsKernelType() bool {
 	return pt <= PageVirtIOQueue || pt == PageVDSO
 }
 
-// Default soft limit for kernel memory: 16384 pages = 64MB
+// DefaultKernelSoftLimit is 16384 pages (64MB). Nothing enforces it or warns;
+// it is only reported in PoolStats.
 const DefaultKernelSoftLimit = 16384
 
 // MaxFreePages is the maximum number of pages that can be held in the free list
@@ -128,7 +129,7 @@ type UnifiedPagePool struct {
 	userPages       uint64
 	userPTPages     uint64
 
-	// Soft limit for kernel allocations (pages)
+	// Reported in PoolStats, not enforced (pages)
 	kernelSoftLimit uint64
 
 	// Protection

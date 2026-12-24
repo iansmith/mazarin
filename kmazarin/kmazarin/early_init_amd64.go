@@ -8,7 +8,7 @@ import (
 )
 
 // unmapCardinal is a no-op on x86_64.
-// On ARM64, Cardinal occupies low memory mapped via TTBR0 which must be unmapped.
+// On ARM64 it removes the low-half boot mapping in TTBR0.
 // On x86_64, diplomat grafts kernel mappings into the UEFI PML4 — there's no
 // separate TTBR0/TTBR1 split, so there's nothing to unmap.
 //

@@ -18,8 +18,8 @@ var buddyFreeHook func(pa uintptr, order int, pageType kmem.PageType)
 // ============================================================================
 //
 // A bottom half is a goroutine that waits on a channel and does, in normal Go
-// context, work that was asked for where Go code could not run: page tracking,
-// the status dump and the page audit.
+// context, work that was asked for where Go code could not run: the status
+// dump and the page audit.
 
 // topHalfIRQNum is set by the assembly IRQ handler before calling NonTimerIRQTopHalf.
 var topHalfIRQNum uint64
@@ -70,11 +70,8 @@ var blockISRBase uintptr
 
 // Net device IRQ state — set by SetNetIRQ during init.
 //
-// MAZ-26 cached only the IRQ number; the top-half delegated to
-// net.NetIRQTopHalf() (deferred drain via RxPending flag). MAZ-28 step 2
-// caches the full set of pointers needed for the inline RX drain +
-// CQE-push path: ISR ack, RX engine for PopUsedNoFree, device pointer
-// for the TxTagByDescIdx lookup.
+// The top half uses these to ack the ISR, drain the RX and TX engines and
+// look up TX tags (MAZ-28).
 var (
 	netIRQNum      uint32
 	netISRBase     uintptr // ISR register VA for ack
@@ -141,7 +138,6 @@ func SetBlockIRQ(irqNum uint32, isrBase uintptr, enginePtr uintptr, sidecarFreeP
 
 // SetNetIRQ registers the net device's IRQ number and the pointers the
 // top-half drain needs (ISR ack, RX and TX engines, device).
-// MAZ-28 step 2: extended from MAZ-26's single-arg form.
 func SetNetIRQ(irqNum uint32, isrBase uintptr, rxEnginePtr uintptr, txEnginePtr uintptr, devicePtr uintptr) {
 	netIRQNum = irqNum
 	netISRBase = isrBase
@@ -322,7 +318,7 @@ func NonTimerIRQTopHalf() {
 			// Read value as two 16-bit halves: Device-nGnRnE mapped DMA pages
 			// on ARM64 return 0 for 32-bit reads under QEMU TCG, but 16-bit
 			// reads work correctly. VirtIO DMA buffers should be Normal memory
-			// but are currently mapped as Device on ARM64 (unlike RISC-V).
+			// but are currently mapped as Device on ARM64.
 			evtValueLo := uint32(asm.MmioRead16(evtAddr + 4))
 			evtValueHi := uint32(asm.MmioRead16(evtAddr + 6))
 			evtValue := evtValueLo | (evtValueHi << 16)
@@ -532,15 +528,6 @@ func pageAuditBottomHalf() {
 		kmem.LogMemoryStats()
 	}
 }
-
-// MAZ-26 — net RX drain happens inline in KernelIdleLoop (threads.go), not via
-// a bottom-half goroutine. The drain is in safe Go context with full
-// goroutine stack (the IRQ top-half just sets net.RxPending; the idle loop
-// observes it and calls net.DrainRxFromBottomHalf directly). A channel +
-// goroutine hop was tried but the goroutine never got scheduled — the idle
-// loop never yields (no runtime.Gosched, by design) and async preemption
-// alone didn't pick it up. Direct drain works because the idle loop runs in
-// goroutine context anyway.
 
 // ============================================================================
 // Startup

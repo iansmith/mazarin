@@ -61,7 +61,7 @@ const (
 //
 // The signal frame is in userspace memory, so all writes go through the kernel
 // linear map (VA→PA walk + KernelVAOffset) since direct userspace access is
-// blocked by PAN (ARM64) / SUM (RISC-V) / SMAP (x86_64).
+// blocked by PAN.
 //
 //go:nosplit
 func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
