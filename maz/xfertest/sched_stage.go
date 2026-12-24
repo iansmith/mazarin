@@ -66,7 +66,15 @@ func testSched(targetSID int) bool {
 
 // testShortSleeps issues shortSleepRounds very short sleeps from one locked
 // thread and fails when one of them does not return.
+//
+// Its PASS line also reports how many wakes the kernel parked for this
+// shepherd during the stage (sys.ParkedWakeCount): a sleep this short can
+// expire while its thread is still on the way to being switched out, and the
+// kernel then parks the wake until the context is saved. It is printed, not
+// asserted: whether a deadline expires inside that window depends on what
+// else is runnable. [bwstress] prints the same count for its own stage.
 func testShortSleeps() bool {
+	parked0 := sys.ParkedWakeCount()
 	var round atomic.Int64
 	done := make(chan error, 1)
 	go func() {
@@ -94,7 +102,8 @@ func testShortSleeps() bool {
 				sys.UartWriteString(schedTag + "FAIL short sleeps: nanosleep: " + err.Error() + "\n")
 				return false
 			}
-			sys.UartWriteString(schedTag + "PASS short sleeps (" + sys.Itoa(int64(shortSleepRounds)) + " returned)\n")
+			sys.UartWriteString(schedTag + "PASS short sleeps (" + sys.Itoa(int64(shortSleepRounds)) +
+				" returned, parked wakes=" + sys.Itoa(int64(sys.ParkedWakeCount()-parked0)) + ")\n")
 			return true
 		case <-tick.C:
 			if r := round.Load(); r != last {

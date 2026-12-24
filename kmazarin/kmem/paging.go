@@ -2,6 +2,7 @@ package kmem
 
 import (
 	"mazzy/kmazarin/klog"
+	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
 	"mazzy/shared/constants"
@@ -2426,8 +2427,13 @@ func GetUserPTEFlags(va, l0PAParam uintptr) (uint32, bool) {
 //
 //go:nosplit
 func MapPageInProcess(shepherdID int16, va, pa uintptr, elfFlags uint32) bool {
-	if ConsumeMapFailInjection() {
-		return false
+	// Test-only failure injection (mapfail). Disarmed, this is one load and
+	// one branch. Armed, the call fails only when the shepherd that armed it
+	// is the one running now, whichever shepherd the page is mapped into.
+	if mapfail.Armed() {
+		if cur := proc.CurrentShepherd(); cur != nil && mapfail.Consume(int16(cur.PID)) {
+			return false
+		}
 	}
 	p := proc.FindShepherdBySID(proc.ShepherdId(shepherdID))
 	if p == nil || p.PageTableL0PA == 0 {

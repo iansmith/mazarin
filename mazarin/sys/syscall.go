@@ -28,11 +28,12 @@ func DumpKernelStatus() {
 }
 
 // SetMapFailInjection arms (arm=true) or disarms (arm=false) the kernel's
-// one-shot MapPageInProcess failure flag. When armed, the next single call
-// to kmem.MapPageInProcess returns false without performing the mapping
-// and then disarms itself. Test-only — used by xfertest to provoke the
-// TransferDMAClump rollback path. Marker 0xDB8 is reserved by
-// ksyscall.DebugMarkerSetMapFailNext.
+// MapPageInProcess failure injection for the calling shepherd. When armed,
+// the next kmem.MapPageInProcess call made while this shepherd is running
+// returns false without mapping anything, and the injection disarms itself.
+// Calls made while another shepherd runs are not affected. Test-only — used
+// by xfertest to provoke the TransferDMAClump rollback path. Marker 0xDB8 is
+// reserved by ksyscall.DebugMarkerSetMapFailNext.
 //
 //go:nosplit
 func SetMapFailInjection(arm bool) {
@@ -43,19 +44,18 @@ func SetMapFailInjection(arm bool) {
 	RawSyscall(mazzy.SysDebugPrint, 0xDB8, v, 0, 0, 0, 0)
 }
 
-// SetMapFailAfter arms the kernel's countdown MapPageInProcess failure
-// counter (kmem.MapPageInProcessFailAfter), sibling to SetMapFailInjection
-// above. n >= 1 fires on the Nth forward MapPageInProcess call after
-// arming (n=1 ⇒ next call, n=4 ⇒ four calls later); n <= 0 disarms the
-// counter. The kernel decrement-and-fire is race-free, and rollback
-// paths that re-enter MapPageInProcess will NOT re-fire — see
-// kmem.MapPageInProcessFailAfter for the full convention.
+// SetMapFailAfter arms the same injection to fail the n-th next
+// MapPageInProcess call of the calling shepherd (n=1 ⇒ next call, n=4 ⇒ the
+// fourth). n <= 0 disarms. The call that fails disarms the injection, so the
+// calls a rollback makes afterwards succeed. There is one injection: this
+// replaces what SetMapFailInjection armed, and the reverse. See
+// kmazarin/kmem/mapfail.
 //
 // The cast through uint32 then uintptr preserves the int32 bit pattern
-// across the syscall boundary; the kernel re-casts back via
-// int32(uint32(v1)). Test-only — used by xfertest to exercise
-// SyscallTransferPages mid-clump rollback (MAZ-37). Marker 0xDB9 is
-// reserved by ksyscall.DebugMarkerSetMapFailAfter.
+// across the syscall boundary; the kernel reads it back as an int32.
+// Test-only — used by xfertest to exercise SyscallTransferPages mid-clump
+// rollback (MAZ-37). Marker 0xDB9 is reserved by
+// ksyscall.DebugMarkerSetMapFailAfter.
 //
 //go:nosplit
 func SetMapFailAfter(n int32) {
@@ -98,6 +98,20 @@ func RingPushParkCount() uint64 {
 //go:nosplit
 func HandlerCtxDropCount() uint64 {
 	r1, _, _ := RawSyscall(mazzy.SysDebugPrint, 0xDBD, 0, 0, 0, 0, 0)
+	return uint64(r1)
+}
+
+// ParkedWakeCount returns how many wakes of this shepherd's threads the
+// kernel has applied late: the wake arrived after the thread had marked
+// itself blocked and before its context was saved, so it was parked and
+// applied once the save was done (the publish-to-save race, MAZ-204).
+// Test-only: xfertest's [schedtest] and [bwstress] stages print how much it
+// rose while they ran. Marker 0xDBE is reserved by
+// ksyscall.DebugMarkerParkedWakes.
+//
+//go:nosplit
+func ParkedWakeCount() uint64 {
+	r1, _, _ := RawSyscall(mazzy.SysDebugPrint, 0xDBE, 0, 0, 0, 0, 0)
 	return uint64(r1)
 }
 

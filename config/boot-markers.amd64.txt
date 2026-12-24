@@ -11,23 +11,49 @@
 # Format: one marker per line; blank lines and lines starting with '#' are
 # ignored. A marker is plain text that must appear inside one log line.
 #
-# Keep this list in step with config/startup.amd64.toml. Only forkexectest is
-# listed, because it is the only test program on the x86_64 disk image:
-# xfertest, transfertest and sharetest are not bundled there (MAZ-277). Add
-# their markers from boot-markers.arm64.txt when they are, except
-# `[constest] PASS survived console backpressure`: that stage is arm64-only
-# and xfertest prints `[constest] SKIP` on amd64.
+# Keep this list in step with config/startup.amd64.toml and with the PASS
+# lines the programs print. The x86_64 disk image carries the same test
+# programs as the ARM64 one (MAZ-277), so this list is
+# config/boot-markers.arm64.txt less two lines that x86_64 does not print:
 #
-# As of 2026-12-23 an amd64 boot grades as failed: forkexectest's three
-# fork/exec stages print `FAIL ... fork/exec /forkexecchild.elf: function not
-# implemented` (ENOSYS on amd64, tracked as MAZ-157). The list below is what
-# a good boot must print, so it stays as it is until that is fixed.
+#   - `[constest] PASS survived console backpressure`: the stage asserts
+#     handler-context drops, which only the ARM64 console has; xfertest
+#     prints `[constest] SKIP` here.
+#   - `[fpregs] PASS signal`: xfertest prints `[fpregs] SKIP signal` here,
+#     because the x86_64 signal frame carries no XMM state (MAZ-283).
 #
-# How long to boot: under TCG forkexectest printed its last line about 7 s
-# after the kernel took over, 36 s after QEMU started (measured 2026-12-23).
-# TIMEOUT=100 leaves room for a real grade (a failing one today, see above).
+# As of 2026-12-24 an amd64 boot grades as failed, for two reasons that are
+# kernel gaps and not faults of the tests. The list below is what a good boot
+# must print, so it stays as it is until they are fixed:
 #
-# Not listed: sophie, for the reason given in boot-markers.arm64.txt.
+#   - forkexectest's three fork/exec stages print `FAIL ... fork/exec
+#     /forkexecchild.elf: function not implemented` (process clone is ENOSYS
+#     on amd64, MAZ-157).
+#   - `[fpregs] FAIL preempt` and `[fpregs] FAIL syscall`: a thread gets its
+#     MXCSR back with the inexact flag (bit 5) set by other code. The x86_64
+#     kernel saves X0..X15 for a thread and not MXCSR. Found when xfertest
+#     was first run on x86_64 (MAZ-277); `[fpregs] PASS all cases` is then
+#     missing too.
+#
+# How long to boot: under TCG xfertest's last line came 180 to 210 s after
+# QEMU started (measured 2026-12-24 on a Linux host with five boots at once).
+# TIMEOUT=100, which was enough when forkexectest was the only program, no
+# longer is; give an emulated run 300 s.
+#
+# No program here calls a paid service; see the note on sophie in
+# config/boot-markers.arm64.txt.
+
+# transfertest (server) + transferprobe (client): mazarin/transfer Mode 1
+[transferprobe] PASS Reserve+Write+Commit
+[transfertest] PASS Mode 1 round-trip
+
+# sharetest + shareprobe + test-fixture-http: mazarin/transfer Mode 2
+[sharetest] PASS basic share
+[sharetest] PASS sub-range share
+[sharetest] PASS multi-share isolation
+[sharetest] PASS chain share
+[sharetest] all stages PASS
+[test-fixture-http] PASS chain
 
 # forkexectest: fork + exec + wait4
 [forkexectest] PASS single child
@@ -35,3 +61,46 @@
 [forkexectest] PASS concurrent
 [forkexectest] PASS clean failure
 [forkexectest] PASS all checks done
+
+# xfertest, in the order its stages run
+[pipe2test] PASS
+[chdirtest] PASS
+[fpregs] PASS preempt
+[fpregs] PASS fault
+[fpregs] PASS syscall
+[fpregs] PASS all cases
+[schedtest] PASS short sleeps
+[schedtest] PASS thread 0 wake
+[xfertest] PASS TransferDMAClump dstVA=
+[xfertest] PASS TransferDMAClump rollback on MapPageInProcess failure
+[xfertest] PASS TransferDMAClump rollback preserves caller PTE flags
+[xfertest] PASS ShareNetPageWithClient clientVA=
+[xfertest] PASS NetIPCConnect
+[xfertest] PASS NetIPCBindUDP
+[xfertest] PASS NetIPCSendDgram
+[xfertest] PASS NetIPCRecvDgram
+[xfertest] PASS NetIPCUDPEcho
+[xfertest] PASS NetIPCClose connID=
+[xfertest] PASS NetIPCBindTCP connID=
+[xfertest] PASS NetIPCListen
+[xfertest] PASS NetIPCClose listener
+[xfertest] PASS NetIPCTCPConnect
+[xfertest] PASS NetIPCStreamSend
+[xfertest] PASS NetIPCStreamRx connID=
+[xfertest] PASS NetIPCStreamShutdown
+[xfertest] PASS NetIPCStreamRx EOF
+[xfertest] PASS NetIPCClose stream
+[xfertest] PASS NetIPCBindTCP+Listen self
+[xfertest] PASS NetIPCAccept
+[xfertest] PASS NetIPC TCP self-accept teardown
+# These two reach example.com through QEMU's user network: they need the
+# host to be online. They stay in the default boot (decided on MAZ-276): they
+# cost nothing, and they are the only stages that cross the network device;
+# every other NetIPC stage ends inside net.elf's own stack.
+[xfertest] PASS realTcpExample
+[xfertest] PASS httpsExample
+[xfertest] PASS TransferPages rollback on MapPageInProcess failure
+[xfertest] PASS TransferPages multi-chunk rollback
+[xfertest] PASS TransferPages rollback preserves caller PTE flags
+[bwstress] PASS
+[xfertest] PASS all checks done

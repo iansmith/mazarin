@@ -5,6 +5,11 @@
 # change a PASS line it prints, change that list too.
 # NOTE: linux and rachel are launched explicitly by fs in bootSequence
 # (linux first, then rachel) before this config is read.
+#
+# Nothing launched from this file calls a paid external service. The one
+# program that does (sophie, the Anthropic API) is in
+# config/startup-external.toml, which the disk task appends to this file only
+# when the image is built with EXTERNAL=1.
 
 #[[shepherd]]
 #name = "sievetest"
@@ -32,8 +37,14 @@ path = "/slides.maz"
 name = "net"
 path = "/net.elf"
 
-# Boot-time smoke test for the MAZ-29 ownership-primitive syscalls
-# (SyscallTransferDMAClump + SyscallShareNetPageWithClient + PD_NET_OWNED_SHARED).
+# Boot-time smoke test that began with the MAZ-29 ownership-primitive syscalls
+# (SyscallTransferDMAClump + SyscallShareNetPageWithClient) and now also holds
+# the pipe2, chdir, FP-register, scheduler, NetIPC, rollback, block/wake and
+# console stages. Its hand-over stages use test-fixture-http (below) as the
+# receiving side and wait for it.
+# Two of its stages (realTcpExample, httpsExample) fetch example.com through
+# QEMU's user network. They stay in the default boot (decided on MAZ-276):
+# they are free, and they are the only stages that cross the network device.
 [[shepherd]]
 name = "xfertest"
 path = "/xfertest.maz"
@@ -64,13 +75,16 @@ name = "transferprobe"
 path = "/transferprobe.maz"
 
 # MAZ-53 boot-time smoke for mazarin/transfer Mode 2 (Share). Three shepherds:
-#   sharetest   = sender for stages 1–4 (whole-slab, sub-range, bidirectional,
-#                 multi-share); B-node for stage 5 (chained share A→B→C).
+#   sharetest   = sender for stages 1–3 (whole-slab, sub-range, multi-share);
+#                 B-node for stage 4 (chained share A→B→C).
 #   shareprobe  = consumer for all stages (reads PatternA, writes PatternB,
 #                 releases).
-#   test-fixture-http = A-node for stage 5 only: allocates a Slab, fills
-#                 PatternA, shares with sharetest (B), then verifies PatternB
-#                 after the full A→B→C round-trip.
+#   test-fixture-http = a test peer that serves two requests: for sharetest's
+#                 stage 4 it is the A-node (allocates a Slab, fills PatternA,
+#                 shares with sharetest (B), then verifies PatternB after the
+#                 full A→B→C round-trip); for xfertest it receives a
+#                 transferred and a shared page and reports what it reads
+#                 there (MAZ-277).
 # PASS = `[sharetest] all stages PASS` + `[test-fixture-http] PASS chain A→B→C`
 [[shepherd]]
 name = "test-fixture-http"
@@ -84,18 +98,10 @@ path = "/sharetest.maz"
 name = "shareprobe"
 path = "/shareprobe.maz"
 
-# MAZ-43 boot-time smoke for end-to-end HTTPS+JSON connectivity to
-# api.anthropic.com via mazarin's network stack. Asks Claude one
-# question and asserts "Washington" in the response.
-[[shepherd]]
-name = "sophie"
-path = "/sophie.maz"
-
 # MAZ-49 HTTP/1.1 + TLS protocol shepherd. Owns x509, the CA bundle, and
-# the wire framing; consumers call in via mazarin/httpclient. Phase one
-# (item 2 of the plan) boots and registers; the Do handler lands in
-# item 7. Currently coexists with sophie's fat-client TLS path; sophie's
-# refactor onto httpclient lives in MAZ-48.
+# the wire framing; consumers call in via mazarin/httpclient (xfertest's
+# httpsExample stage does). sophie does not use it yet: it has its own TLS
+# path, and its move onto httpclient is MAZ-48.
 [[shepherd]]
 name = "protocol-http"
 path = "/protocol-http.maz"

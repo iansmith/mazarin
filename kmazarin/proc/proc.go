@@ -188,6 +188,13 @@ type Shepherd struct {
 	// shepherd round trip. Zero for boot-launched shepherds (console stdio).
 	// Runtime dup3/close re-redirect maintenance is MAZ-151.
 	StdioRedirectMask uint8
+
+	// ParkedWakesApplied counts the wakes of this shepherd's threads that
+	// arrived before the thread's context was saved and were applied after
+	// the save (applyParkedWake, MAZ-204). Written with atomic adds under
+	// schedulerLock. Test-only reader: DebugMarkerParkedWakes, for xfertest's
+	// [schedtest] and [bwstress] stages.
+	ParkedWakesApplied uint64
 }
 
 // Id implements the ds.Ider interface for Shepherd.

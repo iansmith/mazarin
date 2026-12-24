@@ -3,7 +3,10 @@ package ksyscall
 import (
 	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/kmem/mapfail"
+	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
+	"sync/atomic"
 )
 
 // mazzySyscallTable holds Mazzy-specific syscall handlers.
@@ -94,19 +97,18 @@ var EpochStatusDumpFn func()
 // mazarin/sys.DumpKernelStatus.
 const DebugMarkerStatusDump = 0xDB7
 
-// DebugMarkerSetMapFailNext arms kmem.MapPageInProcessFailNext from
-// userspace — used by xfertest to exercise the TransferDMAClump rollback
-// path. v1 != 0 arms the one-shot, v1 == 0 disarms. Userspace wrapper:
-// mazarin/sys.SetMapFailInjection.
+// DebugMarkerSetMapFailNext arms the MapPageInProcess failure injection
+// (kmem/mapfail) for the calling shepherd: v1 != 0 makes its next call fail,
+// v1 == 0 disarms. Used by xfertest to exercise the TransferDMAClump rollback
+// path. Userspace wrapper: mazarin/sys.SetMapFailInjection.
 const DebugMarkerSetMapFailNext = 0xDB8
 
-// DebugMarkerSetMapFailAfter arms kmem.MapPageInProcessFailAfter from
-// userspace — sibling to DebugMarkerSetMapFailNext, but supports
-// firing on the Nth forward call rather than the very next one. v1 is
-// re-cast to int32 (sign-preserving) and stored verbatim; see
-// kmem.MapPageInProcessFailAfter for the arming convention. Used by
-// xfertest to exercise SyscallTransferPages mid-clump rollback (MAZ-37).
-// Userspace wrapper: mazarin/sys.SetMapFailAfter.
+// DebugMarkerSetMapFailAfter arms the same injection to fail the calling
+// shepherd's v1-th next call instead of the next one. v1 is read as an int32;
+// a value <= 0 disarms. There is one injection, so this replaces what
+// DebugMarkerSetMapFailNext armed, and the reverse. Used by xfertest to
+// exercise SyscallTransferPages mid-clump rollback (MAZ-37). Userspace
+// wrapper: mazarin/sys.SetMapFailAfter.
 const DebugMarkerSetMapFailAfter = 0xDB9
 
 // DebugMarkerGetPTEFlags reads the caller's L3 PTE flags for a userspace VA
@@ -151,6 +153,14 @@ const DebugMarkerHandlerCtxDrops = 0xDBD
 // handler-context drop count. Wired by kmazarin main at boot.
 var HandlerCtxDropsFn func() uint64
 
+// DebugMarkerParkedWakes returns, via the syscall's int64 return value, how
+// many wakes of the calling shepherd's threads arrived before the thread's
+// context was saved and were applied after the save (the publish-to-save
+// race of MAZ-204; see applyParkedWake). Test-only: xfertest's [schedtest]
+// and [bwstress] stages print how much it rose while they ran.
+// Userspace wrapper: mazarin/sys.ParkedWakeCount.
+const DebugMarkerParkedWakes = 0xDBE
+
 // consoleFloodTest is the DebugMarkerConsoleFlood implementation. Split
 // out of the nosplit SyscallDebugPrint dispatcher because klog.Errf
 // formats and allocates — same reason other klog-using syscall handlers
@@ -191,16 +201,21 @@ func SyscallDebugPrint(marker, v1, v2, v3, v4, v5 uint64) int64 {
 		EpochStatusDumpFn()
 		return 0
 	}
-	if marker == DebugMarkerSetMapFailNext {
-		kmem.MapPageInProcessFailNext.Store(v1 != 0)
-		return 0
-	}
-	if marker == DebugMarkerSetMapFailAfter {
-		// Round-trip uint64 -> uint32 -> int32 to preserve the bit
-		// pattern of the int32 the userspace wrapper packed in. The
-		// counter convention treats values <= 0 as "disarmed", so
-		// negative arguments are explicit disarms — same as 0.
-		kmem.MapPageInProcessFailAfter.Store(int32(uint32(v1)))
+	if marker == DebugMarkerSetMapFailNext || marker == DebugMarkerSetMapFailAfter {
+		// The injection is scoped to the shepherd that arms it. A kernel
+		// thread has no shepherd and arms nothing.
+		caller := proc.CurrentShepherd()
+		if caller == nil {
+			return -1 // EPERM
+		}
+		n := int32(uint32(v1)) // the int32 the wrapper packed in
+		if marker == DebugMarkerSetMapFailNext {
+			n = 0
+			if v1 != 0 {
+				n = 1
+			}
+		}
+		mapfail.Arm(int16(caller.PID), n)
 		return 0
 	}
 	if marker == DebugMarkerConsoleFlood {
@@ -217,6 +232,13 @@ func SyscallDebugPrint(marker, v1, v2, v3, v4, v5 uint64) int64 {
 			return 0
 		}
 		return int64(HandlerCtxDropsFn())
+	}
+	if marker == DebugMarkerParkedWakes {
+		caller := proc.CurrentShepherd()
+		if caller == nil {
+			return 0
+		}
+		return int64(atomic.LoadUint64(&caller.ParkedWakesApplied))
 	}
 	if marker == DebugMarkerGetPTEFlags {
 		// v1 = userspace VA. Walk the active page table (the caller's,

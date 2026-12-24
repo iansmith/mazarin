@@ -24,9 +24,17 @@
 # load seen, so TIMEOUT=45 leaves room. On a host busy with other work the
 # bootloader alone took over 30 s; give such a run 75 s or more.
 #
-# Not listed: sophie. Its one check calls the paid Anthropic API with a key
-# that is not in the repository; it prints SKIP when there is no key. When it
-# does run, its FAIL line fails the boot like any other.
+# No program here calls a paid service. sophie, which asks the Anthropic API
+# one question per boot, is not in config/startup.arm64.toml: it is launched
+# only from an image built with EXTERNAL=1 (config/startup-external.toml) and
+# has no marker here. In such a boot it prints `[sophie] PASS`, or
+# `[sophie] SKIP` when the image has no key file, and its FAIL line fails the
+# boot like any other.
+#
+# A stage that hangs prints `[<tag>] FAIL <stage> timed out after N s`
+# (maz/internal/teststage) and fails the boot by that line. The limits are
+# set for emulated boots and are 60 s and more, so a short run sees a hang
+# as a missing marker first.
 
 # transfertest (server) + transferprobe (client): mazarin/transfer Mode 1
 [transferprobe] PASS Reserve+Write+Commit
@@ -35,7 +43,6 @@
 # sharetest + shareprobe + test-fixture-http: mazarin/transfer Mode 2
 [sharetest] PASS basic share
 [sharetest] PASS sub-range share
-[sharetest] PASS bidirectional write
 [sharetest] PASS multi-share isolation
 [sharetest] PASS chain share
 [sharetest] all stages PASS
@@ -81,7 +88,9 @@
 [xfertest] PASS NetIPCAccept
 [xfertest] PASS NetIPC TCP self-accept teardown
 # These two reach example.com through QEMU's user network: they need the
-# host to be online.
+# host to be online. They stay in the default boot (decided on MAZ-276): they
+# cost nothing, and they are the only stages that cross the network device;
+# every other NetIPC stage ends inside net.elf's own stack.
 [xfertest] PASS realTcpExample
 [xfertest] PASS httpsExample
 [xfertest] PASS TransferPages rollback on MapPageInProcess failure

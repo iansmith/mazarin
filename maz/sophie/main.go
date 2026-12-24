@@ -8,6 +8,15 @@
 // [sophie] PASS or [sophie] FAIL on a single line, or [sophie] SKIP when the
 // disk image has no API key file.
 //
+// sophie calls a paid external service, so it is not in the default startup
+// lists. It is launched only from an image built with EXTERNAL=1 (see
+// config/startup-external.toml and site/quickstart.md).
+//
+// The whole exchange runs under one time limit (maz/internal/teststage). The
+// reads on the connection have none of their own: netConn.SetDeadline does
+// nothing, and claude.Ask sets no limit. A server that stops answering ends
+// in `[sophie] FAIL exchange timed out`.
+//
 // Future architecture (post-reorg, see MAZ-43): sophie talks to a
 // protocol-claude shepherd via uring instead of owning TLS+HTTPS+JSON
 // directly. For now sophie is a fat client because the goal is proving
@@ -19,9 +28,11 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
+	"mazzy/maz/internal/teststage"
 	"mazzy/mazarin/claude"
 	"mazzy/mazarin/fsclient"
 	"mazzy/mazarin/mazhost"
@@ -62,21 +73,38 @@ type config struct {
 	EndpointIP string `toml:"endpoint_ip"` // dig api.anthropic.com +short to refresh
 }
 
+// exchangeLimit is the limit of everything sophie does: two waits for
+// shepherds (5 s each at most), two file reads, a TCP connect (5 s at most),
+// the TLS handshake and one request. NOT measured on a full exchange: the
+// machine this limit was chosen on has no API key. Measured there under
+// software emulation (TCG): the SKIP path prints within 1 s, and xfertest's
+// HTTPS GET of example.com, the nearest thing, takes 2 to 4 s. The model's
+// answer is the part with no measurement, hence the wide margin.
+const exchangeLimit = 180 * time.Second
+
+var stages = teststage.New(tag, func(line string) { sys.UartWriteString(line) })
+
 func init() { mazhost.PinEntry(MazarinMain, nil) }
 
 //go:noinline
 func MazarinMain() {
-	sys.UartWriteString(tag + "start\n")
-	if err := run(); err != nil {
-		sys.UartWriteString(tag + "FAIL: " + err.Error() + "\n")
-	}
+	stages.Say("start")
+	stages.Run("exchange", exchangeLimit, func(st *teststage.Stage) bool {
+		if err := run(st); err != nil {
+			st.Say("FAIL: " + err.Error())
+			return false
+		}
+		return true
+	})
 	// Stay alive so kernel cleanup doesn't trip on residual state. Same
 	// pattern as xfertest's keep-alive after smoke checks.
 	sys.SetReady(true)
 	select {}
 }
 
-func run() error {
+// run does the exchange and prints its SKIP or PASS line through st. Every
+// failure is returned for the caller to print.
+func run(st *teststage.Stage) error {
 	// Wait for fs and net shepherds. sophie depends on both.
 	if err := sys.WaitForShepherdReady("fs", 5); err != nil {
 		return fmt.Errorf("fs not ready: %w", err)
@@ -97,7 +125,7 @@ func run() error {
 		// not a failed check, and boot-grade fails a boot on any FAIL line.
 		// Every other error, and a key file that is present but wrong, is
 		// still a FAIL.
-		sys.UartWriteString(tag + "SKIP: no API key file " + apiKeyPath + "\n")
+		st.Say("SKIP: no API key file " + apiKeyPath)
 		return nil
 	}
 	if err != nil {
@@ -159,11 +187,10 @@ func run() error {
 		if len(preview) > 200 {
 			preview = preview[:200] + "..."
 		}
-		sys.UartWriteString(tag + "FAIL: response missing Washington: " + preview + "\n")
-		return nil
+		return fmt.Errorf("response missing Washington: %s", preview)
 	}
 
-	sys.UartWriteString(tag + "PASS response contains Washington (len=" + sys.Itoa(int64(len(text))) + " bytes)\n")
+	st.Say("PASS response contains Washington (len=" + sys.Itoa(int64(len(text))) + " bytes)")
 	return nil
 }
 

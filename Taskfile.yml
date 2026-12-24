@@ -82,6 +82,11 @@ vars:
   QEMU_X86_64: '{{env "QEMU_X86_64" | default "/opt/homebrew/bin/qemu-system-x86_64"}}'
   OVMF: '{{env "OVMF" | default ""}}'
   DEBUG: '{{env "DEBUG" | default ""}}'
+  # EXTERNAL=1 adds the test programs that call a paid external service
+  # (config/startup-external.toml: sophie, which asks the Anthropic API one
+  # question per boot) to the startup list of the disk images. Without it no
+  # boot makes such a call. Usage: EXTERNAL=1 task all, or with a run target.
+  EXTERNAL: '{{env "EXTERNAL" | default ""}}'
 
   # Build configuration (prefixed to avoid conflicts with Go env vars)
   TARGET_GOARCH: arm64
@@ -118,6 +123,11 @@ vars:
   # Records whether this is a debug build. Every task that compiles with
   # GCFLAGS or MAZ_HOST_COMPILE_FLAGS lists it as a source; see build-mode.
   BUILD_MODE_STAMP: '{{.BUILD_DIR}}/build-mode.txt'
+  # Records whether this build launches the external test programs
+  # (EXTERNAL). The two disk tasks list it as a source; see external-mode.
+  EXTERNAL_MODE_STAMP: '{{.BUILD_DIR}}/external-mode.txt'
+  # The files that make up a disk image's startup.toml, less the per-arch one.
+  STARTUP_EXTERNAL: '{{if eq .EXTERNAL "1"}}config/startup-external.toml{{end}}'
 
   # Output files
   KMAZARIN_ELF: '{{.BUILD_DIR}}/kmazarin.elf'
@@ -268,10 +278,24 @@ tasks:
       - '{{.GO}} tool go-echo -o {{.BUILD_MODE_STAMP}} "debug={{if eq .DEBUG "1"}}1{{else}}0{{end}}"'
     silent: true
 
+  # The same for EXTERNAL: the disk tasks are checksum tasks, and their
+  # startup.toml is made of different files with and without EXTERNAL=1.
+  # Without this file, switching the variable would find the image up to date
+  # and leave sophie in it, or out of it. Its own file, not a line in
+  # build-mode.txt, so that switching it rebuilds the two images and nothing
+  # that is compiled.
+  external-mode:
+    run: once
+    desc: Record whether external test programs are launched (EXTERNAL) in build/external-mode.txt
+    deps: [build-dir]
+    cmds:
+      - '{{.GO}} tool go-echo -o {{.EXTERNAL_MODE_STAMP}} "external={{if eq .EXTERNAL "1"}}1{{else}}0{{end}}"'
+    silent: true
+
   check-env:
     run: once
     desc: Verify GO, QEMU, GOTOOLCHAIN, and tool versions
-    deps: [build-mode]
+    deps: [build-mode, external-mode]
     cmds:
       # Check GOTOOLCHAIN
       - '{{.GO}} tool go-env -check GOTOOLCHAIN=auto -msg "GOTOOLCHAIN must be ''auto''. Run: export GOTOOLCHAIN=auto"'
@@ -616,7 +640,7 @@ tasks:
 
   userspace-build-x86_64:
     desc: Build all x86_64 userspace programs (shepherds + test programs)
-    deps: [rachel:x86_64, linux:x86_64, fs:x86_64, net:x86_64, slides:amd64, mail-app:x86_64, gvisor:amd64, fti:x86_64, maildb:x86_64, mail-ui:amd64, sophie:amd64, protocol-http:amd64]
+    deps: [rachel:x86_64, linux:x86_64, fs:x86_64, net:x86_64, slides:amd64, mail-app:x86_64, gvisor:amd64, fti:x86_64, maildb:x86_64, mail-ui:amd64, forkexectest:x86_64, forkexecchild:x86_64, xfertest:amd64, transfertest:amd64, transferprobe:amd64, sharetest:amd64, shareprobe:amd64, test-fixture-http:amd64, sophie:amd64, protocol-http:amd64]
 
   # ===========================================================================
   # Disk Image
@@ -681,6 +705,8 @@ tasks:
       - '{{.PROTOCOL_HTTP_MAZ}}'
       - '{{.BUILD_DIR}}/boot-image.bin'
       - 'config/startup.arm64.toml'
+      - 'config/startup-external.toml'
+      - '{{.EXTERNAL_MODE_STAMP}}'
       - 'config/rachel.arm64.toml'
       - 'sophie/**/*'
       - 'protocol-http/**/*'
@@ -700,7 +726,9 @@ tasks:
       - '{{.GO}} tool importaudit -host {{.SHEPHERD_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ}} {{.LINUX_MAZ}} {{.SLIDES_MAZ}} {{.MAIL_MAZ}} {{.HELLOWORLD_MAZ}} {{.PREFS_MAZ}} {{.FONTSVC_MAZ}} {{.KEYMAPPER_MAZ}} {{.LINUX_UI_MAZ}} {{.FTI_MAZ}} {{.MAILDB_MAZ}} {{.MAIL_UI_MAZ}} {{.XFERTEST_MAZ}} {{.TRANSFERTEST_MAZ}} {{.TRANSFERPROBE_MAZ}} {{.SHARETEST_MAZ}} {{.SHAREPROBE_MAZ}} {{.TEST_FIXTURE_HTTP_MAZ}} {{.SOPHIE_MAZ}} {{.PROTOCOL_HTTP_MAZ}}'
       - '{{.GO}} tool importaudit -host {{.NET_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.GVISOR_MAZ}}'
       - '{{.GO}} tool go-mkdir {{.BUILD_DIR}}/disk-staging-arm64'
-      - '{{.GO}} tool go-cp config/startup.arm64.toml {{.BUILD_DIR}}/disk-staging-arm64/startup.toml'
+      # startup.toml is the per-arch list, plus config/startup-external.toml
+      # when EXTERNAL=1 (the programs that call a paid service).
+      - '{{.GO}} tool go-cat -o {{.BUILD_DIR}}/disk-staging-arm64/startup.toml config/startup.arm64.toml {{.STARTUP_EXTERNAL}}'
       - '{{.GO}} tool go-cp config/rachel.arm64.toml {{.BUILD_DIR}}/disk-staging-arm64/rachel.toml'
       - '{{.GO}} tool go-cp fonts/fonts.csv {{.FONTS_DIR}}/fonts.csv'
       # Single -dir /sophie= so mkext2 doesn't create two competing /sophie inodes;
@@ -714,7 +742,7 @@ tasks:
     # diplomat boots the kernel embedded in the ESP (/EFI/Linux/kmazarin.elf via mkesp),
     # NEVER from this ext2 disk. Staging it here was a footgun: rebuilding the disk but
     # not the ESP showed a "fresh" kernel on disk while booting the stale embedded one.
-    deps: [shepherd:x86_64, rachel:x86_64, linux:x86_64, fs:x86_64, net:x86_64, slides:amd64, mail-app:x86_64, helloworld:amd64, prefs:amd64, fontsvc:amd64, keymapper:amd64, gvisor:amd64, linux-ui:amd64, fti:x86_64, maildb:x86_64, mail-ui:amd64, forkexectest:x86_64, forkexecchild:x86_64, sophie:amd64, protocol-http:amd64, convert-boot-image]
+    deps: [shepherd:x86_64, rachel:x86_64, linux:x86_64, fs:x86_64, net:x86_64, slides:amd64, mail-app:x86_64, helloworld:amd64, prefs:amd64, fontsvc:amd64, keymapper:amd64, gvisor:amd64, linux-ui:amd64, fti:x86_64, maildb:x86_64, mail-ui:amd64, forkexectest:x86_64, forkexecchild:x86_64, xfertest:amd64, transfertest:amd64, transferprobe:amd64, sharetest:amd64, shareprobe:amd64, test-fixture-http:amd64, sophie:amd64, protocol-http:amd64, convert-boot-image]
     method: checksum
     vars:
       MKEXT2_FONTS:
@@ -738,10 +766,18 @@ tasks:
       - '{{.MAIL_UI_MAZ_AMD64}}'
       - '{{.FORKEXECTEST_AMD64_ELF}}'
       - '{{.FORKEXECCHILD_AMD64_ELF}}'
+      - '{{.XFERTEST_MAZ_AMD64}}'
+      - '{{.TRANSFERTEST_MAZ_AMD64}}'
+      - '{{.TRANSFERPROBE_MAZ_AMD64}}'
+      - '{{.SHARETEST_MAZ_AMD64}}'
+      - '{{.SHAREPROBE_MAZ_AMD64}}'
+      - '{{.TEST_FIXTURE_HTTP_MAZ_AMD64}}'
       - '{{.SOPHIE_MAZ_AMD64}}'
       - '{{.PROTOCOL_HTTP_MAZ_AMD64}}'
       - '{{.BUILD_DIR}}/boot-image.bin'
       - 'config/startup.amd64.toml'
+      - 'config/startup-external.toml'
+      - '{{.EXTERNAL_MODE_STAMP}}'
       - 'sophie/**/*'
       - 'protocol-http/**/*'
       - 'user/**/*'
@@ -752,7 +788,7 @@ tasks:
       - '{{.GO}} tool go-echo "Creating ext2 disk image for x86_64..."'
       # See disk-arm64: every .maz must load into its host.
       - '{{.GO}} tool go-echo "Auditing x86_64 .maz imports against their hosts (importaudit)..."'
-      - '{{.GO}} tool importaudit -host {{.SHEPHERD_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ_AMD64}} {{.LINUX_MAZ_AMD64}} {{.SLIDES_MAZ_AMD64}} {{.MAIL_MAZ_AMD64}} {{.HELLOWORLD_MAZ_AMD64}} {{.PREFS_MAZ_AMD64}} {{.FONTSVC_MAZ_AMD64}} {{.KEYMAPPER_MAZ_AMD64}} {{.LINUX_UI_MAZ_AMD64}} {{.FTI_MAZ_AMD64}} {{.MAILDB_MAZ_AMD64}} {{.MAIL_UI_MAZ_AMD64}} {{.SOPHIE_MAZ_AMD64}} {{.PROTOCOL_HTTP_MAZ_AMD64}}'
+      - '{{.GO}} tool importaudit -host {{.SHEPHERD_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ_AMD64}} {{.LINUX_MAZ_AMD64}} {{.SLIDES_MAZ_AMD64}} {{.MAIL_MAZ_AMD64}} {{.HELLOWORLD_MAZ_AMD64}} {{.PREFS_MAZ_AMD64}} {{.FONTSVC_MAZ_AMD64}} {{.KEYMAPPER_MAZ_AMD64}} {{.LINUX_UI_MAZ_AMD64}} {{.FTI_MAZ_AMD64}} {{.MAILDB_MAZ_AMD64}} {{.MAIL_UI_MAZ_AMD64}} {{.XFERTEST_MAZ_AMD64}} {{.TRANSFERTEST_MAZ_AMD64}} {{.TRANSFERPROBE_MAZ_AMD64}} {{.SHARETEST_MAZ_AMD64}} {{.SHAREPROBE_MAZ_AMD64}} {{.TEST_FIXTURE_HTTP_MAZ_AMD64}} {{.SOPHIE_MAZ_AMD64}} {{.PROTOCOL_HTTP_MAZ_AMD64}}'
       - '{{.GO}} tool importaudit -host {{.NET_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.GVISOR_MAZ_AMD64}}'
       # Stage amd64 binaries in a subdirectory so we don't overwrite ARM64 build artifacts
       - '{{.GO}} tool go-mkdir {{.BUILD_DIR}}/disk-staging-amd64'
@@ -774,12 +810,18 @@ tasks:
       - '{{.GO}} tool go-cp {{.MAIL_UI_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/mail-ui.maz'
       - '{{.GO}} tool go-cp {{.FORKEXECTEST_AMD64_ELF}} {{.BUILD_DIR}}/disk-staging-amd64/forkexectest.elf'
       - '{{.GO}} tool go-cp {{.FORKEXECCHILD_AMD64_ELF}} {{.BUILD_DIR}}/disk-staging-amd64/forkexecchild.elf'
+      - '{{.GO}} tool go-cp {{.XFERTEST_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/xfertest.maz'
+      - '{{.GO}} tool go-cp {{.TRANSFERTEST_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/transfertest.maz'
+      - '{{.GO}} tool go-cp {{.TRANSFERPROBE_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/transferprobe.maz'
+      - '{{.GO}} tool go-cp {{.SHARETEST_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/sharetest.maz'
+      - '{{.GO}} tool go-cp {{.SHAREPROBE_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/shareprobe.maz'
+      - '{{.GO}} tool go-cp {{.TEST_FIXTURE_HTTP_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/test-fixture-http.maz'
       - '{{.GO}} tool go-cp {{.SOPHIE_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/sophie.maz'
       - '{{.GO}} tool go-cp {{.PROTOCOL_HTTP_MAZ_AMD64}} {{.BUILD_DIR}}/disk-staging-amd64/protocol-http.maz'
-      - '{{.GO}} tool go-cp config/startup.amd64.toml {{.BUILD_DIR}}/disk-staging-amd64/startup.toml'
+      - '{{.GO}} tool go-cat -o {{.BUILD_DIR}}/disk-staging-amd64/startup.toml config/startup.amd64.toml {{.STARTUP_EXTERNAL}}'
       - '{{.GO}} tool go-cp config/rachel.amd64.toml {{.BUILD_DIR}}/disk-staging-amd64/rachel.toml'
       - '{{.GO}} tool go-cp fonts/fonts.csv {{.FONTS_DIR}}/fonts.csv'
-      - '{{.GO}} tool mkext2 -o {{.DISK_AMD64_IMAGE}} -size 512 {{.MKEXT2_FONTS}} -dir /user=./user -dir /data=./data -dir /sophie=./sophie -dir /protocol-http=./protocol-http {{.BUILD_DIR}}/disk-staging-amd64/shepherd.elf {{.BUILD_DIR}}/disk-staging-amd64/rachel.maz {{.BUILD_DIR}}/disk-staging-amd64/linux.maz {{.BUILD_DIR}}/disk-staging-amd64/fs.elf {{.BUILD_DIR}}/disk-staging-amd64/net.elf {{.BUILD_DIR}}/disk-staging-amd64/slides.maz {{.BUILD_DIR}}/disk-staging-amd64/mail.maz {{.BUILD_DIR}}/disk-staging-amd64/helloworld.maz {{.BUILD_DIR}}/disk-staging-amd64/prefs.maz {{.BUILD_DIR}}/disk-staging-amd64/fontsvc.maz {{.BUILD_DIR}}/disk-staging-amd64/keymapper.maz {{.BUILD_DIR}}/disk-staging-amd64/gvisor.maz {{.BUILD_DIR}}/disk-staging-amd64/linux-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/fti.maz {{.BUILD_DIR}}/disk-staging-amd64/maildb.maz {{.BUILD_DIR}}/disk-staging-amd64/mail-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/forkexectest.elf {{.BUILD_DIR}}/disk-staging-amd64/forkexecchild.elf {{.BUILD_DIR}}/disk-staging-amd64/sophie.maz {{.BUILD_DIR}}/disk-staging-amd64/protocol-http.maz {{.BUILD_DIR}}/disk-staging-amd64/startup.toml {{.BUILD_DIR}}/disk-staging-amd64/rachel.toml {{.BUILD_DIR}}/boot-image.bin'
+      - '{{.GO}} tool mkext2 -o {{.DISK_AMD64_IMAGE}} -size 512 {{.MKEXT2_FONTS}} -dir /user=./user -dir /data=./data -dir /sophie=./sophie -dir /protocol-http=./protocol-http {{.BUILD_DIR}}/disk-staging-amd64/shepherd.elf {{.BUILD_DIR}}/disk-staging-amd64/rachel.maz {{.BUILD_DIR}}/disk-staging-amd64/linux.maz {{.BUILD_DIR}}/disk-staging-amd64/fs.elf {{.BUILD_DIR}}/disk-staging-amd64/net.elf {{.BUILD_DIR}}/disk-staging-amd64/slides.maz {{.BUILD_DIR}}/disk-staging-amd64/mail.maz {{.BUILD_DIR}}/disk-staging-amd64/helloworld.maz {{.BUILD_DIR}}/disk-staging-amd64/prefs.maz {{.BUILD_DIR}}/disk-staging-amd64/fontsvc.maz {{.BUILD_DIR}}/disk-staging-amd64/keymapper.maz {{.BUILD_DIR}}/disk-staging-amd64/gvisor.maz {{.BUILD_DIR}}/disk-staging-amd64/linux-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/fti.maz {{.BUILD_DIR}}/disk-staging-amd64/maildb.maz {{.BUILD_DIR}}/disk-staging-amd64/mail-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/forkexectest.elf {{.BUILD_DIR}}/disk-staging-amd64/forkexecchild.elf {{.BUILD_DIR}}/disk-staging-amd64/xfertest.maz {{.BUILD_DIR}}/disk-staging-amd64/transfertest.maz {{.BUILD_DIR}}/disk-staging-amd64/transferprobe.maz {{.BUILD_DIR}}/disk-staging-amd64/sharetest.maz {{.BUILD_DIR}}/disk-staging-amd64/shareprobe.maz {{.BUILD_DIR}}/disk-staging-amd64/test-fixture-http.maz {{.BUILD_DIR}}/disk-staging-amd64/sophie.maz {{.BUILD_DIR}}/disk-staging-amd64/protocol-http.maz {{.BUILD_DIR}}/disk-staging-amd64/startup.toml {{.BUILD_DIR}}/disk-staging-amd64/rachel.toml {{.BUILD_DIR}}/boot-image.bin'
       - '{{.GO}} tool go-echo "x86_64 disk image created at {{.DISK_AMD64_IMAGE}}"'
 
   # ===========================================================================
@@ -933,7 +975,7 @@ tasks:
       - '{{.GO}} tool go-echo "=================================================================="'
 
   run-x86_64:
-    desc: "Run x86_64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; TIMEOUT=100 for a full grade, which fails today: fork/exec is ENOSYS on amd64, MAZ-157)"
+    desc: "Run x86_64 diplomat+kmazarin in QEMU, then grade the boot tests (TIMEOUT=N for timeout, default=5s; about TIMEOUT=300 for a full grade under emulation, which fails today: see config/boot-markers.amd64.txt)"
     deps: [diplomat:esp-x86_64-kmazarin, disk-x86_64]
     vars:
       TIMEOUT: '{{.TIMEOUT | default "5"}}'
@@ -953,8 +995,8 @@ tasks:
       - '{{.GO}} tool go-echo "Log file: {{.LOG_FILE}}"'
       # Last: grade the boot. Exits non-zero when a marker of the list is
       # missing from the serial log, a line holds the word FAIL, or a line
-      # reports a crash. The full list needs TIMEOUT=100; a shorter run fails
-      # with missing markers.
+      # reports a crash. The full list needs about TIMEOUT=300 under
+      # emulation; a shorter run fails with missing markers.
       - task: grade-boot
         vars: {MARKERS: config/boot-markers.amd64.txt, LOG_FILE: '{{.LOG_FILE}}', TIMEOUT: '{{.TIMEOUT}}'}
 
@@ -1063,12 +1105,12 @@ tasks:
     deps: [check-env, 'kmazarin:arm64']
     cmds:
       - '{{.GO}} tool go-echo "Running tests..."'
-      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/ ./cmd/mazgo-toolexec/'
+      - '{{.GO}} test -v ./shared/... ./mazarin/transfer/... ./mazarin/httpclient/... ./maz/protocol-http/internal/... ./maz/linux/internal/... ./maz/internal/... ./mazarin/sys/ ./cmd/boot-grade/ ./cmd/go-sleep/ ./cmd/mazgo-toolexec/'
       # Every package under kmazarin/ that has _test.go files, whole: no -run
       # filter. kmazarin/testpkgs fails this task when a package with tests is
       # missing from this line (MAZ-254), so add a new one here. './kmazarin/...'
       # cannot replace the list: most kernel packages do not build for the host.
-      - '{{.GO}} test -v ./kmazarin/ds/ ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./kmazarin/proc/... ./kmazarin/testpkgs/ ./kmazarin/util/ ./kmazarin/vfork/'
+      - '{{.GO}} test -v ./kmazarin/ds/ ./kmazarin/kmem/mapfail/ ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./kmazarin/proc/... ./kmazarin/testpkgs/ ./kmazarin/util/ ./kmazarin/vfork/'
       # mazlink/mazdl contract tests; they need bin/mazlink, so they are their
       # own task with the tool builds as deps (MAZ-257).
       - task: mazarin:mazdl-test
