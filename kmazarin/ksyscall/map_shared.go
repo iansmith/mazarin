@@ -72,7 +72,7 @@ func SyscallShareNetPageWithClient(arg0, arg1, arg2, _, _, _ uint64) int64 {
 
 	clientVA := bumpAllocForShepherd(clientShepherd, uint64(kmem.PageSize))
 	if clientVA == 0 {
-		unrefShared(desc, sharedFlags)
+		kmem.UnrefSharedPage(desc, sharedFlags)
 		return -12 // ENOMEM
 	}
 
@@ -80,19 +80,11 @@ func SyscallShareNetPageWithClient(arg0, arg1, arg2, _, _, _ uint64) int64 {
 
 	if !kmem.MapPageInProcess(clientSID, uintptr(clientVA), pa, elfFlags) {
 		clientShepherd.Spans.Remove(clientVA, uint64(kmem.PageSize))
-		unrefShared(desc, sharedFlags)
+		kmem.UnrefSharedPage(desc, sharedFlags)
 		return -12 // ENOMEM
 	}
 
 	return int64(clientVA)
-}
-
-// unrefShared rolls back the RefCount bump + flag set performed at the start
-// of a share path when a subsequent step fails. The flags are only cleared
-// once the page is no longer shared (RefCount back to 1, the owner's own
-// mapping). Delegates to the locked kmem cluster (MAZ-15).
-func unrefShared(desc *kmem.PageDescriptor, flags uint8) {
-	kmem.UnrefSharedPage(desc, flags)
 }
 
 // SyscallSharePagesWithTarget maps a range of the caller's pages into a target
@@ -150,7 +142,7 @@ func SyscallSharePagesWithTarget(arg0, arg1, arg2, _, _, _ uint64) int64 {
 				callerVA+uintptr(j)*kmem.PageSize, callerShepherd.PageTableL0PA)
 			rollPA = rollPA &^ (kmem.PageSize - 1)
 			if d := kmem.GetPageDescriptor(rollPA); d != nil {
-				unrefShared(d, kmem.PD_SHARED)
+				kmem.UnrefSharedPage(d, kmem.PD_SHARED)
 			}
 		}
 	}
@@ -180,7 +172,7 @@ func SyscallSharePagesWithTarget(arg0, arg1, arg2, _, _, _ uint64) int64 {
 
 		dstVA := uintptr(targetVABase) + uintptr(i)*kmem.PageSize
 		if !kmem.MapPageInProcess(targetSID, dstVA, pa, 0) {
-			unrefShared(desc, kmem.PD_SHARED)
+			kmem.UnrefSharedPage(desc, kmem.PD_SHARED)
 			rollbackShare(i)
 			return -12 // ENOMEM
 		}
@@ -341,7 +333,7 @@ func SyscallUnshareFromTarget(arg0, arg1, arg2, arg3, _, _ uint64) int64 {
 		rolled = append(rolled, snap)
 
 		// Decrement RefCount; clear PD_SHARED if dropping to owner-only.
-		unrefShared(desc, kmem.PD_SHARED)
+		kmem.UnrefSharedPage(desc, kmem.PD_SHARED)
 	}
 
 	return 0
