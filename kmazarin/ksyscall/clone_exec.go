@@ -220,15 +220,8 @@ func DoCloneExecWork(req *proc.CloneExecRequest) int64 {
 	allocateUringIPCRing(p, 0)
 	registerUringID(uringID, int16(p.PID))
 
-	// Register kernel-allocated VA ranges so CleanupShepherdPages reclaims
-	// the ELF segments + stack on the child's death. The framebuffer and the
-	// constraint pages are intentionally NOT added — both are system-lifetime
-	// shared resources mapped into every shepherd from a single global PA, so
-	// Phase 1 must never releasePageByPA them (the first shepherd to die would
-	// free the shared pages; later deaths would underflow). Phase 2 still unmaps
-	// their PTEs from the dying shepherd. (MAZ-127: this child is the first
-	// shepherd that actually dies, which is why the latent framebuffer
-	// double-free surfaced here — see runshepherd.go for the full note.)
+	// Register the ELF and stack VA ranges in Spans. The framebuffer and
+	// constraint pages are not added; see runshepherd.go.
 	for j := 0; j < loadedProc.SegmentCount; j++ {
 		p.Spans.Add(loadedProc.SegmentSpans[j].VA, loadedProc.SegmentSpans[j].Size)
 	}

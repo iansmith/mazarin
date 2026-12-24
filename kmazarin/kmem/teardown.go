@@ -11,8 +11,7 @@
 // teardown gap, marked TODO(MAZ-108)).
 //
 // FreeProcessPageTable is that inverse. It reuses walkAndFreePageTablePages
-// (the deferred-cleanup walk already used by CleanupShepherdPages) in its
-// teardown mode (freeLeaves=true, teardown=true), which:
+// (the walk CleanupShepherdPages uses), which:
 //   - frees all intermediate L1/L2/L3 tables + the L0 root, force-unpinning
 //     PT pages first (worker-built process PT pages get auto-pinned as
 //     PageKernelPT — see releasePTPage),
@@ -57,13 +56,11 @@ func FreeProcessPageTable(l0PA uintptr) {
 		SwitchTTBR0WithASID(kernelL0PA, 0)
 	}
 
-	// freeLeaves=true, teardown=true: there is no Spans list for a partially-
-	// initialized process, so the page-table walk itself enumerates every mapped
-	// frame — ELF segments, user stack, and the on-demand L1/L2/L3 tables — plus
-	// the L0 root. teardown=true force-unpins the auto-pinned PT pages so they
-	// reclaim, while leaf handling stays refcount-aware and skips PD_PINNED /
-	// unowned frames (framebuffer + constraint shared block). This single call
-	// therefore reclaims the whole partial address space without a separate
-	// per-segment undo handle.
-	walkAndFreePageTablePages(l0PA, true, true)
+	// The page-table walk enumerates every mapped frame (ELF segments, user
+	// stack, on-demand L1/L2/L3 tables) plus the L0 root. It force-unpins the
+	// auto-pinned PT pages so they reclaim, while leaf handling stays
+	// refcount-aware and skips PD_PINNED / unowned frames (framebuffer +
+	// constraint shared block). This single call therefore reclaims the whole
+	// partial address space without a separate per-segment undo handle.
+	walkAndFreePageTablePages(l0PA)
 }

@@ -214,8 +214,7 @@ func DoRunShepherdWork(req *RunShepherdWorkRequest) int64 {
 	CreateUserspaceThread(loadedProc.EntryPoint, loadedProc.StackTop, processL0PA)
 
 	// Cache symbol table, highest VA, filename, allocate IPC uring ring, and
-	// register all kernel-allocated VA ranges in Spans so CleanupShepherdPages
-	// Phase 1 correctly reclaims ELF, stack, framebuffer, and constraint pages.
+	// register the ELF and stack VA ranges in Spans.
 	proc.Shepherds.ForEach(func(p *proc.Shepherd) bool {
 		if p.PageTableL0PA != processL0PA {
 			return true // keep iterating
@@ -235,18 +234,9 @@ func DoRunShepherdWork(req *RunShepherdWorkRequest) int64 {
 			p.Spans.Add(loadedProc.SegmentSpans[j].VA, loadedProc.SegmentSpans[j].Size)
 		}
 		p.Spans.Add(loadedProc.StackBase, 64*1024)
-		// UserFramebufferVA and UserConstraintPagesVA are intentionally NOT added
-		// to Spans. Both are system-lifetime shared resources mapped into EVERY
-		// shepherd from a single global PA (the framebuffer via device-page maps,
-		// the constraint block read-only). CleanupShepherdPages Phase 1 must never
-		// releasePageByPA them: the first shepherd to die would free the shared
-		// pages (dropping refcount to 0 and clearing the descriptor), and every
-		// later shepherd death would underflow on the already-freed pages. Phase 2
-		// still unmaps both ranges' PTEs from the dying shepherd's page table. The
-		// constraint block is additionally protected by PD_PINNED; the framebuffer
-		// is device memory whose descriptors are not pinned, so exclusion here is
-		// the sole guard. (MAZ-127: forkexectest was the first thing to make a
-		// shepherd die, exposing this latent framebuffer double-free.)
+		// UserFramebufferVA and UserConstraintPagesVA are not added to Spans.
+		// Both are global system-lifetime pages mapped into every shepherd;
+		// the teardown walk never releases them (RefCount<=0 or PD_PINNED).
 
 		return false // stop iteration — found our shepherd
 	})

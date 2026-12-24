@@ -2288,7 +2288,7 @@ func threadExitImpl(sf *SchedulerFunc) uintptr {
 // morestack-in-critical-section that re-opens preemption and deadlocks the timer
 // top-half against schedulerLock. Instead the death path records L0PA here (O(1),
 // under the lock) and the actual reclamation runs later on thread 0's growable,
-// lockless idle-loop stack via CleanupShepherdPages(freeLeaves=true).
+// lockless idle-loop stack via CleanupShepherdPages.
 //
 // NeedsAck distinguishes the two drain triggers:
 //   - NeedsAck=true: the dying shepherd had in-flight delegate DMA as CALLER, so
@@ -2343,10 +2343,8 @@ func CompleteDeferredCleanup(deadSID int16) {
 		}
 		// Safety net: reclaim any delegate call entries that SyscallReply didn't clear.
 		ksyscall.CleanupRemainingDelegateCallsForCaller(deadSID)
-		// Free all the dead shepherd's pages. freeLeaves=true causes Phase 2 to
-		// walk L3 entries and free leaf pages (Spans is empty in deferred path).
-		var emptySpans proc.LockedSpanGroup
-		kmem.CleanupShepherdPages(e.SID, &emptySpans, e.L0PA, true)
+		// Free all the dead shepherd's pages.
+		kmem.CleanupShepherdPages(e.SID, e.L0PA)
 		e.InUse = false
 		return
 	}
@@ -2389,10 +2387,8 @@ func DrainDeferredCleanups() {
 		if !found {
 			return
 		}
-		// Reclaim outside the lock (growable stack). Spans is empty: freeLeaves=true
-		// walks the page table and frees every leaf + PT page.
-		var emptySpans proc.LockedSpanGroup
-		kmem.CleanupShepherdPages(sid, &emptySpans, l0PA, true)
+		// Reclaim outside the lock (growable stack).
+		kmem.CleanupShepherdPages(sid, l0PA)
 	}
 }
 
@@ -2406,8 +2402,7 @@ func FlushAllDeferredCleanups() {
 			continue
 		}
 		ksyscall.CleanupRemainingDelegateCallsForCaller(int16(e.SID))
-		var emptySpans proc.LockedSpanGroup
-		kmem.CleanupShepherdPages(e.SID, &emptySpans, e.L0PA, true)
+		kmem.CleanupShepherdPages(e.SID, e.L0PA)
 		e.InUse = false
 	}
 }
@@ -2603,7 +2598,7 @@ func terminateShepherdImpl(sf *SchedulerFunc, pid ShepherdId, status int64, defe
 // enabling aggressive ASID reuse to expose bugs.
 //
 // When deferPages is true (two-phase death protocol), page cleanup is deferred:
-// L0PA and Spans are saved into a DeferredCleanupEntry and CleanupShepherdPages
+// L0PA is saved into a DeferredCleanupEntry and CleanupShepherdPages
 // is skipped. The linux shepherd will ACK via SysDeathAck to trigger cleanup.
 //
 //go:nosplit
@@ -2624,7 +2619,7 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 	ksyscall.CleanupShepherdDMAClumps(shepherd)
 
 	// Read l0PA BEFORE Release zeros the shepherd struct.
-	// CleanupShepherdPages needs these to walk the page tables.
+	// CleanupShepherdPages needs it to walk the page tables.
 	l0PA := shepherd.PageTableL0PA
 
 	// Defer ALL page reclamation off this schedulerLock critical section (see
@@ -2646,10 +2641,7 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 		// this deferral change exists to avoid. Bump a non-yielding atomic counter;
 		// DrainDeferredCleanups emits it off-lock.
 		atomic.AddUint32(&deferredRingFullCount, 1)
-		// Use the live &shepherd.Spans pointer (NOT a stack-local LockedSpanGroup —
-		// that struct is ~24KB and would blow this nosplit function's 792-byte stack
-		// budget). freeLeaves=true reclaims everything via the page-table walk anyway.
-		kmem.CleanupShepherdPages(pid, &shepherd.Spans, l0PA, true)
+		kmem.CleanupShepherdPages(pid, l0PA)
 	}
 
 	// A shepherd that dies with the test-only map failure injection armed
