@@ -131,8 +131,8 @@ too short for the boot tests to finish, so a 5-second run always
 grades as failed; use `TIMEOUT=45` with `run-arm64-hvf` (more on a
 busy host) for a real grade. `run-arm64` and `run-x86_64` emulate the
 CPU and need far longer. Measured on a Linux host that emulates both,
-with five boots running at once: the last ARM64 test line came 130 to
-155 s after QEMU started and the last x86_64 one after about 210 s, so
+with five boots running at once: the last ARM64 test line came 105 to
+155 s after QEMU started and the last x86_64 one after 180 to 210 s, so
 `TIMEOUT=240` and `TIMEOUT=300`. (`TIMEOUT=100` was enough for
 `run-x86_64` on a Mac when the x86_64 image held one test program; it
 now holds the same ones as ARM64, and that has not been timed on a Mac.)

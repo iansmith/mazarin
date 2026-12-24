@@ -35,7 +35,7 @@
 #     was first run on x86_64 (MAZ-277); `[fpregs] PASS all cases` is then
 #     missing too.
 #
-# How long to boot: under TCG xfertest's last line came about 210 s after
+# How long to boot: under TCG xfertest's last line came 180 to 210 s after
 # QEMU started (measured 2026-12-24 on a Linux host with five boots at once).
 # TIMEOUT=100, which was enough when forkexectest was the only program, no
 # longer is; give an emulated run 300 s.
