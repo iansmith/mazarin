@@ -293,7 +293,8 @@ var (
 
 // reclaimFlushCompletions frees control-queue used-ring entries left behind
 // by previous fire-and-forget flushes. Returns true when none remain.
-// REQUIRES gpuLock held. Runs with IRQs enabled — the whole point of MAZ-173.
+// REQUIRES gpuLock held. Does not mask IRQs itself (MAZ-173); in a syscall
+// they are already masked.
 //
 // It must run before anything reuses the static flush buffers above, and
 // before any response-checked command (virtioGPUSendCommand) pops the used
@@ -623,9 +624,9 @@ func virtioGPUFlush(x, y, width, height uint32) {
 
 // virtioGPUTransferAndFlush batches TRANSFER_TO_HOST_2D + RESOURCE_FLUSH
 // into a single virtqueue submission. Both descriptor chains are added to the
-// available ring before notifying the device, and we poll once for both
-// completions. This eliminates one notify + poll round-trip compared to
-// calling virtioGPUTransferToHost + virtioGPUFlush separately.
+// available ring before one notify, and the function returns without waiting
+// (MAZ-173): the completions are reclaimed at the next control-queue
+// submission.
 //
 //go:nosplit
 func virtioGPUTransferAndFlush(x, y, width, height uint32) {
@@ -706,7 +707,7 @@ func virtioGPUTransferAndFlush(x, y, width, height uint32) {
 	fCmdPtr.Flags |= virtio.VIRTQ_DESC_F_NEXT
 	fCmdPtr.Next = fRespIdx
 
-	// --- Add both chains to available ring, one notify, poll for both ---
+	// --- Add both chains to available ring, one notify ---
 	virtio.VirtqueueAddToAvailable(vq, tCmdIdx)
 	virtio.VirtqueueAddToAvailable(vq, fCmdIdx)
 

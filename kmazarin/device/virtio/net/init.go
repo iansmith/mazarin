@@ -23,12 +23,6 @@ const (
 	// = 3340 bytes); RX and TX therefore get a page each. Mirrors the block driver.
 	netQueueSize = 128
 
-	// netSidecarSlotSize is the per-slot byte size of the VirtIONetHdr sidecar
-	// pool. VirtIONetHdr is 12 bytes; 16-byte slots keep each slot 4-byte
-	// aligned with modest headroom. The pool is initialized here but unused
-	// until the TX/RX paths land (MAZ-20/22).
-	netSidecarSlotSize = 16
-
 	// netMMIOBase is the fallback PCI MMIO window for BAR reprogramming, used
 	// by FindAndMapBARs only if QEMU left a BAR unassigned or above 4GB (rare
 	// on q35/virt). Offset 0x500000 keeps it clear of gpu (+0), input
@@ -40,9 +34,9 @@ const (
 var virtioNetDevice VirtIONetDevice
 
 // Init discovers the VirtIO network device on the PCI bus and brings it up:
-// PCI BAR mapping, feature handshake, RX + TX queue setup, sidecar pool, and
-// DRIVER_OK. The caller wires the interrupt afterwards. Returns true on
-// success, false if no device was found or initialization failed.
+// PCI BAR mapping, feature handshake, RX + TX queue setup, and DRIVER_OK.
+// The caller wires the interrupt afterwards. Returns true on success, false
+// if no device was found or initialization failed.
 func Init() bool {
 	dev := &virtioNetDevice
 
@@ -180,12 +174,6 @@ func virtioNetInit(dev *VirtIONetDevice) bool {
 	txPageVA := txPagePA + constants.KernelVAOffset
 	if !dev.TxEng.Init(&dev.PCIDevice, 1, netQueueSize, txPagePA, txPageVA, 0, msixVec) {
 		klog.Errf("[VirtIO Net] ERROR: failed to init TX engine\n")
-		return false
-	}
-
-	// Sidecar pool for per-packet VirtIONetHdr slots (unused until MAZ-20/22).
-	if !dev.Sidecars.Init(netSidecarSlotSize) {
-		klog.Errf("[VirtIO Net] ERROR: failed to init sidecar pool\n")
 		return false
 	}
 

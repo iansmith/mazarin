@@ -23,10 +23,9 @@ func initGICv2mSPIBase() {
 		klog.Errf("[MSI-X] ERROR: Failed to map GICv2m: %v\n", err)
 		return
 	}
-	gicv2mBase = 0xFFFFFFFF00000000 + GICV2M_PHYS
+	gicv2mBase = constants.KernelVAOffset + GICV2M_PHYS
 	typer := asm.MmioRead32(gicv2mBase + GICV2M_TYPER)
 	spiBase := (typer >> 16) & 0x3FF
-	_ = typer & 0x3FF // spiCount — used only for validation
 	nextMSIXSPI = spiBase
 }
 
@@ -123,17 +122,6 @@ func configureMSIX(bus, slot, funcNum uint8) uint32 {
 	enableOnly := (uint32(msgCtrl) | (1 << 15)) &^ (1 << 14) // enable=1, function mask=0
 	pci.ConfigWrite32(bus, slot, funcNum, msixCapPtr, low16|(enableOnly<<16))
 
-	// Verify MSI-X is actually enabled in PCI config
-	finalMsgCtrl := pci.ConfigRead32(bus, slot, funcNum, msixCapPtr)
-	finalCtrl := uint16(finalMsgCtrl >> 16)
-	msixEnabled := (finalCtrl & (1 << 15)) != 0
-	funcMasked := (finalCtrl & (1 << 14)) != 0
-	readAddr := asm.MmioRead32(tableBase + MSIX_ENTRY_ADDR_LO)
-	readDataFinal := asm.MmioRead32(tableBase + MSIX_ENTRY_DATA)
-	_ = msixEnabled
-	_ = funcMasked
-	_ = readAddr
-	_ = readDataFinal
 	return gicIRQ
 }
 

@@ -2,7 +2,7 @@
 //
 // A SidecarPool manages a single 4KB Device-nGnRnE page divided into fixed-size
 // slots. Each slot holds protocol headers and status bytes for VirtIO I/O requests
-// (e.g., VirtIOBlockReq + status for block, VirtIONetHdr for net).
+// (e.g., VirtIOBlockReq + status for block).
 //
 // Device-nGnRnE memory requires no cache management — the device sees writes
 // immediately and the CPU sees device writes immediately. This avoids

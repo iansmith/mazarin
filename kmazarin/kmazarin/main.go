@@ -313,11 +313,10 @@ func EnableTimerIRQ() {
 	enableTimerAtController()
 }
 
-// testDeviceDiscovery tests the DTB-based device discovery system
-// This is a temporary test function to verify DTB parsing and device matching
-func testDeviceDiscovery() {
-	// NOTE: Drivers are already registered in EarlyInit()
-
+// discoverDevices initializes the devices named in the DTB, starts kernel time
+// from the clock and wires the device interrupts. EarlyInit registered the
+// drivers.
+func discoverDevices() {
 	// Use safe FDT copy if available (protects against framebuffer overwrite),
 	// otherwise fall back to the original location.
 	var dtbAddr uintptr
@@ -330,13 +329,10 @@ func testDeviceDiscovery() {
 		}
 		dtbAddr = dtbVirtAddr(dtbPhysAddr)
 	}
-	// Register all device drivers BEFORE discovering devices
-	device.RegisterAllDrivers()
-
 	// Parse DTB and discover devices
 	err := device.InitFromDTB(dtbAddr)
 	if err != nil {
-		klog.Fatalf("DTB PARSE FAIL\n", "[DeviceTest] DTB parse error: %v\n", err)
+		klog.Fatalf("DTB PARSE FAIL\n", "[Devices] DTB parse error: %v\n", err)
 		return
 	}
 
@@ -346,7 +342,7 @@ func testDeviceDiscovery() {
 
 	// Wire up interrupts now that interrupt controller is discovered
 	if err := device.WireInterrupts(); err != nil {
-		klog.Fatalf("WIRE IRQ FAIL\n", "[DeviceTest] ERROR wiring interrupts: %v\n", err)
+		klog.Fatalf("WIRE IRQ FAIL\n", "[Devices] ERROR wiring interrupts: %v\n", err)
 	} else {
 		// Set up UART soft IRQ hook for userspace serial RX, and
 		// register the interrupt-driven TX path (QueueByte → txBuf → top-half drain).
@@ -444,10 +440,8 @@ func initVirtIOInputDevices() {
 		}
 
 		// Wire hardware interrupt controller for real IRQs.
-		// ARM64 uses PCI INTx (GIC SPIs 35-38),
-		// AMD64 uses MSI-X (LAPIC vectors). On AMD64, MSI-X bypasses the IOAPIC
-		// entirely — the device writes directly to the LAPIC, so we only need
-		// to register a no-op handler with kirq (in case DispatchIRQ is called).
+		// ARM64 uses PCI INTx (GIC SPIs 35-38). AMD64 uses MSI-X, which
+		// writes directly to the LAPIC, so enableDeviceIRQ does nothing there.
 		enableDeviceIRQ(irqNum, dev.ISRBase)
 	}
 
@@ -541,9 +535,9 @@ func simpleMain() {
 	// Configure SYSCALL MSRs for userspace (x86_64 only; no-op on ARM64)
 	SetupSyscallMSRs()
 
-	// Test DTB-based device discovery BEFORE unmapping Cardinal
+	// Discover DTB devices BEFORE unmapping Cardinal
 	// (DTB is at 0x40000000 in Cardinal's memory region)
-	testDeviceDiscovery()
+	discoverDevices()
 
 	// Discover platform timer frequency and compute tick thresholds.
 	// Uses the frequency from ktimer.Init().
@@ -554,12 +548,9 @@ func simpleMain() {
 	initInterruptController()
 
 	// Initialize VirtIO Input devices (keyboard, mouse).
-	// This also initializes the platform interrupt infrastructure (GICv2m SPI
-	// allocator on ARM64) needed for MSI-X configuration of any PCI device.
 	initVirtIOInputDevices()
 
-	// Initialize VirtIO block device. For PCI transport, Init() determines
-	// the INTx GIC IRQ from the PCI interrupt pin routing (no MSI-X).
+	// Initialize VirtIO block device. Init() configures MSI-X for it.
 	if !block.Init() {
 		klog.Errf("[Main] VirtIO Block init failed (no device found?)\n")
 	} else {

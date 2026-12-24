@@ -178,10 +178,3 @@ func (e *Engine) PopUsedNoFree() CompletionInfo {
 		UsedLen: usedLen,
 	}
 }
-
-// InFlight returns the number of in-flight descriptor slots.
-//
-//go:nosplit
-func (e *Engine) InFlight() int {
-	return int(e.VQ.QueueSize - e.VQ.NumFree)
-}

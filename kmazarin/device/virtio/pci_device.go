@@ -311,19 +311,3 @@ func (d *PCIDevice) ReadDeviceConfig64(offset uintptr) uint64 {
 	high := asm.MmioRead32(d.DeviceConfigBase + offset + 4)
 	return uint64(low) | (uint64(high) << 32)
 }
-
-// ReadISRStatus reads and clears the ISR status register.
-// Used by INTx interrupt handlers to acknowledge the interrupt.
-//
-//go:nosplit
-func (d *PCIDevice) ReadISRStatus() uint8 {
-	if d.ISRBase == 0 {
-		return 0
-	}
-	return asm.MmioRead8(d.ISRBase)
-}
-
-// LogDevice is a no-op retained for API compatibility.
-func (d *PCIDevice) LogDevice(tag string) {
-}
-

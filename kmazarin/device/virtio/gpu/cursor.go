@@ -310,11 +310,8 @@ func SetActiveCursor(cursorID int32) bool {
 	// keeping it from submitting through this state mid-rewrite. The masked
 	// poll below is bounded and runs only on the rare cursor-shape change.
 	//
-	// ORDERING: the lock is acquired BEFORE masking. Other gpuLock holders
-	// now hold it preemptible (IRQs on), so spinning on the lock with IRQs
-	// masked would hang forever if the holder was preempted — the MAZ-146
-	// hazard class. Lock first (preemptible spin), mask after; restore
-	// before release (LIFO).
+	// ORDERING: lock first, then mask; restore before release (LIFO). The
+	// syscall that calls this already runs with IRQs masked (see lockGPU).
 	//
 	// SMP CAVEAT (MAZ-142): masking DAIF silences only THIS core. The sync
 	// holds today because the machine runs one CPU and the tablet SPI is
