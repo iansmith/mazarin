@@ -150,18 +150,6 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 		// unrelated child this dead exec's table (review finding, MAZ-156).
 		h.dropAbandonedPendingFDT(reservedPID)
 	} else {
-		// MAZ-156 forensics: one line per successful exec — the mask the
-		// kernel stored, the reservation, and whether the child consumed its
-		// pending table before we got here (both orders are correct for
-		// vfork; this is the soak's verification probe for the exec family).
-		// One h.mu snapshot for both fields.
-		h.mu.Lock()
-		pendingPrimed := h.pendingChildFDTs[int16(ret)] != nil
-		childShepExists := h.shepherds[int16(ret)] != nil
-		h.mu.Unlock()
-		fmt.Printf("[lin:execve] sid=%d ret=%d mask=%#x reserved=%d pendingPrimed=%v childShepExists=%v\n",
-			req.CallerPID, ret, stdioMask, reservedPID, pendingPrimed, childShepExists)
-
 		if reservedPID != 0 && int16(ret) != reservedPID {
 			// The kernel returned a DIFFERENT pid than it reserved — should
 			// be impossible (createCloneExecThreadImpl adopts the reservation
@@ -179,6 +167,9 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 			// path with redirected stdio — or the impossible-case fallback
 			// above. The tripwire fires if a racing child already consumed a
 			// FRESH table here.
+			h.mu.Lock()
+			childShepExists := h.shepherds[int16(ret)] != nil
+			h.mu.Unlock()
 			if childShepExists {
 				fmt.Printf("[lin:execve] WARN exec child sid=%d raced post-SVC setup (fresh table)\n", ret)
 			}

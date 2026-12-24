@@ -124,7 +124,7 @@ func TestCopy_FreeFDInChildDoesNotAffectParent(t *testing.T) {
 // read blocks forever even after parent closes its own write-end.
 func TestErrpipeCloseContract(t *testing.T) {
 	parent := New()
-	rEnd, wEnd := pipe.New(pipe.OCLOEXEC)
+	rEnd, wEnd := pipe.New(0)
 	// Pipe read-end is NOT cloexec (parent keeps it to read exec-status).
 	parent.Put(3, &Entry{Kind: KindPipeRead, Pipe: rEnd, Cloexec: false})
 	// Pipe write-end IS cloexec: must close at exec.

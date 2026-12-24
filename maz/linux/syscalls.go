@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,14 +17,6 @@ import (
 	"mazzy/shared/ipc"
 	"mazzy/shared/sysid"
 )
-
-// isZapPath returns true for bleve scorch *.zap segment files.
-// Diagnostic-only: gates the [lin:openat .zap] traces so we can
-// compare resolved paths between create and reopen of the same
-// segment (path-resolution-divergence hypothesis).
-func isZapPath(p string) bool {
-	return strings.HasSuffix(p, ".zap")
-}
 
 // syscallHandler processes delegated file syscalls for the linux shepherd.
 // Per-shepherd filesystem state (FD tables, flocks, CWD) is tracked in
@@ -1290,10 +1281,6 @@ func (h *syscallHandler) sysOpenat(req sys.SyscallRequest) {
 	rawPath := req.PathString()
 	absPath, e := fdt.ResolveAt(int32(req.Args[0]), rawPath)
 	if e != 0 {
-		if isZapPath(rawPath) || isZapPath(absPath) {
-			fmt.Printf("[lin:openat .zap RESOLVEAT FAIL] dirfd=%d raw=%q err=%d\n",
-				int32(req.Args[0]), rawPath, e)
-		}
 		req.Reply(e)
 		return
 	}
@@ -1302,10 +1289,6 @@ func (h *syscallHandler) sysOpenat(req sys.SyscallRequest) {
 
 	handle, inum, ftype, size, err := h.fs.Open(absPath, uint32(flags), mode)
 	if err != nil {
-		if isZapPath(absPath) {
-			fmt.Printf("[lin:openat .zap FAIL] abspath=%q flags=0x%x mode=0%o err=%v errno=%d\n",
-				absPath, uint32(flags), mode, err, errToErrno(err))
-		}
 		req.Reply(int64(errToErrno(err)))
 		return
 	}
@@ -2271,9 +2254,6 @@ func (h *syscallHandler) writePageByHandle(sid int16, handle uint32, offset int6
 // ============================================================
 // Helpers
 // ============================================================
-
-// fillStdioStatBuf writes a minimal stat struct for stdin/stdout/stderr.
-// Arch-specific: see stat_arm64.go / stat_amd64.go / stat_riscv64.go.
 
 // errToErrno converts an fsclient error to a negative errno value.
 func errToErrno(err error) int32 {
