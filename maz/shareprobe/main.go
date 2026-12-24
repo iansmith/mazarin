@@ -11,6 +11,12 @@
 // Sharetest (the sender) validates the post-release state on its side and
 // prints PASS/FAIL. Shareprobe prints only its own FAIL path so a boot log
 // without `[shareprobe] FAIL` is the expected clean output.
+//
+// The loop waits for the next Share for as long as the system runs, so it
+// has no time limit: shareprobe cannot know how many Shares are still to
+// come. A Share that never arrives, or a Release that is lost, shows at the
+// sender: sharetest runs each stage under a limit and prints
+// `[sharetest] FAIL <stage> timed out`.
 package main
 
 import (

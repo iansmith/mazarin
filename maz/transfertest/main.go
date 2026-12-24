@@ -7,14 +7,21 @@
 //
 // PASS condition: the server-side Slab.Bytes() begins with the magic
 // payload that transferprobe wrote. Any failure prints [transfertest] FAIL
-// ... to the UART. `go tool boot-grade` fails the boot on that line, and also
-// when the PASS line is missing (config/boot-markers.arm64.txt requires it):
-// if transferprobe never Reserves, this server prints nothing at all.
+// ... to the UART, and `go tool boot-grade` fails the boot on that line.
+//
+// The wait for the first Reserve has a limit (firstReserveLimit): if
+// transferprobe never Reserves, this server prints
+// `[transfertest] FAIL Mode 1 round-trip timed out` instead of nothing. The
+// wait for the Commit is bounded by transfer's own DefaultCommitTimeout.
+// After the first round trip the server keeps serving for as long as the
+// system runs; that loop has no limit and prints only when a Slab arrives.
 package main
 
 import (
 	"bytes"
+	"time"
 
+	"mazzy/maz/internal/teststage"
 	"mazzy/maz/internal/transferpayload"
 	"mazzy/mazarin/mazhost"
 	"mazzy/mazarin/sys"
@@ -24,11 +31,20 @@ import (
 
 const tag = "[transfertest] "
 
+// firstReserveLimit is how long the server waits for transferprobe's
+// Reserve and Commit. transferprobe is launched right after this program and
+// Reserves as soon as it sees it ready. Measured under software emulation
+// (TCG, five boots at once): the PASS line prints within 1 s of
+// transferprobe's.
+const firstReserveLimit = 90 * time.Second
+
+var stages = teststage.New(tag, func(line string) { sys.UartWriteString(line) })
+
 func init() { mazhost.PinEntry(MazarinMain, nil) }
 
 //go:noinline
 func MazarinMain() {
-	sys.UartWriteString(tag + "start (server)\n")
+	stages.Say("start (server)")
 
 	srv := transfer.NewServer(4)
 	disp := uring.NewDispatcher()
@@ -37,22 +53,32 @@ func MazarinMain() {
 
 	sys.SetReady(true)
 
-	// Block here for the round-trip. The dispatcher feeds newly-Reserved
-	// Slabs into srv.NewSlabs; Wait blocks until the matching Commit
-	// arrives. Single Slab expected; loop just in case for robustness.
+	// The round trip the boot is graded on. The dispatcher feeds newly
+	// Reserved Slabs into srv.NewSlabs; Wait blocks until the matching Commit
+	// arrives.
+	stages.Run("Mode 1 round-trip", firstReserveLimit, func(st *teststage.Stage) bool {
+		return checkSlab(st.Say, <-srv.NewSlabs())
+	})
+
+	// One Slab is expected. Any further one is checked the same way.
 	for slab := range srv.NewSlabs() {
-		if err := slab.Wait(); err != nil {
-			sys.UartWriteString(tag + "FAIL Wait: " + err.Error() + "\n")
-			slab.Release()
-			continue
-		}
-		got := slab.Bytes()
-		if got == nil || !bytes.HasPrefix(got, transferpayload.Magic) {
-			sys.UartWriteString(tag + "FAIL content mismatch\n")
-			slab.Release()
-			continue
-		}
-		sys.UartWriteString(tag + "PASS Mode 1 round-trip\n")
-		slab.Release()
+		checkSlab(stages.Say, slab)
 	}
+}
+
+// checkSlab waits for the Commit of a Reserved Slab, checks its content,
+// prints the PASS or FAIL line through say and releases the Slab.
+func checkSlab(say func(string), slab *transfer.Slab) bool {
+	defer slab.Release()
+	if err := slab.Wait(); err != nil {
+		say("FAIL Wait: " + err.Error())
+		return false
+	}
+	got := slab.Bytes()
+	if got == nil || !bytes.HasPrefix(got, transferpayload.Magic) {
+		say("FAIL content mismatch")
+		return false
+	}
+	say("PASS Mode 1 round-trip")
+	return true
 }

@@ -137,6 +137,11 @@ implemented" (MAZ-157).
 A `TIMEOUT=0` run is not graded: it ends when you stop it, not when the
 tests are done, and the task says so in its last line.
 
+A test stage that waits for something that never comes prints
+`[<tag>] FAIL <stage> timed out after N s` and the tests after it still
+run. The limits are sized for emulated boots (60 s and more), so in a
+`TIMEOUT=45` run a hang shows as a missing PASS line first.
+
 A QEMU window opens, shows the UEFI splash, then mazarin's kernel
 boots and rachel (the window manager) starts compositing application
 windows. Within a few seconds the mail app comes up -- a real message
