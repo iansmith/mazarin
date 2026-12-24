@@ -13,41 +13,40 @@ import (
 // page, a load-acquire ensures we see all stores from other cores.
 var pageCacheBarrier uint32
 
-// pageCache tracks mmap'd pages that are retained in the linux shepherd's
-// address space for page cache coherence. Keyed by (sid, inum, pageOffset)
-// — NOT by fd — because Linux semantics keep mmap'd pages alive across
-// close(). Keying by inode means an fd that gets closed-then-reused doesn't
-// collide its new file's pages with stale entries from the previous file.
+// pageCache records the pages of mmap'd files that stay mapped in the linux
+// shepherd's address space as well as the caller's. Keyed by (sid, inum,
+// pageOffset), not fd, because Linux keeps a mapping alive across close() and
+// a reused fd must not see the previous file's pages.
 //
-// The page cache is the source of truth while a mapping is live:
-//   - read/pread return data from cached pages (no ext2 round-trip)
-//   - write/pwrite modify cached pages directly and mark them dirty
-//   - dirty pages are flushed to ext2 on munmap/msync (NOT close — the
-//     mapping survives close per Linux semantics)
+// What it is used for:
+//   - read and pread are served from cached pages when every page in the range
+//     is cached
+//   - write and pwrite go to ext2 (write may first buffer in the fd entry), and
+//     the bytes are then copied into any cached page they overlap
+//   - stores through a mapping reach ext2 only when the cached pages are
+//     written back: on fsync/fdatasync of the file, on munmap and on shepherd
+//     death (not on close). Those stores cannot be seen, so there is no dirty
+//     tracking: every cached page of the file is written.
 //
-// All public methods take pageCache.mu — multiple delegate-handler goroutines
-// may now access the cache concurrently.
 type pageCache struct {
 	mu sync.Mutex
 	// data maps sid → inum → pageOffset → page info
 	data map[int16]map[uint32]map[int64]cachedPage
 }
 
-// cachedPage holds the handler-side VA of a cached page and its dirty state.
+// cachedPage holds the handler-side VA of a cached page.
 // Handle is the fs.maz-side handle used for writeback. Multiple opens of the
 // same inode share cache entries; we keep whichever handle was current at
 // add time so writeback can still go through after the originator closes.
 type cachedPage struct {
 	VA     uintptr
 	Handle uint32
-	Dirty  bool
 }
 
 type pageCacheEntry struct {
 	Offset int64
 	VA     uintptr
 	Handle uint32
-	Dirty  bool
 }
 
 func newPageCache() *pageCache {
@@ -57,7 +56,7 @@ func newPageCache() *pageCache {
 }
 
 // Add records a cached page. Overwrites any existing entry for the same
-// (sid, inum, offset) triple. New pages start clean (not dirty).
+// (sid, inum, offset) triple.
 //
 // An overwrite indicates the kernel demand-faulted the same (sid, inum, offset)
 // twice — possible if the caller's PTE was cleared between faults (e.g. via
@@ -83,19 +82,7 @@ func (pc *pageCache) Add(sid int16, inum uint32, offset int64, va uintptr, handl
 		fmt.Printf("[pageCache:OVERWRITE] sid=%d inum=%d off=%d oldVA=%x newVA=%x oldHandle=%d newHandle=%d same-VA=%v (handler PTE for oldVA orphaned)\n",
 			sid, inum, offset, uint64(old.VA), uint64(va), old.Handle, handle, old.VA == va)
 	}
-	pages[offset] = cachedPage{VA: va, Handle: handle, Dirty: false}
-}
-
-// Lookup returns the handler VA for a cached page, or 0 on cache miss.
-func (pc *pageCache) Lookup(sid int16, inum uint32, offset int64) uintptr {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	if inodes, ok := pc.data[sid]; ok {
-		if pages, ok := inodes[inum]; ok {
-			return pages[offset].VA
-		}
-	}
-	return 0
+	pages[offset] = cachedPage{VA: va, Handle: handle}
 }
 
 // LookupRange returns all cached pages overlapping [startOffset, startOffset+length).
@@ -118,30 +105,10 @@ func (pc *pageCache) LookupRange(sid int16, inum uint32, startOffset int64, leng
 	var result []pageCacheEntry
 	for off := firstPage; off < endOffset; off += pageSize {
 		if cp, ok := pages[off]; ok {
-			result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+			result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 		}
 	}
 	return result
-}
-
-// MarkDirty marks all pages in the given entries as dirty.
-func (pc *pageCache) MarkDirty(sid int16, inum uint32, entries []pageCacheEntry) {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	inodes, ok := pc.data[sid]
-	if !ok {
-		return
-	}
-	pages, ok := inodes[inum]
-	if !ok {
-		return
-	}
-	for _, e := range entries {
-		if cp, ok := pages[e.Offset]; ok {
-			cp.Dirty = true
-			pages[e.Offset] = cp
-		}
-	}
 }
 
 // RemoveRangeBatch removes up to maxEntries cached pages for (sid, inum) and
@@ -164,7 +131,7 @@ func (pc *pageCache) RemoveRangeBatch(sid int16, inum uint32, maxEntries int) []
 		if len(result) >= maxEntries {
 			break
 		}
-		result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+		result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 		delete(pages, off)
 	}
 	if len(pages) == 0 {
@@ -200,7 +167,7 @@ func (pc *pageCache) RemoveRangeOffsetBatch(sid int16, inum uint32, startOffset,
 		if len(result) >= maxEntries {
 			break
 		}
-		result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+		result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 		delete(pages, off)
 	}
 	if len(pages) == 0 {
@@ -228,7 +195,7 @@ func (pc *pageCache) RemoveAllBatch(sid int16, maxEntries int) []pageCacheEntry 
 			if len(result) >= maxEntries {
 				return result
 			}
-			result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+			result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 			delete(pages, off)
 		}
 		if len(pages) == 0 {
@@ -259,7 +226,7 @@ func (pc *pageCache) RemoveRange(sid int16, inum uint32, startOffset int64, leng
 	var result []pageCacheEntry
 	for off, cp := range pages {
 		if off >= startOffset && off < endOffset {
-			result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+			result = append(result, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 			delete(pages, off)
 		}
 	}
@@ -321,12 +288,11 @@ func (pc *pageCache) RemoveAll(sid int16) []uintptr {
 }
 
 // FlushAllPagesForInum writes all cached pages for (sid, inum) back to the
-// filesystem. Used during flush+cleanup on munmap.
+// filesystem. Used on fsync and on munmap.
 //
-// We flush ALL pages, not just those marked dirty, because user writes
-// through the mmap VA bypass syscalls entirely — the handler has no way
-// to know which pages were modified. Without MMU dirty-bit access, the
-// only safe option is to write everything back on munmap.
+// ALL pages are written, because stores through the mmap VA bypass syscalls
+// entirely: without MMU dirty-bit access the handler cannot know which pages
+// were modified.
 func (pc *pageCache) FlushAllPagesForInum(sid int16, inum uint32, write func(handle uint32, offset int64, data []byte) (int, error)) (int64, error) {
 	// Snapshot the (handle, offset, va) tuples under the lock so we can
 	// release it before doing fsclient writes — write() blocks on fsclient
@@ -339,7 +305,7 @@ func (pc *pageCache) FlushAllPagesForInum(sid int16, inum uint32, write func(han
 		if pages, ok := inodes[inum]; ok {
 			snap = make([]pageCacheEntry, 0, len(pages))
 			for off, cp := range pages {
-				snap = append(snap, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+				snap = append(snap, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 			}
 		}
 	}
@@ -369,7 +335,7 @@ func (pc *pageCache) FlushAllPagesForSID(sid int16, write func(handle uint32, of
 	if inodes, ok := pc.data[sid]; ok {
 		for _, pages := range inodes {
 			for off, cp := range pages {
-				snap = append(snap, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle, Dirty: cp.Dirty})
+				snap = append(snap, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
 			}
 		}
 	}
@@ -457,64 +423,6 @@ func readFromCachedPages(entries []pageCacheEntry, offset int64, buf []byte, cou
 		n := copy(buf[written:], pageData[srcStart:srcEnd])
 		written += n
 	}
-
-	return written, true
-}
-
-// writeToCachedPages copies write data into overlapping cached pages.
-// Returns (bytesWritten, true) if ALL pages in the range are cached,
-// or (0, false) if any page is missing. On success the affected pages
-// are left dirty (caller must call MarkDirty).
-func writeToCachedPages(entries []pageCacheEntry, offset int64, data []byte) (int, bool) {
-	if len(entries) == 0 {
-		return 0, false
-	}
-
-	pageSize := int64(4096)
-	firstPage := offset &^ (pageSize - 1)
-	endOffset := offset + int64(len(data))
-
-	// Check all required pages are present
-	needed := int((endOffset - 1 - firstPage) / pageSize) + 1
-	if needed < 0 {
-		needed = 0
-	}
-	if len(entries) != needed {
-		return 0, false
-	}
-	entryMap := make(map[int64]uintptr, len(entries))
-	for _, e := range entries {
-		entryMap[e.Offset] = e.VA
-	}
-	for pg := firstPage; pg < endOffset; pg += pageSize {
-		if _, ok := entryMap[pg]; !ok {
-			return 0, false
-		}
-	}
-
-	// Copy data into cached pages
-	written := 0
-	for pg := firstPage; pg < endOffset; pg += pageSize {
-		va := entryMap[pg]
-		pageData := unsafe.Slice((*byte)(unsafe.Pointer(va)), 4096)
-
-		dstStart := int(0)
-		if pg < offset {
-			dstStart = int(offset - pg)
-		}
-		srcEnd := int64(4096)
-		if pg+pageSize > endOffset {
-			srcEnd = endOffset - pg
-		}
-
-		n := copy(pageData[dstStart:srcEnd], data[written:])
-		written += n
-	}
-
-	// Store-release barrier: ensure all stores to cached pages are visible
-	// to other cores (the caller reading through its mmap'd VA) before we
-	// reply. On ARM64 this compiles to STLR.
-	atomic.StoreUint32(&pageCacheBarrier, 0)
 
 	return written, true
 }

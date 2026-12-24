@@ -690,7 +690,7 @@ func (h *syscallHandler) releaseFDResources(sid int16, fd int, e *fdtable.Entry)
 	}
 	// Linux semantics: mmap'd pages survive close. If the cache still has
 	// pages for this inode, leave the fs handle open so the eventual
-	// munmap (or shepherd death) can flush dirty pages back to disk via
+	// munmap (or shepherd death) can write them back to disk via
 	// that handle. The page cache stores its own copy of `handle` in
 	// every entry, so even after fdt.Free() the writeback path keeps
 	// working. The handle is released by closeOrphanHandleIfDrained when
@@ -964,11 +964,9 @@ func (h *syscallHandler) sysFsync(req sys.SyscallRequest) {
 			}
 		}
 
-		// Flush dirty cached pages for this inode to ext2 BEFORE syncing.
-		// The pwrite fast path writes directly to cached pages without
-		// touching ext2. Without this flush, fdatasync/fsync would leave
-		// stale data on disk, causing mmap coherence failures after re-mmap
-		// (bbolt reads zeros for pages it just wrote).
+		// Write this inode's cached pages to ext2 BEFORE syncing: stores
+		// through a mapping are in those pages only, and fdatasync/fsync
+		// must put them on disk.
 		if e := fdt.Get(fd); e != nil {
 			h.cache.FlushAllPagesForInum(req.CallerPID, e.Inum, func(handle uint32, offset int64, data []byte) (int, error) {
 				return h.writePageByHandle(req.CallerPID, handle, offset, data)
@@ -2142,11 +2140,10 @@ func (h *syscallHandler) sysMmapPageFill(req sys.SyscallRequest) {
 	req.Reply(int64(n))
 }
 
-// sysMmapPageFlush handles kernel requests to flush dirty cached pages and
+// sysMmapPageFlush handles kernel requests to flush cached pages and
 // return handler VAs for PTE cleanup. The kernel sends this on munmap or
 // shepherd death. The handler:
-//  1. Flushes dirty pages to ext2 (first round only — subsequent rounds
-//     have no dirty pages left)
+//  1. Writes the cached pages to ext2 (every round writes those still cached)
 //  2. Removes up to 511 page cache entries
 //  3. Writes their handler VAs into the response page
 //  4. Replies with the number of VAs written
@@ -2198,8 +2195,7 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 		}
 	}
 
-	// Flush all pages to ext2. We flush everything (not just pages marked
-	// dirty via syscalls) because user writes through the mmap VA don't
+	// Flush all pages to ext2: user writes through the mmap VA don't
 	// generate syscalls, so we have no way to track which pages changed.
 	// Range-bounded flush is an optimization; flushing the whole inode is
 	// always safe (just extra IO).
@@ -2247,24 +2243,6 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 
 	// Verbose mmap-flush trace disabled — UART saturation.
 	req.Reply(int64(count))
-}
-
-// writePageToExt2 writes a single page to ext2 for the given (sid, fd, offset).
-func (h *syscallHandler) writePageToExt2(sid int16, fd int, offset int64, data []byte) (int, error) {
-	fdt := h.getShepherd(sid).FDT
-	e := fdt.Get(fd)
-	if e == nil || e.Kind != fdtable.KindFile {
-		return 0, nil // skip non-file fds
-	}
-	written, err := h.fs.Write(e.Handle, offset, data)
-	if err != nil {
-		return 0, err
-	}
-	endPos := offset + int64(written)
-	if uint32(endPos) > e.Size {
-		e.Size = uint32(endPos)
-	}
-	return written, nil
 }
 
 // writePageByHandle writes a single page to ext2 using a stored fs handle
