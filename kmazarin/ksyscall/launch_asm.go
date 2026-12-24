@@ -5,11 +5,7 @@ import (
 	_ "unsafe" // for go:linkname
 )
 
-// Forward declarations for functions provided via assembly or go:linkname.
-
-// jumpToUserspace performs the transition from kernel (EL1) to userspace (EL0)
-// This is implemented in assembly
-func jumpToUserspace(entryPoint, stackPtr uint64)
+// Forward declarations for functions provided via go:linkname.
 
 // EnableTimerIRQ is provided by main package via go:linkname
 // Enables the timer IRQ for preemption before jumping to userspace

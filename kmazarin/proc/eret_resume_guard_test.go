@@ -54,13 +54,6 @@ import (
 // (the guard actually firing on a real poisoned pair) is unverified by
 // anything in this DoD — there is no poison-producer knob to drive it.
 //
-// ERET census: kmazarin's ARM64 asm contains SIX ERET instructions. The
-// sixth, ksyscall/launch_arm64.s jumpToUserspace, is deliberately excluded
-// from this test (and from the guard): its SPSR is the hardcoded immediate
-// 0 (fresh EL0t entry) and its ELR is the caller-supplied entry point —
-// neither is restored from a saved ThreadContext/exception frame, so it
-// cannot carry the poisoned-context corruption this ticket targets.
-//
 // Environment dependency, documented rather than hidden: this test reads
 // the last-built build/kmazarin.elf. It does not build the kernel itself —
 // that goes through the Taskfile's overlay steps, never a bare go build — so
