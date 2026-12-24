@@ -35,9 +35,11 @@ func main() {
 		panic("[shepherd] missing plugin path")
 	}
 	pluginPath := os.Args[2]
-	pluginSID, err := strconv.Atoi(os.Args[1])
-	if err != nil {
-		panic(fmt.Sprintf("[shepherd] bad shepherd ID %q: %v", os.Args[1], err))
+	// Not named err: LoadMazBootstrap below returns a *merror.Error, and a nil
+	// one assigned to an error variable would compare as non-nil.
+	pluginSID, sidErr := strconv.Atoi(os.Args[1])
+	if sidErr != nil {
+		panic(fmt.Sprintf("[shepherd] bad shepherd ID %q: %v", os.Args[1], sidErr))
 	}
 
 	// Ring 1: fs responses. Ring 0 is kernel-allocated and already mapped.
