@@ -702,6 +702,11 @@ func (ctxt *Link) loadlib() {
 	if *flagDlopenHostPackages != "" && *flagDlopenHostExports != "" {
 		Exitf("-dlopen-host-packages and -dlopen-host-exports are mutually exclusive: one makes a plugin, the other a host")
 	}
+	// A plugin linked internally is a Mazarin plugin. Without the policy
+	// it would carry its own runtime and no host could load it.
+	if ctxt.BuildMode == BuildModePlugin && ctxt.LinkMode == LinkInternal && *flagDlopenHostPackages == "" {
+		Exitf("-buildmode=plugin with -linkmode=internal requires -dlopen-host-packages")
+	}
 	if *flagDlopenHostPackages != "" {
 		if ctxt.BuildMode != BuildModePlugin || ctxt.LinkMode != LinkInternal {
 			Exitf("-dlopen-host-packages requires -buildmode=plugin and -linkmode=internal")
