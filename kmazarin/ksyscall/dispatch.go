@@ -2,7 +2,6 @@ package ksyscall
 
 import (
 	"mazzy/kmazarin/console"
-	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/klog"
 	"mazzy/shared/constants"
 	"mazzy/shared/mazzy"
@@ -68,12 +67,6 @@ var syscallTable = [NumSyscallIDs]SyscallHandler{
 func DispatchSyscall(syscallNum uint64, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 	// Track SVCs for diagnostics
 	atomic.AddUint64(&TotalSVCCount, 1)
-	tid := GetCurrentThreadTID()
-	if tid < 10 {
-		atomic.AddUint64(&KernelSVCCount, 1)
-	} else {
-		atomic.AddUint64(&shepherdSyscallCount, 1)
-	}
 	// Per-SID SVC counter for epoch diagnostics
 	sid := getCurrentThreadSID()
 	if sid >= 0 && sid < int16(len(SVCCountBySID)) {
@@ -82,13 +75,6 @@ func DispatchSyscall(syscallNum uint64, arg0, arg1, arg2, arg3, arg4, arg5 uint6
 		// the IRQ entry chain.
 		atomic.AddUint64(&SVCCountBySID[uint(sid)%uint(len(SVCCountBySID))], 1)
 	}
-	// Per-syscall-number counter for SID 0 (kernel threads).
-	if sid == 0 {
-		atomic.AddUint64(&SID0SyscallCounts[uint(syscallNum)%uint(len(SID0SyscallCounts))], 1)
-	}
-
-	// Record entry time for kernel time accounting
-	entryTick := kirq.ReadCounterValue()
 
 	var result int64
 
@@ -123,18 +109,11 @@ func DispatchSyscall(syscallNum uint64, arg0, arg1, arg2, arg3, arg4, arg5 uint6
 					result = -38 // ENOSYS
 				} else {
 					// Call the handler
-					if sysID == SysIDNanosleep && sid == 0 {
-						atomic.AddUint64(&NanosleepDispatchedSID0, 1)
-					}
 					result = handler(arg0, arg1, arg2, arg3, arg4, arg5)
 				}
 			}
 		}
 	}
-
-	// Record exit time and accumulate kernel time
-	exitTick := kirq.ReadCounterValue()
-	kirq.AddKernelSyscallTicks(exitTick - entryTick)
 
 	return result
 }

@@ -43,7 +43,7 @@ func TestCheckRejectsCallerMismatch(t *testing.T) {
 // TestCheckCallerMismatchPrecedesHandlerMismatch — when the slot belongs to a
 // different caller AND the replier isn't its handler, the reply is classified
 // as a stale-caller reply (the slot isn't the replier's delegate at all), so
-// the stale-reply counter stays an accurate measure of the TID-reuse hazard.
+// the [DLG:stale-reply] line stays an accurate sign of the TID-reuse hazard.
 func TestCheckCallerMismatchPrecedesHandlerMismatch(t *testing.T) {
 	if v := Check(true, 9, 5, 4, 3, 7, 7); v != RejectCallerMismatch {
 		t.Fatalf("Check(both mismatch) = %v, want RejectCallerMismatch", v)
@@ -51,7 +51,7 @@ func TestCheckCallerMismatchPrecedesHandlerMismatch(t *testing.T) {
 }
 
 // TestCheckSlotFreePrecedesCallerMismatch — slot free AND caller mismatch:
-// slot-free must win, so the stale-reply counter's classification stays
+// slot-free must win, so the stale-reply classification stays
 // accurate (a freed slot is not evidence of TID reuse).
 func TestCheckSlotFreePrecedesCallerMismatch(t *testing.T) {
 	if v := Check(false, 9, 5, 3, 3, 7, 7); v != RejectSlotFree {
@@ -131,7 +131,7 @@ func TestCheckAcceptsLegacyNoWitness(t *testing.T) {
 // TestCheckCallerMismatchPrecedesGenerationMismatch — a reused slot with a
 // stale caller AND a differing generation classifies as caller mismatch: the
 // SID witness is the stronger incarnation signal and keeps the stale-reply
-// counter accurate.
+// classification accurate.
 func TestCheckCallerMismatchPrecedesGenerationMismatch(t *testing.T) {
 	if v := Check(true, 9, 5, 3, 3, 6, 7); v != RejectCallerMismatch {
 		t.Fatalf("Check(caller + gen mismatch) = %v, want RejectCallerMismatch", v)

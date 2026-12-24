@@ -45,8 +45,8 @@ import (
 // path and lost the count.
 //
 // SCOPE: keyed on the outgoing context's `g == kmazarinG0Addr` (the always-mapped
-// kernel g0), so we only ever dereference g0 — never an arbitrary/sentinel g (the
-// GSPMM #PF lesson). The evidence shows only g0 leaks (the crash signature is always
+// kernel g0), so we only ever dereference g0 — never an arbitrary/sentinel g, whose
+// address may be unmapped. The evidence shows only g0 leaks (the crash signature is always
 // g0/m0); regular goroutines don't, so they need no checkpoint.
 //
 // SINGLE GLOBAL SLOT: one g0 ⇒ one checkpoint. g0 cannot be switched out twice while

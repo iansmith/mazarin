@@ -162,12 +162,6 @@ func SyscallMmap(addr, length, prot, flags, fd, offset uint64) int64 {
 		return -12 // ENOMEM
 	}
 
-	// DEBUG: Check for pre-existing PTEs in the allocated VA range.
-	// This detects overlap with Go runtime heap pages.
-	if (flags&0x20) == 0 && fd != ^uint64(0) && int64(fd) >= 0 {
-		scanForStalePTEs(result, alignedLength, fd)
-	}
-
 	// Record file-backed mapping if fd is valid and not MAP_ANONYMOUS (0x20).
 	// Both read-only and writable mappings are recorded. Writable MAP_SHARED
 	// mappings are written back to the file on munmap or shepherd death.
@@ -181,31 +175,6 @@ func SyscallMmap(addr, length, prot, flags, fd, offset uint64) int64 {
 	}
 
 	return int64(result)
-}
-
-// scanForStalePTEs walks the page table for a file-backed mmap VA range and
-// reports any pre-existing PTEs. This detects cases where the bump allocator
-// returns VAs that overlap with Go runtime heap pages.
-//
-//go:noinline
-func scanForStalePTEs(va, length, fd uint64) {
-	p := proc.CurrentShepherd()
-	if p == nil || p.PageTableL0PA == 0 {
-		return
-	}
-	l0PA := p.PageTableL0PA
-	pageCount := length / 4096
-	staleCount := uint64(0)
-	for i := uint64(0); i < pageCount; i++ {
-		pageVA := uintptr(va + i*4096)
-		pa := kmem.WalkUserPageTableWithL0(pageVA, l0PA)
-		if pa != 0 {
-			staleCount++
-		}
-	}
-	if staleCount > 0 {
-		klog.Errf("[mmap:STALE] total=%x in fd=%x range %x-%x\n", staleCount, fd, va, va+length)
-	}
 }
 
 // unmapFixedRange releases any physical pages mapped in [addr, addr+length) for

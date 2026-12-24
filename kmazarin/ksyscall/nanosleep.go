@@ -3,7 +3,6 @@ package ksyscall
 import (
 	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/kmem"
-	"sync/atomic"
 )
 
 // SyscallNanosleep implements the nanosleep(2) syscall
@@ -17,7 +16,6 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 	_ = rem // We don't support interruption
 
 	if req == 0 {
-		atomic.AddUint64(&NanosleepEarlyNull, 1)
 		return 0 // No-op if no request
 	}
 
@@ -28,7 +26,6 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 	// and CurrentShepherd() can return stale shepherd context on kernel threads.
 	ts, ok := kmem.ReadUserInt64Pair(uintptr(req))
 	if !ok {
-		atomic.AddUint64(&NanosleepEarlyReadFail, 1)
 		return -14 // EFAULT
 	}
 	seconds := ts[0]
@@ -47,11 +44,8 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 		ticks += (uint64(nanoseconds) * frequency) / 1000000000
 	}
 
-	atomic.AddUint64(&NanosleepCallCount, 1)
-
 	// If requested sleep is 0, just yield
 	if ticks == 0 {
-		atomic.AddUint64(&NanosleepZeroTickCount, 1)
 		nextThread := ThreadFindReady()
 		if nextThread != 0 {
 			SetSyscallSwitchTarget(nextThread)
@@ -62,8 +56,6 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 	// Calculate deadline tick
 	currentTick := kirq.ReadCounterValue()
 	deadline := currentTick + ticks
-
-	atomic.AddUint64(&NanosleepRealSleepCount, 1)
 
 	// Block current thread and context-switch to another. ThreadBlockSleep
 	// arms the deadline itself, in the critical section that marks the

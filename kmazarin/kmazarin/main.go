@@ -208,11 +208,6 @@ func copyFDTToSafeLocation() {
 	safeDTBVirtAddr = buf.VA
 }
 
-// DebugTimerCount is a debug counter for tracking timer IRQs.
-// Placed in main package to test if the kirq.TimerIRQCount location has mapping issues.
-// This variable is written from timer IRQ handler assembly.
-var DebugTimerCount uint64
-
 // testRuntimeReadiness runs a comprehensive test suite to verify Go runtime is ready
 // Returns true if all tests pass, false otherwise
 func testRuntimeReadiness() bool {
@@ -638,7 +633,7 @@ func simpleMain() {
 	// MAZ-139: the temporary XMM-nest RED self-test + D2-canary negative test (which
 	// drove the per-exception-frame fix RED→GREEN via timer-handler hooks) are
 	// removed post-GREEN (sign-off (a)). The kept guards are the always-on D2 canary
-	// (exceptions_amd64.s, surfaced by dumpNestStats) and the gated context-marshal
+	// (exceptions_amd64.s, surfaced by dumpCanaryStats) and the gated context-marshal
 	// value-flow self-test above (TLSG + per-frame vector sourcing).
 
 	// MAZ-108 kmem teardown leak-soak self-test. Gated by config; OFF by
@@ -687,9 +682,6 @@ func simpleMain() {
 	EnableTimerIRQ()
 
 	// Timer and IRQs verified working at this point
-
-	// Start kernel time accounting for performance measurements
-	kirq.StartKernelTimeAccounting()
 
 	// Secondary CPUs: see smpBringUpEnabled in smp.go.
 	if smpBringUpEnabled {

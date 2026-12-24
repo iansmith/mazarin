@@ -113,57 +113,11 @@ var syscallDelegates [sysid.NumIDs]delegateHandler
 // delegateCallInfos tracks in-flight delegated calls (indexed by caller TID).
 var delegateCallInfos [MaxDelegateThreads]DelegateCallInfo
 
-// DelegateStaleReplyRejects counts replies SyscallReply rejected because the
-// targeted delegate no longer exists (slot free, or its TID reused by a
-// different caller incarnation — MAZ-155). Lock-free (MAZ-139 pattern).
-// Expected to read 0 in a clean boot; any increment is a caught would-have-
-// been corruption: some holder replied after its caller died. Each rejection
-// also klogs a [DLG:stale-reply] line.
-var DelegateStaleReplyRejects atomic.Uint64
-
-// DelegateGenerationMismatchRejects counts replies rejected because they
-// carried the right caller identity but echoed a stale slot generation
-// (MAZ-201): a stray reply — late, duplicated, or mis-laned inside the
-// handler — targeting a delegate that is no longer the one in flight at that
-// TID. Expected to read 0 in a clean boot; any increment is a caught
-// would-have-been return-value corruption, and the paired [DLG:gen-mismatch]
-// klog line names the stray reply's SysID (the producer).
-var DelegateGenerationMismatchRejects atomic.Uint64
-
 // fireAndForgetGen is the generation stamped into delegate requests that
 // expect NO reply (console-stdio Writes, which have no slot claim). Slot
 // generations skip this value and 0, so a handler that wrongly replies to a
 // fire-and-forget request can never match an in-flight delegate.
 const fireAndForgetGen = ^uint32(0)
-
-// DelegateRetiredPageDrops counts retired pages dropped because a slot was
-// reused a SECOND time while the first retired page was still unclaimed.
-// The dropped page leaks — freeing it could fault its handler, which may
-// still be reading it — so the counter makes the leak visible instead of
-// silent. Expected to read 0; requires two caller deaths on one TID with
-// neither late reply arrived.
-var DelegateRetiredPageDrops atomic.Uint64
-
-// DelegateBadPageReleases counts delegate data-page frees REFUSED because the
-// page descriptor says the PA is not a PageSharedIPC page owned by the
-// releasing handler (MAZ-203). Expected to read 0 in a clean boot; any
-// increment is a caught would-have-been wrong-page free — the MAZ-179
-// class-A corruption shape. Coverage is provenance-shaped, not
-// message-shaped: it catches a stale/duplicated release whose PA has since
-// been freed and reallocated to a different owner, type, or shared mapping.
-// It CANNOT catch a stale console release whose handler VA was remapped to
-// another delegate data page of the SAME handler — that page carries
-// exactly the descriptor shape this check accepts; closing that needs
-// per-message release identity (a follow-up), not provenance. Each refusal
-// klogs a serial-visible [DLG:bad-release] line naming the path, PA, and
-// descriptor.
-var DelegateBadPageReleases atomic.Uint64
-
-// DelegateMalformedRequests counts ring-2 ingest events where the incoming
-// request has SysID==0 or generation==0 — values the PR #116 replygate
-// probes never see because the request bypasses them by design. Nonzero
-// means a clobbered context reached the delegate ingest path.
-var DelegateMalformedRequests atomic.Uint64
 
 // delegatePageReleasable reports whether pa is a delegate data page the
 // releasing handler may free. Legit shapes: an exclusive PageSharedIPC page
@@ -171,8 +125,16 @@ var DelegateMalformedRequests atomic.Uint64
 // allocAndCopy*/allocEmptyDataPage), or — reclaim paths only — an exclusive
 // PageFileMmap page (MmapPageFill frames are allocated with the CALLER as
 // owner; their error/death reclaims run with the handler's identity). On any
-// other shape it bumps DelegateBadPageReleases and logs; the caller must
-// skip the free.
+// other shape it logs a serial-visible [DLG:bad-release] line naming the path,
+// PA and descriptor; the caller must skip the free.
+//
+// Coverage is provenance-shaped, not message-shaped: it catches a
+// stale/duplicated release whose PA has since been freed and reallocated to a
+// different owner, type, or shared mapping (the MAZ-179 class-A corruption
+// shape). It CANNOT catch a stale console release whose handler VA was
+// remapped to another delegate data page of the SAME handler — that page
+// carries exactly the descriptor shape this check accepts; closing that needs
+// per-message release identity (a follow-up), not provenance.
 func delegatePageReleasable(path string, pa uintptr, handlerSID int16, allowFileMmap bool) bool {
 	// Locked snapshot: unlocked field reads can tear against a concurrent
 	// releasePageByPA clearing Type/Owner/RefCount one field at a time and
@@ -193,7 +155,6 @@ func delegatePageReleasable(path string, pa uintptr, handlerSID int16, allowFile
 	if pageDescOK {
 		return true
 	}
-	DelegateBadPageReleases.Add(1)
 	klog.Criticalf("[DLG]", "[DLG:bad-release] path=%s pa=0x%x handler=%d desc: type=%d owner=%d ref=%d flags=0x%x\n",
 		path, uint64(pa), int32(handlerSID),
 		uint32(typ), int32(owner), int32(refCount), uint32(flags))
@@ -232,8 +193,7 @@ func prepareDelegateSlotForReuse(info *DelegateCallInfo) {
 		info.RetiredHandlerSID = info.HandlerSID
 		retiredLock.Unlock()
 		if droppedPA != 0 {
-			DelegateRetiredPageDrops.Add(1)
-			klog.Errf("[DLG:retire-drop] leaking unclaimed retired pa=%x handler=%d\n",
+			klog.Criticalf("[DLG]", "[DLG:retire-drop] leaking unclaimed retired pa=%x handler=%d\n",
 				uint64(droppedPA), int32(droppedSID))
 		}
 	}
@@ -1084,7 +1044,7 @@ func SyscallReleaseDelegatePage(arg0, arg1, _, _, _, _ uint64) int64 {
 		// exclusive delegate data page; refuse (and log) anything else —
 		// i.e. a VA now backing a freed-and-reallocated page of another
 		// owner/type. (A VA remapped to another delegate page of THIS
-		// handler passes the check — see DelegateBadPageReleases.) On
+		// handler passes the check — see delegatePageReleasable.) On
 		// refusal the mapping is left alone too: whatever now legitimately
 		// owns this VA in the handler's table, tearing it down blind
 		// would break that live state.
@@ -1174,7 +1134,6 @@ func SyscallReply(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 	// handler saw it — the PR #116 replygate can't catch this because those
 	// probes key on the reply, not the request.
 	if replySysID == 0 || replyGen == 0 {
-		DelegateMalformedRequests.Add(1)
 		klog.Criticalf("[DLG:malformed-req] ",
 			"callerSID=%d callerTID=%d sysID=%d gen=%d retval=%d\n",
 			callerSID, callerTID, replySysID, replyGen, returnVal)
@@ -1234,7 +1193,6 @@ func SyscallReply(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 		if retPA != 0 {
 			reclaimDataPage(retPA, retVA, retSID, replyingShepherd)
 		}
-		DelegateStaleReplyRejects.Add(1)
 		// Criticalf for the same reason as the gen-mismatch reject below:
 		// serial-visible producer forensics, rare by construction.
 		klog.Criticalf("[DLG]", "[DLG:stale-reply] replier=%d claimed-caller=%d tid=%d slot: inuse=%t caller=%d ret=%d\n",
@@ -1256,7 +1214,6 @@ func SyscallReply(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 		// open standard fds" boot fatal). Do not touch the slot; the
 		// in-flight delegate's genuine reply is still coming. The log line
 		// names the stray reply's SysID — that identifies the producer.
-		DelegateGenerationMismatchRejects.Add(1)
 		// Criticalf, not Errf: klog is console-only once the soft-IRQ console
 		// is active, and this event is the ONLY witness to the stray-reply
 		// producer's identity (reply-sysid). It is rare by construction

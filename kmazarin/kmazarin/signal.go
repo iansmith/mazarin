@@ -58,13 +58,6 @@ type SignalAction struct {
 // Userspace threads use per-shepherd tables in proc.Shepherd.SignalActions.
 var signalActions [_NSIG]SignalAction
 
-// Signal delivery counters — updated atomically from nosplit context,
-// printed from non-nosplit diagnostic functions.
-var signalDeliverCount uint64 // Total signals delivered (frame built)
-var signalDeliverLastSig uint64 // Last signal number delivered
-var signalDeliverLastTID uint64 // Last TID that received a signal
-var signalDeliverLastHandler uint64 // Last handler address used
-
 // sigreturnTrampolinePC holds the address of the kmazarin sigreturn trampoline.
 // Set during signal init from getSigreturnTrampolineAddr().
 var sigreturnTrampolinePC uintptr
@@ -226,12 +219,6 @@ func DeliverPendingSignal(thread *Thread) {
 
 	// Clear this signal from pending (before delivery)
 	atomicAndUint64(&thread.PendingSignals, ^(uint64(1) << uint(signum-1)))
-
-	// Record delivery event
-	atomic.StoreUint64(&signalDeliverLastSig, uint64(signum))
-	atomic.StoreUint64(&signalDeliverLastTID, uint64(thread.TID))
-	atomic.StoreUint64(&signalDeliverLastHandler, action.Handler)
-	atomic.AddUint64(&signalDeliverCount, 1)
 
 	// Build the signal frame on the thread's signal stack
 	// and modify the ThreadContext to enter sigtramp.

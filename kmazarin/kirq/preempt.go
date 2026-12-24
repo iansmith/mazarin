@@ -36,29 +36,15 @@ type preemptOffsetsType struct {
 	MMallocingOffset     uintptr // Offset of m.mallocing (int32)
 }
 
-// Global preemption offsets - set by InitPreemption(), read by assembly.
-// These are exported (capitalized) so assembly can reference them.
+// Global preemption offsets - set by InitPreemption(). Assembly reads
+// PreemptOffsetsValid; Go reads the others.
 var (
-	PreemptStackGuard0Offset uintptr // Offset of g.stackguard0 from g pointer
-	PreemptPreemptOffset     uintptr // Offset of g.preempt from g pointer
-	PreemptPreemptStopOffset uintptr // Offset of g.preemptStop from g pointer
-	PreemptGStatusOffset     uintptr // Offset of g.atomicstatus from g pointer
-	PreemptStackLoOffset     uintptr // Offset of stack.lo (always 0)
-	PreemptStackHiOffset     uintptr // Offset of stack.hi (always 8)
-	PreemptStackPreemptValue uintptr // stackPreempt poison value
-	PreemptGRunning          uint32  // _Grunning constant (2)
-	PreemptGScan             uint32  // _Gscan bit mask (0x1000)
-	PreemptOffsetsValid      uint32  // 1 when offsets have been initialized
-	PreemptGMOffset          uintptr // Offset of g.m from g pointer
-	PreemptMG0Offset         uintptr // Offset of m.g0 from m pointer (always 0)
-	PreemptMLocksOffset      uintptr // Offset of m.locks from m pointer
-	PreemptMGsignalOffset    uintptr // Offset of m.gsignal from m pointer
-
-	// Kernel goroutine async preemption offsets
-	PreemptMSignalPendingOffset uintptr // Offset of m.signalPending (atomic.Uint32)
-	PreemptMPreemptGenOffset    uintptr // Offset of m.preemptGen (atomic.Uint32)
-	PreemptMCurgOffset          uintptr // Offset of m.curg (*g)
-	PreemptMMallocingOffset     uintptr // Offset of m.mallocing (int32)
+	PreemptStackLoOffset  uintptr // Offset of stack.lo (always 0)
+	PreemptStackHiOffset  uintptr // Offset of stack.hi (always 8)
+	PreemptOffsetsValid   uint32  // 1 when offsets have been initialized
+	PreemptGMOffset       uintptr // Offset of g.m from g pointer
+	PreemptMLocksOffset   uintptr // Offset of m.locks from m pointer
+	PreemptMGsignalOffset uintptr // Offset of m.gsignal from m pointer
 )
 
 // TimerIRQCount is incremented by assembly on each timer IRQ.
@@ -159,78 +145,10 @@ func InitPreemptConfig(tickRate, preemptIntervalMs, timeUpdateHz int) {
 // Checked by exception handler after TimerIRQHandlerAsm returns.
 var NeedsThreadPreempt uint32
 
-// Diagnostic counters for timer preemption debugging (written by assembly)
-var DbgTimerReachedCheck uint64   // timer ticks that reached deadline comparison
-var DbgTimerDeadlineHit uint64    // times current >= deadline (preempt signaled)
-var DbgTimerDeadlineNotHit uint64 // times current < deadline (no preempt)
-
-// Timer interval instrumentation (written by assembly timer handler)
-var DbgTimerPrevCounter uint64   // counter at previous timer fire
-var DbgTimerFirstCounter uint64  // counter at first timer fire
-var DbgTimerLatestCounter uint64 // counter at most recent timer fire
-var DbgTimerMaxDelta uint64      // largest gap between consecutive fires
-
-// Kernel time accounting - measures time spent in kernel mode
-// All values are in timer ticks (use SystemTimerFrequency to convert to seconds)
-var KernelTimerIRQTicks uint64      // Total ticks spent in timer IRQ handler
-var KernelSyscallTicks uint64       // Total ticks spent in syscall handlers
-var KernelContextSwitchTicks uint64 // Total ticks spent in context switches
-var SyscallCount uint64             // Total number of syscalls
-var ContextSwitchCount uint64       // Total number of context switches
-var KernelStartTick uint64          // Counter value at start of measurement
-
-// AddKernelTimerTicks adds ticks spent in timer IRQ handler (called from Go)
-//
-//go:nosplit
-func AddKernelTimerTicks(ticks uint64) {
-	atomic.AddUint64(&KernelTimerIRQTicks, ticks)
-}
-
-// AddKernelSyscallTicks adds ticks spent in syscall handler (called from Go)
-//
-//go:nosplit
-func AddKernelSyscallTicks(ticks uint64) {
-	atomic.AddUint64(&KernelSyscallTicks, ticks)
-	atomic.AddUint64(&SyscallCount, 1)
-}
-
-// AddKernelContextSwitchTicks adds ticks spent in context switch (called from Go)
-//
-//go:nosplit
-func AddKernelContextSwitchTicks(ticks uint64) {
-	atomic.AddUint64(&KernelContextSwitchTicks, ticks)
-	atomic.AddUint64(&ContextSwitchCount, 1)
-}
-
-// GetKernelTimeStats returns kernel time statistics
-// Returns: timerTicks, syscallTicks, contextSwitchTicks, totalKernelTicks
-//
-//go:nosplit
-func GetKernelTimeStats() (timerTicks, syscallTicks, contextSwitchTicks, totalKernelTicks uint64) {
-	timerTicks = atomic.LoadUint64(&KernelTimerIRQTicks)
-	syscallTicks = atomic.LoadUint64(&KernelSyscallTicks)
-	contextSwitchTicks = atomic.LoadUint64(&KernelContextSwitchTicks)
-	totalKernelTicks = timerTicks + syscallTicks + contextSwitchTicks
-	return
-}
-
-// StartKernelTimeAccounting initializes the start tick for elapsed time calculation
-//
-//go:nosplit
-func StartKernelTimeAccounting() {
-	atomic.StoreUint64(&KernelStartTick, ReadCounterValue())
-}
-
-// GetElapsedTicks returns the elapsed ticks since StartKernelTimeAccounting was called
-//
-//go:nosplit
-func GetElapsedTicks() uint64 {
-	start := atomic.LoadUint64(&KernelStartTick)
-	if start == 0 {
-		return 0
-	}
-	return ReadCounterValue() - start
-}
+// Counter at the first and the most recent timer fire (written by the timer
+// handler; the status line computes the measured tick rate from them)
+var DbgTimerFirstCounter uint64
+var DbgTimerLatestCounter uint64
 
 // System timer frequency in Hz - read from CNTFRQ_EL0 at init.
 // Exported for use by other packages and assembly.
@@ -249,33 +167,13 @@ func InitPreemption() {
 	// Read offsets from runtime
 	offsets := getPreemptOffsets()
 
-	// Store in globals for assembly access
-	PreemptStackGuard0Offset = offsets.StackGuard0Offset
-	PreemptPreemptOffset = offsets.PreemptOffset
-	PreemptPreemptStopOffset = offsets.PreemptStopOffset
-	PreemptGStatusOffset = offsets.GStatusOffset
+	// Store in globals
 	PreemptStackLoOffset = offsets.StackLoOffset
 	PreemptStackHiOffset = offsets.StackHiOffset
-	PreemptStackPreemptValue = offsets.StackPreemptValue
-	PreemptGRunning = offsets.GRunning
-	PreemptGScan = offsets.GScan
 	PreemptGMOffset = offsets.GMOffset
-	PreemptMG0Offset = offsets.MG0Offset
 	PreemptMLocksOffset = offsets.MLocksOffset
 	PreemptMGsignalOffset = offsets.MGsignalOffset
-	PreemptMSignalPendingOffset = offsets.MSignalPendingOffset
-	PreemptMPreemptGenOffset = offsets.MPreemptGenOffset
-	PreemptMCurgOffset = offsets.MCurgOffset
-	PreemptMMallocingOffset = offsets.MMallocingOffset
 
 	// Memory barrier to ensure all stores are visible before setting valid flag
 	atomic.StoreUint32(&PreemptOffsetsValid, 1)
-}
-
-// GetTimerTicksFor10ms returns the number of timer ticks for 10ms interval.
-// Uses SystemTimerFrequency to compute accurate tick count.
-//
-//go:nosplit
-func GetTimerTicksFor10ms() uint64 {
-	return (SystemTimerFrequency * 10) / 1000
 }

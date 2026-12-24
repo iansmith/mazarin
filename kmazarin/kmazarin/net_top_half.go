@@ -41,7 +41,6 @@ import (
 
 //go:nosplit
 func netTopHalf() {
-	atomic.AddUint32(&dbgNetIRQCount, 1)
 	if netISRBase != 0 {
 		_ = asm.MmioRead8(netISRBase) // Ack interrupt
 	}
@@ -101,7 +100,6 @@ func netTopHalf() {
 			break
 		}
 		descIdx := uint16(info.Tag)
-		atomic.AddUint32(&dbgNetTxDrained, 1)
 
 		var txTag uint16
 		if int(descIdx) < len(dev.TxTagByDescIdx) {

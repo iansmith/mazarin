@@ -88,8 +88,6 @@ func blockTopHalf() {
 			}
 		}
 
-		atomic.AddUint32(&dbgBlockAsyncEvents, 1)
-
 		// Write completion to the io_uring CQ. The device's status byte is not
 		// read, so a failed request completes like a successful one.
 		cqWritten := false
@@ -127,15 +125,8 @@ func blockTopHalf() {
 			asm.InvalidateDCacheRange(usedVA, 4)
 			atomic.StoreUint32(&dbgBlockEmptyRawUsedIdx, uint32(asm.MmioRead16(usedVA+2)))
 			atomic.StoreUint32(&dbgBlockEmptyLastUsedIdx, uint32(eng.VQ.LastUsedIdx))
-			atomic.StoreUint64(&dbgBlockEmptyUsedPtr, uint64(usedVA))
 		}
 	}
-	// Snapshot VQ state (nothing reads these)
-	atomic.StoreUint32(&dbgBlockLastNumFree, uint32(eng.VQ.NumFree))
-	atomic.StoreUint32(&dbgBlockLastUsedIdx, uint32(eng.VQ.LastUsedIdx))
-	atomic.StoreUint32(&dbgBlockLastAvailIdx, uint32(eng.VQ.Available.Idx))
-
-	atomic.AddUint32(&dbgBlockIRQAsync, 1)
 	WakeIOUringFromIRQ()
 }
 

@@ -52,9 +52,9 @@ func runContextMarshalSelfTest() {
 	klog.Criticalf("[CTX]", "[ctx-selftest] OK — amd64 SaveContextFromFrame populates all %d ThreadContext fields; dual-home TLSG + per-frame vector verified\n",
 		reflect.TypeFor[ThreadContext]().NumField())
 
-	// MAZ-143: deterministic RED/GREEN for the (g,SP)-mismatch detector — shares
+	// MAZ-143: deterministic RED/GREEN for the (g,SP) guard — shares
 	// this gated, quiescent, thread-0-only boot point and the scratch globals.
-	runGSPMismatchSelfTest()
+	runGSPGuardSelfTest()
 	// MAZ-147 Option B: deterministic RED→GREEN for the m.locks checkpoint — the
 	// save hides g0's m.locks from a foreign m0 reader (RED without the fix) and
 	// stashes the count+addr for the asm resume re-arm. Same gated, quiescent,

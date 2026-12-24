@@ -10,10 +10,6 @@ import (
 	"unsafe"
 )
 
-// debugPaging enables verbose page fault debugging output
-// Set to false for production, true for debugging
-const debugPaging = false
-
 // pfContextShepherdID is set at the top of HandlePageFault / HandleUserPageFault
 // so that allocPTPage (deeper in the nosplit chain) can read it without adding
 // function calls to its frame. Single-CPU, so globals are safe.
@@ -99,24 +95,6 @@ func inAllocatedUserRegion(va uint64) bool {
 	return currentShepherdSpanContains(va)
 }
 
-// debugPrint conditionally outputs a character if debugging is enabled.
-//
-//go:nosplit
-func debugPrint(c byte) {
-	if debugPaging {
-		serial.PollWrite(c)
-	}
-}
-
-// debugPrintHex conditionally outputs a hex value if debugging is enabled.
-//
-//go:nosplit
-func debugPrintHex(val uint64) {
-	if debugPaging {
-		serial.RawUARTHex64(val)
-	}
-}
-
 // Page table level shift constants (shared across all architectures).
 // For 4KB granule: 4-level tables.
 const (
@@ -132,38 +110,6 @@ const (
 // Memory layout constants come from runtime configuration (auxv).
 // NO hardcoded addresses - everything is derived at runtime from Cardinal.
 
-// pfDbg* mirror HandleUserPageFault's stack-resident locals into .bss just
-// before zeroPageSlow runs (MAZ-136 trample hunt). If the local pageAddr or
-// framePA differs from its mirror right after the zero, the handler's OWN
-// stack frame was zeroed — i.e. the freshly-allocated frame's scratch
-// mapping aliased the exception stack. See the [PGCLOB] check at the
-// zeroPageSlow call site.
-var (
-	pfDbgPageAddr  uint64
-	pfDbgFramePA   uint64
-	pfDbgScratchVA uint64
-)
-
-// pgClobDiagnostic prints the [PGCLOB] stack-zeroed-under-us evidence.
-// Deliberately NOT nosplit (and noinline): its frame would push the
-// exception-vector nosplit chain over the 792 B budget. Only reached when
-// HandleUserPageFault's own frame was provably corrupted — terminal path.
-//
-//go:noinline
-func pgClobDiagnostic(pageAddrNow, framePANow uint64) {
-	serial.RawUARTPuts("[PGCLOB] stack zeroed under us: pageAddr=0x")
-	serial.RawUARTHex64(pageAddrNow)
-	serial.RawUARTPuts(" was=0x")
-	serial.RawUARTHex64(pfDbgPageAddr)
-	serial.RawUARTPuts(" framePA now=0x")
-	serial.RawUARTHex64(framePANow)
-	serial.RawUARTPuts(" was=0x")
-	serial.RawUARTHex64(pfDbgFramePA)
-	serial.RawUARTPuts(" scratchVA=0x")
-	serial.RawUARTHex64(pfDbgScratchVA)
-	serial.RawUARTPuts("\r\n")
-}
-
 // Globals set during initialization
 // All globals use lazy initialization to avoid relocation issues.
 // The relocation script would corrupt compile-time initialized values
@@ -176,7 +122,6 @@ var (
 	pfLastFaultAddr   uintptr // Last faulting address (to detect repeated faults)
 	pfRepeatCount     uint64  // Counter for repeated faults at same page
 	// NOTE: processL0PA global removed - use readCurrentL0PA() to get current L0PA
-	ttbr1L1PA uintptr // Physical address of TTBR1 L1 table (lazy init)
 	// NOTE: ptPoolNext removed - PT allocation now uses unified pool
 )
 
@@ -377,19 +322,10 @@ func HandlePageFault(faultAddr uintptr) bool {
 	// Cache the shepherd ID for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
 
-	// DEBUG: Print 'G' at absolute entry (before anything else)
-	debugPrint('G')
-	// DEBUG: Breadcrumb H = HandlePageFault entry
-	debugPrint('H')
-
 	// Lazy initialization - call InitPaging to read config and set up TTBR0/TTBR1
 	if !pagingInitialized {
-		debugPrint('I') // DEBUG: Init path
 		InitPaging()
-		debugPrint('i') // DEBUG: InitPaging done
 	}
-
-	debugPrint('5') // DEBUG: After init
 
 	// Check if fault is in manageable range
 	// Use constants directly to avoid deep config chain in nosplit context
@@ -397,9 +333,6 @@ func HandlePageFault(faultAddr uintptr) bool {
 	kmazarinVAEnd := kmazarinVAStart + uintptr(getKmazarinSize())
 	heapStart := uintptr(constants.KernelHeapStart)
 	heapEnd := uintptr(constants.KernelHeapEnd)
-	debugPrint('7') // DEBUG: Calculated ranges
-
-	debugPrint('8') // DEBUG: Before stack checks
 
 	// Check if fault is in stack regions (should be pre-mapped by Cardinal!)
 	g0StackBottom := uintptr(constants.KernelG0StackBottom)
@@ -407,50 +340,26 @@ func HandlePageFault(faultAddr uintptr) bool {
 	excStackBottom := uintptr(constants.KernelExcStackBottom)
 	excStackTop := uintptr(constants.KernelExcStackTop)
 
-	debugPrint('9') // DEBUG: Stack vars calculated
-
 	if faultAddr >= g0StackBottom && faultAddr < g0StackTop {
 		// Fault in g0 stack region - should not happen!
-		debugPrint('S')
-		debugPrint('0')
-		debugPrint('!')
-		debugPrint('[')
-		debugPrintHex(uint64(faultAddr))
-		debugPrint(']')
 		return false
 	}
-	debugPrint('a') // DEBUG: passed g0 stack check
 
 	if faultAddr >= excStackBottom && faultAddr < excStackTop {
 		// Fault in exception stack region - should not happen!
-		debugPrint('S')
-		debugPrint('1')
-		debugPrint('!')
-		debugPrint('[')
-		debugPrintHex(uint64(faultAddr))
-		debugPrint(']')
 		return false
 	}
-	debugPrint('b') // DEBUG: passed exc stack check
 
 	// Check if fault is in valid range: either in kmazarin binary OR in heap
 	// These ranges may not be contiguous (heap can be in lower TTBR1 space)
 	inKmazarin := faultAddr >= kmazarinVAStart && faultAddr < kmazarinVAEnd
 	inHeap := faultAddr >= heapStart && faultAddr < heapEnd
 	if !inKmazarin && !inHeap {
-		// DEBUG: R = Range check failed, print fault address
-		debugPrint('R')
-		debugPrint('!')
-		debugPrint('[')
-		debugPrintHex(uint64(faultAddr))
-		debugPrint(']')
 		return false
 	}
-	debugPrint('c') // DEBUG: passed range check
 
 	// Align to page boundary
 	pageAddr := faultAddr &^ (PageSize - 1)
-	debugPrint('d') // DEBUG: aligned
 
 	// Track repeated faults at the same page
 	if pageAddr == pfLastFaultAddr {
@@ -464,80 +373,33 @@ func HandlePageFault(faultAddr uintptr) bool {
 	frame := AllocKernelFrame()
 	if frame == 0 {
 		// Always print alloc failure diagnostics (direct UART)
-		hexChars := "0123456789ABCDEF"
-		serial.PollWrite('O')
-		serial.PollWrite('O')
-		serial.PollWrite('M')
-		serial.PollWrite(' ')
-		serial.PollWrite('s')
-		serial.PollWrite('u')
-		serial.PollWrite('c')
-		serial.PollWrite('=')
-		for i := 60; i >= 0; i -= 4 {
-			serial.PollWrite(hexChars[(pfSuccessCount>>uint(i))&0xF])
-		}
-		serial.PollWrite(' ')
-		serial.PollWrite('r')
-		serial.PollWrite('p')
-		serial.PollWrite('t')
-		serial.PollWrite('=')
-		for i := 60; i >= 0; i -= 4 {
-			serial.PollWrite(hexChars[(pfRepeatCount>>uint(i))&0xF])
-		}
-		serial.PollWrite(' ')
-		serial.PollWrite('v')
-		serial.PollWrite('a')
-		serial.PollWrite('=')
-		fa := uint64(faultAddr)
-		for i := 60; i >= 0; i -= 4 {
-			serial.PollWrite(hexChars[(fa>>uint(i))&0xF])
-		}
-		serial.PollWrite(' ')
-		serial.PollWrite('b')
-		serial.PollWrite('p')
-		serial.PollWrite('=')
-		bp := GetBumpAllocatedPages()
-		for i := 60; i >= 0; i -= 4 {
-			serial.PollWrite(hexChars[(bp>>uint(i))&0xF])
-		}
-		serial.PollWrite('\r')
-		serial.PollWrite('\n')
+		serial.RawUARTPuts("OOM suc=")
+		serial.RawUARTHex64(pfSuccessCount)
+		serial.RawUARTPuts(" rpt=")
+		serial.RawUARTHex64(pfRepeatCount)
+		serial.RawUARTPuts(" va=")
+		serial.RawUARTHex64(uint64(faultAddr))
+		serial.RawUARTPuts(" bp=")
+		serial.RawUARTHex64(GetBumpAllocatedPages())
+		serial.RawUARTPuts("\r\n")
 		return false
 	}
-
-	debugPrint('e') // DEBUG: about to map
 
 	// Map the page FIRST: the frame is zeroed through pageAddr below.
 	if !mapPage(pageAddr, frame) {
-		// DEBUG: M = Map failed
-		debugPrint('M')
-		debugPrint('!')
 		return false
 	}
-	debugPrint('m') // DEBUG: mapped
 
 	// Zero the frame through pageAddr, the VA just mapped to it.
-	debugPrint('Z') // DEBUG: about to zero
-	debugPrint('[')
-	debugPrintHex(uint64(pageAddr))
-	debugPrint(']')
-	debugPrint('>')
-	debugPrintHex(uint64(frame))
-	debugPrint('<')
-
 	// Extra barrier before accessing newly-mapped memory
 	dsbSY()
 	isbSY()
-	debugPrint('B') // DEBUG: barriers done
 
 	// Zero the page via the just-mapped VA
 	zeroPageSlow(pageAddr)
-	debugPrint('z') // DEBUG: zeroing done
 
-	debugPrint('1') // DEBUG: after zero, before pfSuccessCount++
 	// Track success
 	pfSuccessCount++
-	debugPrint('2') // DEBUG: after pfSuccessCount++
 
 	return true
 }
@@ -548,9 +410,6 @@ var repeatFaultLastAddr uintptr
 var repeatFaultCount int
 
 const repeatFaultMax = 10
-
-// userPFCount tracks total user page faults for diagnostic breadcrumbs.
-var userPFCount uint64
 
 // HandleUserPageFault handles a page fault at a userspace virtual address.
 // This is called from the exception handler for data/instruction aborts from userspace.
@@ -565,8 +424,6 @@ var userPFCount uint64
 //
 //go:nosplit
 func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
-	userPFCount++
-
 	// Cache the shepherd ID for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
 
@@ -674,31 +531,7 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 	if scratchVA == 0 {
 		return false // FAIL - can't give uninitialized page to userspace
 	}
-	// DEBUG (MAZ-136 trample hunt): mirror this invocation's stack-resident
-	// state into globals BEFORE zeroing. The deterministic !F: signature is
-	// this function's spilled pageAddr reading back as ZERO at the
-	// verify-at-user deref below, with IST-rotation accounting PERFECTLY
-	// balanced — i.e. nothing delivered onto this stack; something ZEROED it.
-	// The prime suspect is zeroPageSlow itself: if framePA aliases the
-	// exception stack's physical page (allocator double-hand-out) or the
-	// scratch mapping resolves to the wrong PA, the next line zeroes OUR OWN
-	// frame. The globals survive (they're in .bss, not on this stack); the
-	// post-zero comparison below catches the clobber in the act.
-	pfDbgPageAddr = uint64(pageAddr)
-	pfDbgFramePA = uint64(framePA)
-	pfDbgScratchVA = uint64(scratchVA)
 	zeroPageSlow(scratchVA)
-	// Validate all three mirrored values, including scratchVA: if only the
-	// scratch VA slot was clobbered, the downstream CleanPageCache/TLB ops below
-	// would otherwise run on a wrong VA undetected.
-	if uint64(pageAddr) != pfDbgPageAddr || uint64(framePA) != pfDbgFramePA || uint64(scratchVA) != pfDbgScratchVA {
-		// Non-nosplit diagnostic (repeatFaultDiagnostic pattern): the print
-		// bodies blow the 792 B nosplit chain budget if inlined here. The
-		// kernel is provably corrupt on this path, so the morestack hazard
-		// of leaving the nosplit chain is moot.
-		pgClobDiagnostic(uint64(pageAddr), uint64(framePA))
-		return false // → pf_neither_handled: full register/ISTCT dump + halt
-	}
 
 	// CRITICAL SYNCHRONIZATION SEQUENCE:
 	// 1. Clean the data cache for the entire page to push zeros to memory
@@ -713,20 +546,6 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 
 	// 4. ISB to synchronize the instruction stream
 	isbSY()
-
-	// DEBUG: Post-zeroing verification — read back first 8 bytes through the
-	// linear map to confirm the page is actually zero. If not, something is
-	// writing to this PA between zeroing and use.
-	verifyWord := *(*uint64)(unsafe.Pointer(scratchVA))
-	if verifyWord != 0 {
-		serial.RawUARTPuts("[ZERO_VERIFY_FAIL] PA=0x")
-		serial.RawUARTHex64(uint64(framePA))
-		serial.RawUARTPuts(" VA=0x")
-		serial.RawUARTHex64(uint64(pageAddr))
-		serial.RawUARTPuts(" word0=0x")
-		serial.RawUARTHex64(verifyWord)
-		serial.RawUARTPuts("\r\n")
-	}
 
 	return true
 }
@@ -812,68 +631,31 @@ func mapPage(va, pa uintptr) bool {
 	l2Idx := (va >> L2Shift) & 0x1FF
 	l3Idx := (va >> L3Shift) & 0x1FF
 
-	// DEBUG: Print indices
-	debugPrint('[')
-	debugPrint('I')
-	debugPrintHex(uint64(l1Idx))
-	debugPrint('/')
-	debugPrintHex(uint64(l2Idx))
-	debugPrint('/')
-	debugPrintHex(uint64(l3Idx))
-	debugPrint(']')
-
 	// Select root page table (arch-specific: ARM64 checks bit 63 for TTBR0/TTBR1,
 	// x86_64 always uses the single PML4 from CR3).
 	l0PA := selectRootPageTable(va)
-	debugPrint('T')
-	debugPrintHex(uint64(l0PA))
 
 	// Get L0 table VA
 	l0VA := paToVA(l0PA)
-	debugPrint('V')
-	debugPrintHex(uint64(l0VA))
 	if l0VA == 0 {
-		debugPrint('0')
-		debugPrint('!')
 		return false
 	}
 
-	// Calculate L0 entry address and print for debug
-	l0EntryAddr := l0VA + l0Idx*8
-	debugPrint('E')
-	debugPrintHex(uint64(l0EntryAddr))
-
 	// Read L0 entry
-	debugPrint('R')
-	l0Entry := (*uint64)(unsafe.Pointer(l0EntryAddr))
-
-	// DEBUG: Print L0 entry value
-	debugPrint('(')
-	debugPrintHex(*l0Entry)
-	debugPrint(')')
+	l0Entry := (*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
 
 	var l1VA uintptr
 
 	if !pteIsValid(*l0Entry) {
 		// Need to allocate L1 table (new for expanded VA space support)
-		debugPrint('L')
-		debugPrint('1')
-		debugPrint('N') // DEBUG: New L1 table needed
-
 		l1VA = allocPTPage()
 		if l1VA == 0 {
-			debugPrint('1')
-			debugPrint('a')
-			debugPrint('!')
 			return false
 		}
 
 		// Get physical address of new L1 table
 		l1PA := walkPageTable(l1VA)
 		if l1PA == 0 {
-			debugPrint('1')
-			debugPrint('w')
-			debugPrint('!')
 			return false
 		}
 
@@ -892,19 +674,11 @@ func mapPage(va, pa uintptr) bool {
 		l1VA = paToVA(l1PA)
 	}
 	if l1VA == 0 {
-		debugPrint('2')
-		debugPrint('!')
 		return false
 	}
 
 	// Read L1 entry
 	l1Entry := (*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	// DEBUG: Print L1 entry value
-	debugPrint('L')
-	debugPrint('1')
-	debugPrint('=')
-	debugPrintHex(*l1Entry)
-	debugPrint('|')
 
 	var l2VA uintptr
 
@@ -912,16 +686,12 @@ func mapPage(va, pa uintptr) bool {
 		// Need to allocate L2 table
 		l2VA = allocPTPage()
 		if l2VA == 0 {
-			debugPrint('3')
-			debugPrint('!')
 			return false
 		}
 
 		// CRITICAL FIX: Use walkPageTable instead of vaToPa!
 		l2PA := walkPageTable(l2VA)
 		if l2PA == 0 {
-			debugPrint('w')
-			debugPrint('!')
 			return false
 		}
 
@@ -931,30 +701,19 @@ func mapPage(va, pa uintptr) bool {
 		l2PA := pteExtractPA(*l1Entry)
 		l2VA = paToVA(l2PA)
 		if l2VA == 0 {
-			debugPrint('4')
-			debugPrint('!')
 			return false
 		}
 	}
 
 	// Read L2 entry
 	l2Entry := (*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	// DEBUG: Print L2 entry value before modification
-	debugPrint('L')
-	debugPrint('2')
-	debugPrint('=')
-	debugPrintHex(*l2Entry)
-	debugPrint('|')
 
 	var l3VA uintptr
 
 	if !pteIsValid(*l2Entry) {
-		debugPrint('N') // DEBUG: New L3 table needed
 		// Need to allocate L3 table
 		l3VA = allocPTPage()
 		if l3VA == 0 {
-			debugPrint('5')
-			debugPrint('!')
 			return false
 		}
 
@@ -964,27 +723,11 @@ func mapPage(va, pa uintptr) bool {
 		// to find the actual PA.
 		l3PA := walkPageTable(l3VA)
 		if l3PA == 0 {
-			debugPrint('W')
-			debugPrint('!')
 			return false
 		}
-		// DEBUG: Print both VAs and PAs
-		debugPrint('{')
-		debugPrintHex(uint64(l3VA))
-		debugPrint(':')
-		debugPrintHex(uint64(l3PA))
-		debugPrint('}')
 
 		// Link new L3 table into L2 (arch-specific PTE format)
 		*l2Entry = makeTablePTE(l3PA)
-
-		// DEBUG: Print new L2 entry value
-		debugPrint('L')
-		debugPrint('2')
-		debugPrint('N')
-		debugPrint('=')
-		debugPrintHex(*l2Entry)
-		debugPrint('|')
 
 		// Clean cache for L2 entry so hardware page walker can see it
 		dcCIVAC(uintptr(unsafe.Pointer(l2Entry)))
@@ -993,18 +736,12 @@ func mapPage(va, pa uintptr) bool {
 		// Verify L2 entry readback
 		readback := *l2Entry
 		if readback != makeTablePTE(l3PA) {
-			debugPrint('V')
-			debugPrint('!')
-			debugPrintHex(readback)
 			return false
 		}
-		debugPrint('V') // DEBUG: Verified L2
 	} else {
 		l3PA := pteExtractPA(*l2Entry)
 		l3VA = paToVA(l3PA)
 		if l3VA == 0 {
-			debugPrint('6')
-			debugPrint('!')
 			return false
 		}
 	}
@@ -1014,35 +751,20 @@ func mapPage(va, pa uintptr) bool {
 	pteValue := makeKernelPagePTE(pa)
 	*l3Entry = pteValue
 
-	// DEBUG: Print L3 entry details
-	debugPrint('L')
-	debugPrint('3')
-	debugPrint('@')
-	debugPrintHex(uint64(l3VA + l3Idx*8))
-	debugPrint('=')
-	debugPrintHex(pteValue)
-	debugPrint('|')
-
 	// Clean cache for L3 entry so hardware page walker can see it
 	dcCIVAC(uintptr(unsafe.Pointer(l3Entry)))
 	dsbSY()
-	debugPrint('C') // DEBUG: Cache cleaned
 
 	// Verify L3 entry readback
 	l3Readback := *l3Entry
 	if l3Readback != pteValue {
-		debugPrint('X')
-		debugPrint('!')
 		return false
 	}
-	debugPrint('X') // DEBUG: Verified L3
 
 	// Memory barriers and TLB invalidate
 	tlbiVAE1IS(va)
 	dsbSY()
 	isbSY()
-
-	debugPrint('T') // DEBUG: TLB invalidated
 
 	return true
 }
