@@ -77,50 +77,6 @@ type SoftIRQReturn struct {
 	Events    [MaxHIDEvents]HIDEvent // Events array
 }
 
-// CompletionRingSize is the number of event slots in a CompletionRing.
-// (4096 - 32 header) / 8 bytes per HIDEvent = 508. Fills one 4KB page exactly.
-const CompletionRingSize = 508
-
-// CompletionRing is a shared-memory MPSC ring buffer for IRQ completion
-// delivery. The kernel IRQ top-half writes events directly to this page;
-// userspace polls it without any syscall.
-//
-// Producer (kernel top-half): acquires Lock, writes event, advances Tail.
-// Consumer (userspace): reads events, advances Head (no lock needed).
-//
-// The page is allocated by userspace and pinned by the kernel via
-// SysRegisterCompletionRing. It must not contain Go pointers.
-//
-// Total size: 32 + 508*8 = 4096 bytes (exactly one 4KB page).
-type CompletionRing struct {
-	Head     uint32                       // atomic: consumer index (userspace)
-	Tail     uint32                       // atomic: producer index (kernel top-half)
-	Capacity uint32                       // informational ring size (CompletionRingSize), set by kernel; NEVER used for kernel index math (MAZ-194)
-	Flags    uint32                       // overflow counter (low bits)
-	Lock     uint32                       // CAS spinlock for multi-core producers
-	_        [3]uint32                    // pad header to 32 bytes
-	Events   [CompletionRingSize]HIDEvent // event slots
-}
-
-// EventSlot returns the Events index for a ring counter value (producer
-// tail or consumer head). One definition of the completion-ring index
-// math — the kernel IRQ-path push and the userspace poller both call it.
-// It deliberately ignores the Capacity field: the header lives in the
-// user-shared ring page, so userspace can scribble Capacity at any time —
-// index math in the IRQ path must use only the compile-time constant
-// (MAZ-194). A scribbled Capacity would otherwise early-wrap over
-// unconsumed events (0 < cap < 508), bounds-panic the kernel (cap > 508),
-// or mod-zero-panic it (cap == 0).
-//
-// nosplit: called (inlined today, but do not rely on that) from the
-// nosplit IRQ top-half chain via completionRingPush; asm-implies-nosplit
-// transitivity must hold even if a future edit defeats inlining.
-//
-//go:nosplit
-func (r *CompletionRing) EventSlot(idx uint32) uint32 {
-	return idx % CompletionRingSize
-}
-
 // InputDeviceInfo describes an available input device.
 // Returned by the QueryInputDevices syscall.
 type InputDeviceInfo struct {
@@ -151,14 +107,6 @@ const (
 
 // AbsMax is the maximum absolute axis value reported by virtio-tablet (0-32767).
 const AbsMax = 32767
-
-// InputEventCode is the mailbox notification code for HID input events.
-// Sent by the kernel IRQ top-half when events are written to the WM's
-// shared completion ring.
-const InputEventCode int64 = 0x4201
-
-// BlockIOCompleteCode is the mailbox notification code for block I/O completions.
-const BlockIOCompleteCode int64 = 0x4200
 
 // BlockVirtualIRQ is the virtual IRQ number for the kernel block device.
 // Used by the disk shepherd to register for block device ownership via RegisterSoftIRQ.

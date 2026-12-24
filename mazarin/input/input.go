@@ -1,8 +1,8 @@
 // Package input provides keyboard/mouse event types and keycode translation.
 //
 // The channel-based Keyboard()/Mouse() APIs have been removed. Rachel (the
-// window manager) receives HID events via a shared completion ring and
-// classifies them in userspace. Focused shepherds receive forwarded events
+// window manager) receives HID events through io_uring and classifies them in
+// userspace. Focused shepherds receive forwarded events
 // from rachel via ring buffer IPC.
 package input
 

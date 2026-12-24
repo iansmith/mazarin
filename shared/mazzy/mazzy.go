@@ -54,7 +54,7 @@ const (
 	SysAttrIncrementI64       = MazzySyscallBase + 43 // 0x102B - Atomically increment int64 attribute
 	SysRequestWindowManager   = MazzySyscallBase + 44 // 0x102C - Claim window manager role
 	SysAttrWriteCollI64       = MazzySyscallBase + 45 // 0x102D - Write int64 collection to value attribute
-	// slot 46 freed (was WaitInputEvent — rachel uses completion ring now)
+	// slot 46 freed (was WaitInputEvent — rachel gets input through io_uring)
 	SysSharePages             = MazzySyscallBase + 47 // 0x102F - Map caller's page into target shepherd's space
 	// slots 48-49 freed (were SysMailboxSend/SysMailboxRecv — all IPC uses uring now)
 	SysRegisterCursor         = MazzySyscallBase + 50 // 0x1032 - Register cursor image
@@ -63,7 +63,7 @@ const (
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
 	SysBlockSubmit     = MazzySyscallBase + 55 // 0x1037 - Async block I/O submit (returns IOTag)
 	// slot 56 freed (was SysReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
-	SysRegisterCompletionRing = MazzySyscallBase + 57 // 0x1039 - Register shared completion ring page
+	// slot 57 freed (was SysRegisterCompletionRing)
 	SysIOUringSetup           = MazzySyscallBase + 58 // 0x103A - Create io_uring instance (pin ring page)
 	SysIOUringEnter           = MazzySyscallBase + 59 // 0x103B - Submit SQEs + wait for CQEs
 	SysSharePagesWithTarget   = MazzySyscallBase + 60 // 0x103C - Share caller's pages into target shepherd

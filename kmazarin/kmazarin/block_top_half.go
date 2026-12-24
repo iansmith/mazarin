@@ -108,7 +108,7 @@ func blockTopHalf() {
 
 			atomic.AddUint32(&dbgBlockAsyncEvents, 1)
 
-			// Write completion: io_uring CQ if active and not full, else legacy path.
+			// Write completion: io_uring CQ if active and not full, else the soft IRQ ring.
 			cqWritten := false
 			if ioRing != nil {
 				cqTail := ioRing.CQTail
@@ -126,21 +126,14 @@ func blockTopHalf() {
 				}
 			}
 			if !cqWritten {
-				// No active CQ, or CQ full: fall back to the legacy completion ring.
+				// No active CQ, or CQ full: push to the block soft IRQ ring.
 				atomic.AddUint32(&dbgBlockCQEMissed, 1)
 				ev := hid.HIDEvent{
 					Type:  tag,
 					Code:  status,
 					Value: info.UsedLen,
 				}
-				crKVA := blockCompletionRingKVA
-				if crKVA != 0 {
-					if !completionRingPush(crKVA, ev) {
-						atomic.AddUint32(&dbgBlockRingFull, 1)
-					}
-				} else {
-					ringPush(&topHalfBlockRing, ev)
-				}
+				ringPush(&topHalfBlockRing, ev)
 			}
 
 			// Clear metadata slot

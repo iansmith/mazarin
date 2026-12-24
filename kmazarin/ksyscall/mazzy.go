@@ -58,7 +58,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	43: SyscallAttrIncrementI64,     // AttrIncrementI64 = 0x102B
 	44: SyscallRequestWindowManager, // RequestWindowManager = 0x102C
 	45: SyscallAttrWriteCollI64,     // AttrWriteCollI64 = 0x102D
-	// slot 46 freed (was WaitInputEvent — rachel uses completion ring now)
+	// slot 46 freed (was WaitInputEvent — rachel gets input through io_uring)
 	47: SyscallSharePages, // SharePages = 0x102F
 	// slots 48-49 freed (were MailboxSend/MailboxRecv — all IPC uses uring now)
 	50: SyscallRegisterCursor, // RegisterCursor = 0x1032
@@ -67,7 +67,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
 	55: SyscallBlockSubmit, // BlockSubmit = 0x1037
 	// slot 56 freed (was SyscallReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
-	57: SyscallRegisterCompletionRing, // RegisterCompletionRing = 0x1039
+	// slot 57 freed (was SyscallRegisterCompletionRing)
 	58: SyscallIOUringSetup,           // IOUringSetup = 0x103A
 	59: SyscallIOUringEnter,           // IOUringEnter = 0x103B
 	60: SyscallSharePagesWithTarget,   // SharePagesWithTarget = 0x103C
