@@ -112,17 +112,16 @@ func mmap(addr unsafe.Pointer, n uintptr, prot, flags, fd int32, off uint32) (un
 		return nil, 12 // ENOMEM
 	}
 
-	// PROT_NONE with a hint address: this is sysReserveOS asking to reserve VA
-	// space. Honor the hint if it falls within our heap pool — no physical
-	// backing is needed, the page fault handler allocates frames on demand
-	// when sysMapOS later issues MAP_FIXED within this range.
-	// We don't advance the bump pointer because this is just a VA reservation.
+	// PROT_NONE with a hint: sysReserveOS asks for address space, at this
+	// address if it is free. It may only get the hint if nothing else uses the
+	// range, and the bump allocator cannot tell: what lies behind the last heap
+	// arena is whatever it handed out next, such as the runtime's own arena
+	// table. So refuse every hint. The
+	// runtime then drops it and reserves again without one, which takes a fresh
+	// range from the bump pointer. Returning another address here instead would
+	// lose that range, because the runtime gives it back and munmap is a stub.
 	if prot == _kmazarinProtNone && addr != nil {
-		hintVal := uint64(uintptr(addr))
-		if hintVal >= heapStart && hintVal+alignedLength <= heapEnd {
-			return addr, 0
-		}
-		return nil, 12 // ENOMEM — hint not in our pool
+		return nil, 12 // ENOMEM
 	}
 
 	// Non-MAP_FIXED: bump allocate from heap
