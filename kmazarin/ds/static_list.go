@@ -2,6 +2,8 @@
 
 package ds
 
+import "unsafe"
+
 // StaticList is a fixed-capacity list that STORES ELEMENTS BY VALUE.
 // P is the pointer type (*Thread), E is the element type (Thread).
 // Uses pointer receivers for all operations to avoid copying large structs.
@@ -64,17 +66,18 @@ func (l *StaticList[P, E]) ReservedGet(index int) P {
 	return P(&l.Data[index])
 }
 
-// ReservedSet marks a reserved slot as in use (one-way operation).
+// ReservedSet marks a reserved slot as in use (one-way operation) and clears
+// its element, so call it before filling the element in.
 // Once set, a reserved slot cannot be cleared back to unused.
 // Index must be in range [0, reserved).
-// Does nothing if index is out of range.
+// Does nothing if index is out of range or the slot is already in use.
 //
 //go:nosplit
 func (l *StaticList[P, E]) ReservedSet(index int) {
-	if index < 0 || index >= l.reserved {
+	if index < 0 || index >= l.reserved || l.InUse[index] {
 		return
 	}
-	l.InUse[index] = true
+	l.take(index)
 }
 
 // ReservedEmpty returns true if the reserved slot at index is not in use.
@@ -89,7 +92,36 @@ func (l *StaticList[P, E]) ReservedEmpty(index int) bool {
 	return !l.InUse[index]
 }
 
-// Allocate returns pointer to next free slot and marks it in use.
+// take marks slot i in use and sets every byte of its element to zero. It is
+// the only place a slot becomes used, so a new owner never sees what the last
+// one left. The clear is here and not in Release because a released element
+// can still be written: a thread that exits has its registers saved into its
+// slot once more on the way out.
+//
+// The loops store plain integers. `*p = zero` would be shorter, but for an
+// element with a pointer in it the compiler adds a garbage collector write
+// barrier. The barrier needs the buffer of the current P, and the kernel also
+// calls this from system call handlers, which run on a borrowed g0: its P can
+// be nil or in the middle of something else. Leaving the barrier out is safe as
+// long as nobody still uses a pointer read out of the old element.
+//
+//go:nosplit
+func (l *StaticList[P, E]) take(i int) P {
+	p := &l.Data[i]
+	base, size := unsafe.Pointer(p), unsafe.Sizeof(*p)
+	off := uintptr(0)
+	for ; off+8 <= size; off += 8 {
+		*(*uint64)(unsafe.Add(base, off)) = 0
+	}
+	for ; off < size; off++ {
+		*(*byte)(unsafe.Add(base, off)) = 0
+	}
+	l.InUse[i] = true
+	return P(p)
+}
+
+// Allocate returns a pointer to the next free slot's element, set to zero, and
+// marks the slot in use.
 // Returns (slot_index, element_pointer).
 // Only considers non-reserved slots (starting from l.reserved).
 // The caller should set element.TID = slot_index for proper ID tracking.
@@ -99,9 +131,8 @@ func (l *StaticList[P, E]) ReservedEmpty(index int) bool {
 func (l *StaticList[P, E]) Allocate() (int, P) {
 	for i := l.reserved; i < len(l.InUse); i++ {
 		if !l.InUse[i] {
-			l.InUse[i] = true
 			l.count++
-			return i, P(&l.Data[i])
+			return i, l.take(i)
 		}
 	}
 	panic("StaticList exhausted: no free slots available")

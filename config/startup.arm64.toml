@@ -51,7 +51,7 @@ path = "/xfertest.maz"
 
 # MAZ-114 fork+exec+wait4 end-to-end acceptance smoke (the MAZ-62 umbrella DoD).
 # forkexectest.elf is a FULL ELF (not a .maz) that os/exec's /forkexecchild.elf
-# in four scenarios. PASS = `[forkexectest] PASS all checks done` + per-stage
+# in five scenarios. PASS = `[forkexectest] PASS all checks done` + per-stage
 # `[forkexectest] PASS ...` lines in the serial log.
 #
 # Re-enabled by MAZ-127 (vfork double-return fix). Process-flavor clone now

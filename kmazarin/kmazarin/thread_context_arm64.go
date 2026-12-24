@@ -102,25 +102,19 @@ func (ctx *ThreadContext) RestoreSyscallNum(v uint64) {}
 //go:nosplit
 func (ctx *ThreadContext) SetCloneTLS(tls uint64) {}
 
-// SetupForUserspace initializes the context for a new userspace thread.
+// SetupForUserspace initializes the context for a new userspace thread. ctx
+// must be zero, as it is in a newly allocated thread slot: a new program
+// starts with zero general and vector registers and the default FPCR and FPSR
+// (both zero). A clone child takes its parent's instead (doContextSwitchImpl).
 //
 //go:nosplit
 func (ctx *ThreadContext) SetupForUserspace(entryPoint, stackPtr uint64) {
 	if entryPoint == 0 {
 		serial.PollWrite('Q') // Q = SetupForUserspace with entry=0
 	}
-	for i := range ctx.X {
-		ctx.X[i] = 0
-	}
 	ctx.SP = stackPtr
 	ctx.ELR = entryPoint
 	ctx.SPSR = 0 // EL0t, AArch64, interrupts unmasked
-	// A new program starts with zero vector registers and the default FPCR
-	// and FPSR (both zero), not with what the last owner of this thread
-	// slot left. A clone child takes its parent's instead (doContextSwitchImpl).
-	ctx.FPSR = 0
-	ctx.FPCR = 0
-	ctx.V = [64]uint64{}
 }
 
 // initThread0Context is a no-op on ARM64 (no segment selectors needed).

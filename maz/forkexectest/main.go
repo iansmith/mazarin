@@ -14,14 +14,16 @@
 // `[forkexectest] PASS all checks done` or `[forkexectest] FAIL checks failed`
 // line. `go tool boot-grade` reads the serial log: it requires the PASS lines
 // listed in config/boot-markers.<arch>.txt and fails the boot on any FAIL line
-// (the run-arm64 and run-x86_64 tasks call it). The four stages map to the
-// four DoD items:
+// (the run-arm64 and run-x86_64 tasks call it). Stages 1 to 4 map to
+// the four DoD items:
 //
 //	Stage 1 (DoD 1): single child exits 42; wait4 recovers pid + status 42.
 //	Stage 2 (DoD 2): in-child intent — redirected stdout + changed cwd visible
 //	                 in the child.
 //	Stage 3 (DoD 3): concurrent children — N at once, each reaped exactly once.
 //	Stage 4 (DoD 4): clean failure — wait4 with no child returns ECHILD, no hang.
+//	Stage 5 (MAZ-228): children that exit inside a signal handler, one after
+//	                 the other; each must still receive its signal.
 //
 // Every step that waits for a child (Start, Wait, Output, wait4) runs under a
 // time limit (maz/internal/teststage). A child exit that is never reported
@@ -53,6 +55,14 @@ const (
 	// the `go build -p N` shape (DoD item 3).
 	concurrentN = 8
 
+	// quitChildren is how many children stage 5 runs, one after the other.
+	// The first leaves the slot behind, so at least two are needed; the
+	// kernel without the fix failed at the second. One child takes 15 to 20 s
+	// under software emulation, so there are not many more.
+	quitChildren = 3
+	// quitExit is the status the Go runtime exits with on SIGQUIT.
+	quitExit = 2
+
 	// childLimit is the limit of one step that starts a child or waits for
 	// one. Measured under software emulation (TCG, five boots at once, with
 	// xfertest's stages running beside it): 4 to 10 s to start one child and
@@ -69,10 +79,16 @@ var stages = teststage.New(tag, func(line string) { os.Stdout.WriteString(line) 
 func main() {
 	stages.Say("start")
 
-	ok := stages.Run("single child", childLimit, stageSingleChild)
+	canStart := stages.Run("single child", childLimit, stageSingleChild)
+	ok := canStart
 	ok = stages.Run("in-child intent", childLimit, stageInChildIntent) && ok
 	ok = stageConcurrent() && ok
 	ok = stages.Run("clean failure", noChildLimit, stageCleanFailure) && ok
+	if canStart {
+		ok = stageExitInHandler() && ok
+	} else {
+		stages.Say("SKIP exit in handler: no child can be started")
+	}
 
 	if ok {
 		stages.Say("PASS all checks done")
@@ -242,6 +258,37 @@ func stageCleanFailure(st *teststage.Stage) bool {
 	}
 	st.Say(fmt.Sprintf("FAIL clean failure: wait4(-1) wpid=%d err=%v (want ECHILD; expected to fail when an earlier stage left a child behind)", wpid, err))
 	return false
+}
+
+// stageExitInHandler runs children that die inside a signal handler (MAZ-228).
+// The kernel keeps "this thread is in a signal handler" in the thread's slot,
+// and delivers no signal while it is set. A dead child's slots are the first
+// free ones, so the next child gets them. If the kernel hands a slot on with
+// the old state, that child never sees its signal and exits 68.
+func stageExitInHandler() bool {
+	for i := 0; i < quitChildren; i++ {
+		if !stages.Run(fmt.Sprintf("exit in handler: child %d", i), childLimit, func(st *teststage.Stage) bool {
+			cmd := exec.Command(childPath, "--quit")
+			wireStdio(cmd)
+			// The runtime prints a stack trace on SIGQUIT; keep it short.
+			cmd.Env = append(os.Environ(), "GOTRACEBACK=none")
+			err := cmd.Run()
+			code, pid, ok := exitInfo(cmd, err)
+			if !ok {
+				st.Say(fmt.Sprintf("FAIL exit in handler: child %d err=%v", i, err))
+				return false
+			}
+			if code != quitExit {
+				st.Say(fmt.Sprintf("FAIL exit in handler: child %d pid=%d status=%d want=%d (68: its signal never came)", i, pid, code, quitExit))
+				return false
+			}
+			return true
+		}) {
+			return false
+		}
+	}
+	stages.Say(fmt.Sprintf("PASS exit in handler: %d children", quitChildren))
+	return true
 }
 
 // exitInfo extracts (exitCode, pid, ok) from a finished exec.Cmd. ok is false
