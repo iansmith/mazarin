@@ -81,7 +81,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	68: SyscallTransferDMAClump,       // TransferDMAClump = 0x1044 (MAZ-29 client→net.elf page handoff)
 	69: SyscallShareNetPageWithClient, // ShareNetPageWithClient = 0x1045 (MAZ-29 net.elf→client per-stream send ring)
 	70: SyscallUnshareFromTarget,      // UnshareFromTarget = 0x1046 (MAZ-53 Mode 2 Release: revoke a previously-shared mapping)
-	71: SyscallCloneExec,              // CloneExec = 0x1047 (MAZ-120: combined clone+execve from a staged ELF + buffered intent)
+	71: SyscallCloneExec,              // CloneExec = 0x1047 (MAZ-120: combined clone+execve from a staged ELF + params region)
 	72: SyscallReapVforkTransient,     // ReapVforkTransient = 0x1048 (MAZ-63: reap transient after successful vfork execve)
 	73: SyscallGetVforkReservedPID,    // GetVforkReservedPID = 0x1049 (MAZ-63: query reserved child PID for a vfork transient TID)
 }

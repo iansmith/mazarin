@@ -91,14 +91,6 @@ func SyscallCloneExec(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 		klog.Errf("[CloneExec] ERROR: malformed params blob len=%d: %v\n", paramsBytes, err)
 		return ceEFAULT
 	}
-	// Cap-check intent/cwd up front (DoCloneExecWork re-checks authoritatively).
-	if len(params.Intent) > proc.MaxStartupIntentOps {
-		return ceE2BIG
-	}
-	if len(params.Cwd) > proc.MaxStartupCwdBytes {
-		return ceENAMETOOLONG
-	}
-
 	// Retrieve the reserved PID and transient TID for this vfork child (MAZ-127).
 	// SyscallCloneExec runs in the linux-dispatcher worker thread's SVC context,
 	// not in the transient vfork thread. The linux-dispatcher passes the original
@@ -121,8 +113,6 @@ func SyscallCloneExec(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 		CallerShepherd:    shepherd,
 		Argv:              params.Argv,
 		Envp:              params.Envp,
-		Intent:            params.Intent,
-		Cwd:               params.Cwd,
 		ReservedPID:       reservedPID,
 		TransientTID:      int32(transientTID),
 		ParentSID:         proc.ShepherdId(params.VforkCallerSID),

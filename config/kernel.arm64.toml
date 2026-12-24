@@ -52,9 +52,9 @@ suppress_kernel_serial = false
 # default — flip to true to re-run the verification.
 kmem_leak_test = false
 
-# MAZ-112: run the clone_exec intent-visibility race self-test at boot. Creates
+# MAZ-112: run the clone_exec startup-state race self-test at boot. Creates
 # a real clone_exec child and checks its race-sensitive startup state
-# (ParentPID + buffered intent + chdir target) is already populated the moment
+# (ParentPID + stdio redirect mask) is already populated the moment
 # the child becomes schedulable, then reaps the child. Logs [clone-exec-race]
 # PASS (window closed) or FAIL (fields observed unset). OFF by default — flip to
 # true to re-run the verification.

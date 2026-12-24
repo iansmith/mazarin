@@ -39,11 +39,11 @@ type KernelConfig struct {
 	// teardown-primitive verification.
 	KmemLeakTest bool `toml:"kmem_leak_test"`
 
-	// CloneExecRaceTest runs the MAZ-112 clone_exec intent-visibility race
+	// CloneExecRaceTest runs the MAZ-112 clone_exec startup-state race
 	// self-test at boot (before launching shepherds, while the system is
 	// quiescent). It creates a real clone_exec child and, at the moment the
 	// child becomes schedulable, reads back its race-sensitive startup state
-	// (ParentPID + buffered intent + chdir target), then reaps the child. It
+	// (ParentPID + stdio redirect mask), then reaps the child. It
 	// logs [clone-exec-race] PASS when the fields are already populated
 	// (window closed) or FAIL when they are observed unset. OFF by default;
 	// enable only to verify the race fix.

@@ -655,7 +655,7 @@ func simpleMain() {
 		RestoreIRQs(savedDAIF)
 	}
 
-	// MAZ-112 clone_exec intent-visibility race self-test. Gated by config; OFF
+	// MAZ-112 clone_exec startup-state race self-test. Gated by config; OFF
 	// by default. Same quiescent-window rationale as the kmem leak test above:
 	// run IRQ-off before launchEmbeddedFS while only thread 0 exists, so the
 	// synthetic child is created and reaped without the scheduler ever running

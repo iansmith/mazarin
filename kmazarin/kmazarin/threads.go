@@ -2679,15 +2679,14 @@ func CreateUserspaceThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr) i
 }
 
 // CreateCloneExecThread creates the child thread for a clone_exec, populating
-// its race-sensitive startup state (parent identity + buffered intent + chdir
-// target) UNDER schedulerLock, BEFORE the child is enqueued to the ready queue.
+// its race-sensitive startup state (parent identity + stdio redirect mask)
+// UNDER schedulerLock, BEFORE the child is enqueued to the ready queue.
 //
 // MAZ-112: CreateUserspaceThread enqueues the child (State=ThreadReady) before
 // returning, so the child is schedulable immediately. The clone_exec worker
-// (DoCloneExecWork) previously populated ParentPID / StartupIntent / StartupCwd
-// AFTER the create call, via a lock-free scan — leaving a window where a
-// consumer racing the child's first instruction could observe them unset
-// (MAZ-113 is the future reader). Folding the population into the locked
+// (DoCloneExecWork) previously populated ParentPID AFTER the create call, via
+// a lock-free scan — leaving a window where a consumer racing the child's first
+// instruction could observe it unset. Folding the population into the locked
 // critical section here closes that window. Returns the child TID and PID so
 // the caller needn't re-find the new shepherd by its L0 page-table address.
 //
@@ -2697,8 +2696,8 @@ func CreateUserspaceThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr) i
 // run under schedulerLock.
 //
 //go:nosplit
-func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, intent []proc.CloneExecIntentOp, cwd []byte, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
-	return createCloneExecThreadImpl(&NormalSchedulerFunc, entryPoint, stackPtr, pageTableL0PA, parentPID, reservedPID, intent, cwd, stdioRedirectMask)
+func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
+	return createCloneExecThreadImpl(&NormalSchedulerFunc, entryPoint, stackPtr, pageTableL0PA, parentPID, reservedPID, stdioRedirectMask)
 }
 
 // createCloneExecThreadImpl is the shared internal implementation behind both
@@ -2708,16 +2707,16 @@ func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, p
 //
 // SetStartupState is called after Shepherds.Allocate and before
 // enqueueReadySchedLockHeld, so the race-sensitive fields are visible the
-// moment the child becomes schedulable. SetStartupState is nosplit and copies
-// only into fixed arrays — no heap allocation in the lock-held region. For the
-// boot-launched path (parentPID=0, nil intent/cwd) it is a no-op on the freshly
-// zeroed slot.
+// moment the child becomes schedulable. SetStartupState is nosplit and stores
+// two scalars — no heap allocation in the lock-held region. For the
+// boot-launched path (parentPID=0, mask=0) it is a no-op on the freshly zeroed
+// slot.
 //
 // reservedPID (MAZ-127) is the child PID reserved at vfork clone time (0 = none).
 // If non-zero, adopt the reserved PID instead of allocating a fresh one.
 //
 //go:nosplit
-func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, intent []proc.CloneExecIntentOp, cwd []byte, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
+func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
 	// BEGIN CRITICAL SECTION - protect all scheduling data structures:
 	// shepherdIdAllocator, proc.Shepherds, threadList, the ready queue
 	savedDAIF := sf.DisableAndSaveDAIF()
@@ -2753,7 +2752,7 @@ func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, p
 	// child is enqueued and becomes schedulable. The stdio redirect mask
 	// (MAZ-149) rides along — SyscallWrite reads it on the child's very first
 	// write, so it must be visible before enqueue.
-	p.SetStartupState(parentPID, intent, cwd, stdioRedirectMask)
+	p.SetStartupState(parentPID, stdioRedirectMask)
 
 	// Allocate thread slot from static list (panics if exhausted)
 	_, t := threadList.Allocate()
@@ -2803,14 +2802,14 @@ func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, p
 
 // createUserspaceThreadImpl is the internal implementation with sf for testing.
 // A boot-launched shepherd carries no clone_exec startup state, so this
-// delegates to createCloneExecThreadImpl with an empty parent / intent / cwd /
-// redirect mask — SetStartupState(0, nil, nil, 0) is a no-op on the freshly
+// delegates to createCloneExecThreadImpl with no parent and no redirect mask —
+// SetStartupState(0, 0) is a no-op on the freshly
 // zeroed Shepherd slot, so the resulting thread is identical to the
 // pre-MAZ-112 path (boot shepherds keep console stdio).
 //
 //go:nosplit
 func createUserspaceThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr) int16 {
-	tid, _ := createCloneExecThreadImpl(sf, entryPoint, stackPtr, pageTableL0PA, 0, 0, nil, nil, 0)
+	tid, _ := createCloneExecThreadImpl(sf, entryPoint, stackPtr, pageTableL0PA, 0, 0, 0)
 	return tid
 }
 

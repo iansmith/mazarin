@@ -1,18 +1,17 @@
 // clone_exec.go — kernel-side combined clone+execve handler (MAZ-75).
 //
 // DoCloneExecWork is the worker-thread half of the clone_exec syscall. The
-// linux shepherd buffers the in-child setup ops (dup3/close/chdir/F_SETFD)
-// between a process-flavor clone and its matching execve, then flushes them
-// in a single kernel-internal clone_exec call carrying the pre-loaded target
-// ELF, argv/envp, the parent identity, and the buffered intent. This handler:
+// linux shepherd turns an execve into a single kernel-internal clone_exec call
+// carrying the pre-loaded target ELF, argv/envp and the parent identity. This
+// handler:
 //
 //  1. copies + validates the target ELF out of the caller's address space,
 //  2. builds a fresh address space (page table + framebuffer + constraint),
 //  3. loads the ELF segments + user stack,
 //  4. creates the child's first thread via CreateCloneExecThread, which
 //     atomically allocates the child PID + Shepherd slot AND populates the
-//     race-sensitive startup state (parent identity + buffered intent + chdir
-//     target) under schedulerLock before the child is enqueued (MAZ-112),
+//     race-sensitive startup state (parent identity + stdio redirect mask)
+//     under schedulerLock before the child is enqueued (MAZ-112),
 //  5. registers the non-race-sensitive child setup (introspection fields, VA
 //     spans + the IPC ring) lock-free on the worker thread, and
 //  6. delivers EventExecComplete to the parent (MAZ-71).
@@ -46,13 +45,12 @@ import (
 // positive "error" code would be misread as a (huge) PID. Negative errnos
 // keep success and failure unambiguous for the eventual shepherd caller.
 const (
-	ceEFAULT       int64 = -14 // EFAULT — bad address (ELF copy / null caller)
-	ceENOEXEC      int64 = -8  // ENOEXEC — bad ELF format or wrong machine
-	ceENOMEM       int64 = -12 // ENOMEM — page table / mapping / shepherd alloc failed
-	ceE2BIG        int64 = -7  // E2BIG — too many buffered intent ops / params over ARG_MAX
-	ceENAMETOOLONG int64 = -36 // ENAMETOOLONG — chdir target path too long
-	ceEINVAL       int64 = -22 // EINVAL — misaligned region / bad page count (SVC entry)
-	ceEAGAIN       int64 = -11 // EAGAIN — kernel worker busy / no thread to switch to
+	ceEFAULT  int64 = -14 // EFAULT — bad address (ELF copy / null caller)
+	ceENOEXEC int64 = -8  // ENOEXEC — bad ELF format or wrong machine
+	ceENOMEM  int64 = -12 // ENOMEM — page table / mapping / shepherd alloc failed
+	ceE2BIG   int64 = -7  // E2BIG — params over ARG_MAX
+	ceEINVAL  int64 = -22 // EINVAL — misaligned region / bad page count (SVC entry)
+	ceEAGAIN  int64 = -11 // EAGAIN — kernel worker busy / no thread to switch to
 )
 
 // maybeWakeVforkParentOnFailure wakes the parked vfork parent when a
@@ -86,20 +84,6 @@ func DoCloneExecWork(req *proc.CloneExecRequest) int64 {
 		maybeWakeVforkParentOnFailure(req, ceENOEXEC)
 		return ceENOEXEC
 	}
-	// Cap-check the buffered intent + cwd before allocating anything. These
-	// come from the shepherd-side caller; rejecting an oversized request up
-	// front keeps the failure free of teardown.
-	if len(req.Intent) > proc.MaxStartupIntentOps {
-		klog.Errf("[CloneExec] ERROR: intent ops %d > max %d\n", len(req.Intent), proc.MaxStartupIntentOps)
-		maybeWakeVforkParentOnFailure(req, ceE2BIG)
-		return ceE2BIG
-	}
-	if len(req.Cwd) > proc.MaxStartupCwdBytes {
-		klog.Errf("[CloneExec] ERROR: cwd len %d > max %d\n", len(req.Cwd), proc.MaxStartupCwdBytes)
-		maybeWakeVforkParentOnFailure(req, ceENAMETOOLONG)
-		return ceENAMETOOLONG
-	}
-
 	filename := "/cloneexec.elf"
 	if len(req.Filename) > 0 {
 		filename = string(req.Filename)
@@ -188,15 +172,14 @@ func DoCloneExecWork(req *proc.CloneExecRequest) int64 {
 
 	// Create the child's first thread. This atomically allocates the child PID
 	// + Shepherd slot under schedulerLock, populates the race-sensitive startup
-	// state (ParentPID + buffered intent + chdir target) via SetStartupState,
+	// state (ParentPID + stdio redirect mask) via SetStartupState,
 	// and enqueues the thread to the ready queue — all under the lock (see
 	// createCloneExecThreadImpl). Returning the PID directly lets us skip the
 	// O(n) L0PA scan DoRunShepherdWork uses.
 	//
-	// MAZ-112 intent-visibility: populating the race-sensitive fields before
-	// enqueue closes the window in which a consumer racing the child's first
-	// instruction (MAZ-113 is the future reader) could observe ParentPID /
-	// StartupIntent / StartupCwd unset. The non-race-sensitive fields below
+	// MAZ-112: populating the race-sensitive fields before enqueue closes the
+	// window in which a consumer racing the child's first instruction could
+	// observe them unset. The non-race-sensitive fields below
 	// (SymbolTable / HighestVA / Filename, the uring trio, Spans) stay here on
 	// the worker thread, OUTSIDE schedulerLock — AllocUringIPCRing is not
 	// nosplit, allocates pages, and takes the buddy lock, so it must never run
@@ -210,7 +193,7 @@ func DoCloneExecWork(req *proc.CloneExecRequest) int64 {
 		parentPID = req.ParentSID
 	}
 	_, newPID := CreateCloneExecThread(loadedProc.EntryPoint, loadedProc.StackTop, childL0PA,
-		parentPID, req.ReservedPID, req.Intent, req.Cwd, req.StdioRedirectMask)
+		parentPID, req.ReservedPID, req.StdioRedirectMask)
 
 	// O(1) lookup of the freshly created Shepherd (Allocate just registered it
 	// under newPID). ok is guaranteed true — the slot was allocated under the

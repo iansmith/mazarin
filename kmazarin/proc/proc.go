@@ -145,17 +145,6 @@ type Shepherd struct {
 	// (boot-time launched shepherd).
 	ParentPID ShepherdId
 
-	// MAZ-75: buffered in-child intent from clone_exec. Set by the kernel
-	// during DoCloneExecWork; consumed and cleared by the new shepherd's
-	// startup stub (landed via MAZ-78/79) BEFORE exec'ing the target ELF.
-	// Empty / zero for shepherds spawned outside clone_exec (boot-time
-	// launched, etc.). See kmazarin/proc/clone_exec.go for the type defs
-	// and the storage-vs-application split.
-	StartupIntent    [MaxStartupIntentOps]CloneExecIntentOp
-	NumStartupIntent uint32
-	StartupCwd       [MaxStartupCwdBytes]byte
-	StartupCwdLen    uint32
-
 	// StdioRedirectMask (MAZ-149) — per-process stdio redirect flag: bit 0 =
 	// fd 1 redirected away from the console, bit 1 = fd 2. Computed by the
 	// linux shepherd's sysExecve from the child's final FD-table state and
