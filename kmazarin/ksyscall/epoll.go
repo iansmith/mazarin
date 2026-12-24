@@ -121,7 +121,8 @@ func SyscallEventfd(_, _, _, _, _, _ uint64) int64 {
 // When the runtime registers the eventfd (EPOLL_CTL_ADD), captures ev.Data —
 // the pointer to netpollEventFd — so SyscallEpollPwait can return a synthetic
 // EPOLLIN event with the correct Data, letting the runtime call read(eventfd)
-// and reset netpollWakeSig after each wakeup.
+// and reset netpollWakeSig after each wakeup. The eventfd is the only fd that
+// can be added.
 //
 // Fast path: tries ReadUserUint64 directly. If the page is already mapped,
 // captures EventDataPtr and returns immediately.
@@ -136,10 +137,17 @@ func SyscallEpollCtl(epfd, op, fd, evtPtr, _, _ uint64) int64 {
 		return -9 // EBADF — epfd doesn't match our magic epoll fd
 	}
 
+	// Nothing else can be polled. Linux says EPERM for such an fd, and Go then
+	// uses it in blocking mode. Success would leave a reader of a pipe waiting
+	// for an event that never comes.
+	if op == EPOLL_CTL_ADD && (p.EventFd == 0 || fd != uint64(p.EventFd)) {
+		return -1 // EPERM
+	}
+
 	// When the runtime registers eventfd with epoll, it sets ev.Data = &netpollEventFd.
 	// Capture that pointer so we can return it in synthetic epoll events.
 	// EpollEvent layout: Events(uint32 @ offset 0), Data(uint64 @ offset 4).
-	if op == EPOLL_CTL_ADD && p.EventFd != 0 && fd == uint64(p.EventFd) && evtPtr != 0 {
+	if op == EPOLL_CTL_ADD && evtPtr != 0 {
 		if isKernel {
 			// Kernel caller: ev is a kernel object (the runtime's own
 			// netpollGenericInit local) — read it directly. The
