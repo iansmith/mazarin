@@ -34,10 +34,6 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 	seconds := ts[0]
 	nanoseconds := ts[1]
 
-	// Get current thread TID (not index!)
-	// AddDeadline uses WakeThreadAction which calls FindById, so it needs the TID
-	currentTID := int32(GetCurrentThreadTID())
-
 	// Get timer frequency
 	frequency := uint64(kirq.GetTimerFrequency())
 
@@ -69,15 +65,15 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 
 	atomic.AddUint64(&NanosleepRealSleepCount, 1)
 
-	// Add to static deadline queue (always available, initialized in InitThreads)
-	AddDeadlineStatic(deadline, currentTID)
-
-	// Block current thread and context-switch to another.
-	// ThreadBlockSleep unconditionally marks the thread sleeping. If no
-	// ready thread exists, it enters idleWaitForReadyThread (WFI loop)
-	// until the timer ISR processes our deadline and wakes a thread.
-	nextThread := ThreadBlockSleep()
-	SetSyscallSwitchTarget(nextThread)
+	// Block current thread and context-switch to another. ThreadBlockSleep
+	// arms the deadline itself, in the critical section that marks the
+	// thread sleeping (MAZ-279: armed here, a short sleep's deadline expired
+	// and was thrown away before the thread was sleeping). If no ready
+	// thread exists it waits for an interrupt in place, and returns 0 when
+	// this thread's own deadline is what ended the wait.
+	if nextThread := ThreadBlockSleep(deadline); nextThread != 0 {
+		SetSyscallSwitchTarget(nextThread)
+	}
 
 	return 0
 }

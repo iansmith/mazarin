@@ -11,18 +11,15 @@ func GetCurrentThread() uintptr
 // Returns the TID of the current thread.
 func GetCurrentThreadTID() int16
 
-// AddDeadline is provided by main package via go:linkname.
-// Adds a deadline to the queue. Returns false if queue not initialized.
-// Note: tid parameter is the thread TID (not index), used by WakeThreadAction.
-func AddDeadline(deadline uint64, tid int32) bool
-
 // AddDeadlineStatic is provided by main package via go:linkname.
 // Adds a deadline to the static (nosplit-safe) deadline queue.
 func AddDeadlineStatic(deadline uint64, tid int32)
 
 // ThreadBlockSleep is provided by main package via go:linkname.
-// Marks the current thread as sleeping and returns the next ready thread index.
-func ThreadBlockSleep() uintptr
+// Marks the current thread as sleeping until deadline (an absolute counter
+// value; 0 = until an explicit wake) and returns the next ready thread's
+// context, or 0 when the sleep ended before any other thread was ready.
+func ThreadBlockSleep(deadline uint64) uintptr
 
 // IsCurrentThreadUserspace is provided by main package via go:linkname.
 // Returns true if the current thread belongs to a userspace shepherd.

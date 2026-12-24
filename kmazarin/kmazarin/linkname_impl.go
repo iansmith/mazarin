@@ -81,15 +81,6 @@ func recordDelegateBlockForKsyscall(sysID uint16) {
 	RecordDelegateBlock(sysID)
 }
 
-// AddDeadline wrapper
-// Note: signature mismatch - main uses int16, ksyscall expects int32
-//
-//go:linkname addDeadlineForKsyscall mazzy/kmazarin/ksyscall.AddDeadline
-//go:nosplit
-func addDeadlineForKsyscall(deadline uint64, threadIdx int32) bool {
-	return AddDeadline(deadline, int16(threadIdx))
-}
-
 // AddDeadlineStatic wrapper — uses the static (nosplit-safe) deadline queue
 //
 //go:linkname addDeadlineStaticForKsyscall mazzy/kmazarin/ksyscall.AddDeadlineStatic
@@ -113,8 +104,8 @@ func cloneThreadForKsyscall(stack, returnAddr, spsr, mp, gp, fn uint64) int16 {
 //
 //go:linkname threadBlockSleepForKsyscall mazzy/kmazarin/ksyscall.ThreadBlockSleep
 //go:nosplit
-func threadBlockSleepForKsyscall() uintptr {
-	return ThreadBlockSleep(&NormalSchedulerFunc)
+func threadBlockSleepForKsyscall(deadline uint64) uintptr {
+	return ThreadBlockSleep(&NormalSchedulerFunc, deadline)
 }
 
 // GetCurrentThread wrapper - returns pointer to current thread
