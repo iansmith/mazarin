@@ -22,15 +22,6 @@
 //	                 in the child.
 //	Stage 3 (DoD 3): concurrent children — N at once, each reaped exactly once.
 //	Stage 4 (DoD 4): clean failure — wait4 with no child returns ECHILD, no hang.
-//
-// STATUS: this stage is DISABLED at boot (config/startup.arm64.toml) and BLOCKED
-// on MAZ-127. The merged fork/exec chain parks the process-flavor clone SVC and
-// never returns it, but Go's os/exec issues clone via syscall.rawVforkSyscall,
-// whose single SVC must return 0 (the vfork "child" return) before the runtime
-// can run the in-child setup + execve. So stages 1-3 currently hang at the first
-// clone (`delegate stuck: sysid=32`). Stage 4 does not depend on clone and PASSes
-// today. This harness is the acceptance vehicle MAZ-127 flips on once the kernel
-// honors the vfork double-return.
 package main
 
 import (
@@ -122,7 +113,10 @@ func stageSingleChild() bool {
 // stageInChildIntent is DoD item 2: the parent redirects the child's stdout to
 // a pipe and changes its working directory; the child prints its cwd, and the
 // parent reads it back. Both the redirected FD (the dup3 the os/exec child does
-// between clone and execve) and the chdir must have taken effect.
+// between clone and execve) and the chdir must have taken effect. The child
+// must also exit 0: it exits 67 when its exit-code argument does not parse,
+// and it prints the cwd before that, so the cwd check alone would pass a
+// corrupted argv or a wrong wait status.
 func stageInChildIntent() bool {
 	const wantDir = "/data" // a directory that exists on the mazzy disk image
 	cmd := exec.Command(childPath, "--intent", "0")
@@ -133,8 +127,13 @@ func stageInChildIntent() bool {
 	cmd.Stdin = os.Stdin
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
-	if _, _, ok := exitInfo(cmd, err); !ok {
+	code, _, ok := exitInfo(cmd, err)
+	if !ok {
 		say(fmt.Sprintf("FAIL in-child intent: unexpected err=%v", err))
+		return false
+	}
+	if code != 0 {
+		say(fmt.Sprintf("FAIL in-child intent: child exit status=%d want=0", code))
 		return false
 	}
 	got := strings.TrimSpace(string(out))
