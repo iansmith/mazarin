@@ -30,6 +30,25 @@ func TestPluginWithoutMazarinMainIsRefusedAtLink(t *testing.T) {
 	}
 }
 
+// A plugin linked without -dlopen-host-packages would carry its own
+// copy of the runtime, and no host could load it. It must not link.
+func TestPluginWithoutHostPackagesFlagIsRefusedAtLink(t *testing.T) {
+	mt := tools(t)
+	for _, arch := range linkArches {
+		t.Run(arch, func(t *testing.T) {
+			// The last -ldflags wins, so this drops the policy flag.
+			noPolicy := []string{"-ldflags=-linkmode=internal"}
+			_, log, err := mt.run(t, t.TempDir(), link{arch: arch, pkg: "plain", extra: noPolicy})
+			if err == nil {
+				t.Fatalf("a plugin without -dlopen-host-packages linked; want mazlink to refuse it")
+			}
+			if !strings.Contains(log, "requires -dlopen-host-packages") {
+				t.Fatalf("link failed, but not for the missing flag:\n%s", log)
+			}
+		})
+	}
+}
+
 // A relocation against a host symbol that no dynamic relocation can
 // express must fail the link. The fixture's assembly takes the address
 // of runtime.writeBarrier; assembled without -dynlink that is a direct
