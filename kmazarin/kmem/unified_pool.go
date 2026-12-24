@@ -183,13 +183,7 @@ func InitUnifiedPool() {
 	// as bootstrap pages and marked as used.
 	InitPageDescriptors(globalPool.initialNext, globalPool.end)
 
-	// Initialize the page tracker's PA->slot index array (MAZ-163), same
-	// bump allocator and PFN scheme as PageDescriptor above, so its pages
-	// are also counted as bootstrap pages by GetBumpAllocatedPages() below.
-	InitPageTrackerIndex(globalPool.initialNext, globalPool.end)
-
-	// Count how many pages the bump allocator used (PageDescriptor + page
-	// tracker index arrays)
+	// Count how many pages the bump allocator used (PageDescriptor array)
 	bootstrapPages := GetBumpAllocatedPages()
 
 	// MAZ-139: the g0/exc stacks are mapped at KernelStacksVirtBase

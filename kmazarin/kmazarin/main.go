@@ -655,14 +655,6 @@ func simpleMain() {
 		RestoreIRQs(savedDAIF)
 	}
 
-	// MAZ-163 page tracker shed-on-free self-test. Gated by config; OFF by
-	// default. Same quiescent-window rationale as the kmem leak test above.
-	if kernelCfg.PageTrackerTest {
-		savedDAIF := SaveAndDisableIRQs()
-		runPageTrackerSelfTest()
-		RestoreIRQs(savedDAIF)
-	}
-
 	// MAZ-112 clone_exec intent-visibility race self-test. Gated by config; OFF
 	// by default. Same quiescent-window rationale as the kmem leak test above:
 	// run IRQ-off before launchEmbeddedFS while only thread 0 exists, so the

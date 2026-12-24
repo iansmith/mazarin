@@ -1545,14 +1545,6 @@ func KernelIdleLoop() {
 		// Bottom-half goroutines get CPU time via Go's async preemption or
 		// when they're woken by channel sends and scheduled by the runtime.
 
-		// Bridge the page-tracking flag to its bottom-half channel: the
-		// producer sets an atomic flag, the send here wakes the goroutine.
-		if atomic.SwapUint32(&kmem.PageTrackingPending, 0) == 1 {
-			select {
-			case pageTrackingEventChan <- struct{}{}:
-			default:
-			}
-		}
 		// Flush any pending console ring data to userspace.
 		if softIRQConsole != nil {
 			softIRQConsole.CheckPendingWake()

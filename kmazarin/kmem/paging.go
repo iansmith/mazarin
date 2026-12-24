@@ -10,18 +10,14 @@ import (
 	"unsafe"
 )
 
-//go:linkname getCurrentThreadTID main.GetCurrentThreadTID
-func getCurrentThreadTID() int16
-
 // debugPaging enables verbose page fault debugging output
 // Set to false for production, true for debugging
 const debugPaging = false
 
-// pfContextShepherdID and pfContextThreadID are set at the top of HandlePageFault /
-// HandleUserPageFault so that allocPTPage (deeper in the nosplit chain) can read
-// them without adding function calls to its frame. Single-CPU, so globals are safe.
+// pfContextShepherdID is set at the top of HandlePageFault / HandleUserPageFault
+// so that allocPTPage (deeper in the nosplit chain) can read it without adding
+// function calls to its frame. Single-CPU, so globals are safe.
 var pfContextShepherdID int16 = 0 // default: kernel (PID 0)
-var pfContextThreadID int16 = -1
 
 // currentShepherdID returns the PID of the current shepherd, or 0 for kernel context.
 //
@@ -417,18 +413,6 @@ func allocPTPage() uintptr {
 	ptr := (*[512]uint64)(unsafe.Pointer(va))
 	clear(ptr[:])
 
-	// Queue deferred record for bottom-half page tracking.
-	// Use cached IDs from the current page fault context (set by HandlePageFault
-	// or HandleUserPageFault before calling into page table allocation).
-	QueueDeferredRecord(DeferredPageRecord{
-		PA:         pa,
-		VA:         va,
-		Type:       PageAllocKernelPT,
-		ShepherdID: pfContextShepherdID,
-		ThreadID:   pfContextThreadID,
-		Order:      0,
-	})
-
 	return va
 }
 
@@ -461,7 +445,6 @@ func WalkPageTable(va uintptr) uintptr {
 func HandlePageFault(faultAddr uintptr) bool {
 	// Cache shepherd/thread IDs for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
-	pfContextThreadID = getCurrentThreadTID()
 
 	// DEBUG: Print 'G' at absolute entry (before anything else)
 	debugPrint('G')
@@ -628,18 +611,6 @@ func HandlePageFault(faultAddr uintptr) bool {
 	pfSuccessCount++
 	debugPrint('2') // DEBUG: after pfSuccessCount++
 
-	// Queue deferred record for bottom-half page tracking
-	debugPrint('3') // DEBUG: before QueueDeferredRecord
-	QueueDeferredRecord(DeferredPageRecord{
-		PA:         frame,
-		VA:         pageAddr,
-		Type:       PageAllocKernelHeap,
-		ShepherdID: currentShepherdID(),
-		ThreadID:   getCurrentThreadTID(),
-		Order:      0,
-	})
-	debugPrint('4') // DEBUG: after QueueDeferredRecord
-
 	return true
 }
 
@@ -676,7 +647,6 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 
 	// Cache shepherd/thread IDs for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
-	pfContextThreadID = getCurrentThreadTID()
 
 	// Repeat-fault detection: halt if same page faults repeatedly
 	faultPage := faultAddr &^ (PageSize - 1)
@@ -851,16 +821,6 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 		serial.RawUARTPuts("\r\n")
 	}
 
-	// Queue deferred record for bottom-half page tracking
-	QueueDeferredRecord(DeferredPageRecord{
-		PA:         framePA,
-		VA:         pageAddr,
-		Type:       PageAllocUser,
-		ShepherdID: currentShepherdID(),
-		ThreadID:   getCurrentThreadTID(),
-		Order:      0,
-	})
-
 	return true
 }
 
@@ -903,7 +863,6 @@ func DemandMapUserPage(va uintptr, l0PA uintptr) uintptr {
 
 	// Set shepherd/thread context for AllocUserFrame tracking
 	pfContextShepherdID = currentShepherdID()
-	pfContextThreadID = getCurrentThreadTID()
 
 	if !inAllocatedUserRegion(uint64(va)) {
 		klog.Errf("[DemandMap] VA 0x%x not in valid region\n", va)
@@ -938,16 +897,6 @@ func DemandMapUserPage(va uintptr, l0PA uintptr) uintptr {
 	tlbiVMALLE1IS()
 	dsbSY()
 	isbSY()
-
-	// Track the allocation
-	QueueDeferredRecord(DeferredPageRecord{
-		PA:         framePA,
-		VA:         pageAddr,
-		Type:       PageAllocUser,
-		ShepherdID: pfContextShepherdID,
-		ThreadID:   pfContextThreadID,
-		Order:      0,
-	})
 
 	// Return PA with page offset
 	return framePA | (va & (PageSize - 1))
@@ -2444,12 +2393,9 @@ func MapPageInProcess(shepherdID int16, va, pa uintptr, elfFlags uint32) bool {
 	}
 	// Save/restore pfContext so allocPTPage attributes PT pages to target shepherd
 	savedPID := pfContextShepherdID
-	savedTID := pfContextThreadID
 	pfContextShepherdID = shepherdID
-	pfContextThreadID = -1
 	ok := mapUserPageWithL0(va, pa, elfFlags, p.PageTableL0PA)
 	pfContextShepherdID = savedPID
-	pfContextThreadID = savedTID
 	return ok
 }
 
@@ -2461,21 +2407,17 @@ func MapPageInProcess(shepherdID int16, va, pa uintptr, elfFlags uint32) bool {
 //go:nosplit
 func MapContiguousUserPages(shepherdID int16, l0PA, baseVA, basePA uintptr, numPages int) bool {
 	savedPID := pfContextShepherdID
-	savedTID := pfContextThreadID
 	pfContextShepherdID = shepherdID
-	pfContextThreadID = -1
 	elfFlags := uint32(ELF_PF_R | ELF_PF_W)
 	for i := 0; i < numPages; i++ {
 		va := baseVA + uintptr(i)*PageSize
 		pa := basePA + uintptr(i)*PageSize
 		if !mapUserPageWithL0(va, pa, elfFlags, l0PA) {
 			pfContextShepherdID = savedPID
-			pfContextThreadID = savedTID
 			return false
 		}
 	}
 	pfContextShepherdID = savedPID
-	pfContextThreadID = savedTID
 	return true
 }
 
@@ -2888,29 +2830,7 @@ func EnsureUserPageMappedWithL0(userVA uintptr, l0PA uintptr) (uintptr, bool) {
 	dsbSY()
 	isbSY()
 
-	// Track the allocation so the page is reclaimed on shepherd exit. The
-	// helper is non-nosplit to keep its DeferredPageRecord struct literal
-	// off this function's nosplit chain — same pattern as HandleUserPageFault's
-	// repeatFaultDiagnostic call.
-	queueEnsuredUserPageRecord(framePA, pageAddr)
-
 	return framePA, true
-}
-
-// queueEnsuredUserPageRecord is the deferred-record enqueue path lifted out of
-// EnsureUserPageMappedWithL0. Non-nosplit on purpose so its struct literal
-// doesn't count against the nosplit caller chain.
-//
-//go:noinline
-func queueEnsuredUserPageRecord(framePA, pageAddr uintptr) {
-	QueueDeferredRecord(DeferredPageRecord{
-		PA:         framePA,
-		VA:         pageAddr,
-		Type:       PageAllocUser,
-		ShepherdID: pfContextShepherdID,
-		ThreadID:   getCurrentThreadTID(),
-		Order:      0,
-	})
 }
 
 // resolveUserPageWithFallback returns the byte-offset PA for userVA,

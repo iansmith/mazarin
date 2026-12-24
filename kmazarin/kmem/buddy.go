@@ -448,11 +448,6 @@ func BuddyFreeTyped(pa uintptr, order int, pageType PageType) {
 		return
 	}
 
-	// Captured before the merge loop below can reassign pa to a merged
-	// buddy's (lower) address — the tracker record we need to shed was
-	// filed under the ORIGINAL pa, not whatever this block merges into.
-	originalPA := pa
-
 	pagesFreed := uint64(1) << uint(order)
 
 	buddyAlloc.lock.Lock()
@@ -531,23 +526,6 @@ func BuddyFreeTyped(pa uintptr, order int, pageType PageType) {
 	}
 
 	buddyAlloc.lock.Unlock()
-
-	// MAZ-163: shed the page tracker's record for this PA. BuddyFreeTyped is
-	// the common path every free eventually reaches (releasePageByPA,
-	// FreeBuffer, munmap.go, mmap.go's error-unwind), so enqueuing the
-	// deferred untrack here — rather than at each individual call site —
-	// gives the tracker exactly one shed point. This function is
-	// //go:nosplit on the SyscallMunmap -> munmapClump -> BuddyFreeTyped
-	// IRQ-off chain, so it must NOT call UntrackPage directly (splittable,
-	// O(n) scan under trackerLock — see page_tracker.go's doc comment).
-	// QueueDeferredRecord is nosplit and lock-free; the SAME ring as every
-	// TrackPage enqueue, deliberately — FIFO ordering across one ring is
-	// what keeps a PA's track/untrack/re-track sequence correctly ordered
-	// (see deferred.go's header comment for why a separate ring broke this).
-	QueueDeferredRecord(DeferredPageRecord{
-		Op: DeferredOpUntrack,
-		PA: originalPA,
-	})
 }
 
 // buddyRemoveSpecific removes a specific PA from a free list.
@@ -660,6 +638,26 @@ func PagesByType() [PageTypeCount]uint64 {
 	result := buddyPagesByType
 	buddyAlloc.lock.Unlock()
 	return result
+}
+
+// LogMemoryStats logs the outstanding pages by group, from the per-type
+// counters, which count every page of a multi-page block. "user" is the five
+// PageUser* types; "other" is every type not named on the line.
+func LogMemoryStats() {
+	byType := PagesByType()
+	var total uint64
+	for _, n := range byType {
+		total += n
+	}
+	heap := byType[PageKernelHeap]
+	kernelPT := byType[PageKernelPT]
+	user := byType[PageUserText] + byType[PageUserROData] + byType[PageUserData] +
+		byType[PageUserHeap] + byType[PageUserStack]
+	userPT := byType[PageUserPT]
+	fileBuf := byType[PageFileBuffer]
+	klog.Logf("[kmem] pages: total=%d kernelHeap=%d kernelPT=%d user=%d userPT=%d fileBuf=%d other=%d\n",
+		total, heap, kernelPT, user, userPT, fileBuf,
+		total-heap-kernelPT-user-userPT-fileBuf)
 }
 
 // LogMemStats prints a full memory breakdown to the serial console.
