@@ -63,9 +63,9 @@ func timerIRQHandlerInternal(irqNum uint64, framePtr uintptr, elr, spEl0 uint64)
 	info := kirq.TimerIRQHandlerCanPreempt(irqNum, framePtr, elr, spEl0)
 
 	// AMD64: Check if the current thread's preemption deadline has expired.
-	// On ARM64/RISC-V, TimerIRQHandlerAsm is called directly from the exception
-	// handler and sets NeedsThreadPreempt. On AMD64, the assembly handler isn't
-	// called from the exception path, so we check the deadline here instead.
+	// On ARM64, TimerIRQHandlerAsm is called directly from the exception
+	// handler and sets NeedsThreadPreempt. AMD64 has no such handler, so we
+	// check the deadline here instead.
 	t := GetCurrentThread()
 	if t != nil {
 		currentTick := kirq.ReadCounterValue()

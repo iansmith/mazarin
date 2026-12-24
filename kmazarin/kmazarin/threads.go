@@ -184,7 +184,7 @@ var timerHandlerDoneCount uint64
 // ProcessDeadlinesTopHalf is called from the timer top-half on both
 // architectures (exceptions_arm64.s, exceptions_amd64.s — grep for the CALL;
 // line numbers drift). kirq.TimerIRQCount is only incremented by
-// kirq.TimerIRQHandlerAsm which is NOT called on x86_64, so this counter is
+// kirq.TimerIRQHandlerAsm which exists only on ARM64, so this counter is
 // arch-universal.
 var scanTimerCount uint64
 
