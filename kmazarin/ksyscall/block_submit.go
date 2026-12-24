@@ -21,11 +21,6 @@ import (
 	"unsafe"
 )
 
-// blockAsyncEnabled tracks whether async mode has been activated.
-// Set to 1 on first SysBlockSubmit call.
-var blockAsyncEnabled uint32
-
-
 // SyscallBlockSubmit submits an async block I/O request.
 //
 // arg0 = requestType  (0 = read, 1 = write)
@@ -122,12 +117,6 @@ func SyscallBlockSubmit(arg0, arg1, arg2, arg3, arg4, _ uint64) int64 {
 		return -14 // EFAULT
 	}
 
-	// Enable async mode on first call
-	if atomic.LoadUint32(&blockAsyncEnabled) == 0 {
-		enableBlockAsyncMode()
-		atomic.StoreUint32(&blockAsyncEnabled, 1)
-	}
-
 	// For writes, clean cache so device sees userspace data
 	kernelVA := pa + constants.KernelVAOffset
 	if requestType == block.VIRTIO_BLK_T_OUT {
@@ -135,9 +124,8 @@ func SyscallBlockSubmit(arg0, arg1, arg2, arg3, arg4, _ uint64) int64 {
 		asm.DmaWmb()
 	}
 
-	// Submit via engine — use slotIdx=0 (async: one request at a time per submit call)
-	// extDataPA = page-aligned PA from DMA pool
-	tag, err := dev.DoBlockIOSubmit(requestType, startLBA, nil, 0, pa, uint32(totalBytes))
+	// Submit via engine. pa is the page-aligned PA from the DMA pool.
+	tag, err := dev.DoBlockIOSubmit(requestType, startLBA, pa, uint32(totalBytes))
 	if err != nil {
 		atomic.AddInt32(&clump.InFlight, -1)
 		klog.Errf("[BlockSubmit] submit failed: %v\n", err)
@@ -146,7 +134,7 @@ func SyscallBlockSubmit(arg0, arg1, arg2, arg3, arg4, _ uint64) int64 {
 
 	// Store per-tag metadata for the top-half completion handler.
 	// sidecarStatusVA: VA of the status byte in the sidecar slot.
-	sidecarSlot := dev.GetInFlightSidecar(0)
+	sidecarSlot := dev.SubmittedSidecar()
 	dataKernelVA := pa + constants.KernelVAOffset
 	if requestType == block.VIRTIO_BLK_T_OUT {
 		dataKernelVA = 0 // No cache invalidate needed for writes

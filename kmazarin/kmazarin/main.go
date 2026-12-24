@@ -588,18 +588,14 @@ func simpleMain() {
 	// Wire up block device IRQ: register with top-half dispatcher and
 	// enable at the interrupt controller so interrupts reach the CPU.
 	if irq := block.GetIRQNum(); irq != 0 {
-		SetBlockIRQ(irq, block.GetISRBase(), block.GetIOCompletePtr(), block.GetEnginePtr(), block.GetSidecarFreeBitsPtr())
+		SetBlockIRQ(irq, block.GetISRBase(), block.GetEnginePtr(), block.GetSidecarFreeBitsPtr())
 		enableMSIXDeviceIRQ(irq)
-		// Register async mode callback so doBlockIO (kernel polling path)
-		// can temporarily disable async mode during its polling loop.
-		block.GetDevice().SetAsyncMode = SetBlockAsyncMode
 	}
 
 	// Wire up net device IRQ (MAZ-28 step 2 — replaces MAZ-26 deferred-drain
 	// path). The bottom_half's net branch inlines the RX drain (PopUsedNoFree
 	// + CQE push) so SetNetIRQ now caches ISR base, RX engine, and device
-	// pointers in addition to the IRQ number. RxEng/TxEng remain disjoint
-	// so no SetAsyncMode callback is needed.
+	// pointers in addition to the IRQ number.
 	if irq := net.GetIRQNum(); irq != 0 {
 		SetNetIRQ(irq, net.GetISRBase(), net.GetRxEnginePtr(), net.GetTxEnginePtr(), net.GetDevicePtr())
 		enableMSIXDeviceIRQ(irq)

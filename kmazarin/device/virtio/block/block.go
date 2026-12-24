@@ -24,100 +24,52 @@ type VirtIOBlockDevice struct {
 	virtio.PCIDevice // Shared PCI transport (promoted fields: Bus, Slot, Func, etc.)
 
 	// PCI transport: Engine-based I/O (Phase 1)
-	Eng      virtio.Engine      // Owns the PCI virtqueue, submit/complete, IOComplete flag
+	Eng      virtio.Engine      // Owns the PCI virtqueue, submit/complete
 	Sidecars virtio.SidecarPool // Device-nGnRnE slots for protocol headers (req + status)
-
-	// MMIO transport: legacy I/O (RISC-V fallback, not Engine-managed)
-	Queue          virtio.VirtQueue // Virtqueue for MMIO mode only
-	QueueNotifyOff uint16           // Notify offset for MMIO mode only
 
 	// Device configuration
 	Capacity       uint64 // Total sectors
 	BlockSizeBytes uint32 // Bytes per sector (typically 512)
 
-	// MMIO transport (RISC-V): non-zero means MMIO mode, zero means PCI mode
-	MMIOBase uintptr
-
-	// DMA data buffer page.
-	// PCI mode: data buffer only (header/status live in sidecar slots).
-	// MMIO mode: combined header+status+data buffer (legacy layout).
-	DmaPagePA uintptr // Physical address of the DMA page
-	DmaPageVA uintptr // Virtual address of the DMA page (PA + KernelVAOffset)
-
 	// Interrupt-driven I/O
-	IRQNum     uint32 // Assigned IRQ number (0 = polling mode, no interrupts)
-	IOComplete uint32 // Atomic: MMIO mode only (PCI uses Eng.IOComplete)
+	IRQNum uint32 // Assigned IRQ number (0 = no interrupts)
 
-	// Phase 2: per-slot in-flight sidecar tracking (PCI only).
-	// Each slot corresponds to a data buffer region at DmaPagePA + slotIdx*BlockSizeBytes.
-	inFlightSidecars [MaxInFlight]virtio.SidecarSlot
-
-	// SetAsyncMode is a callback to temporarily disable the IRQ top-half's
-	// async completion mode. doBlockIO (kernel polling path) must disable
-	// async mode so the top-half doesn't drain the used ring before the
-	// polling loop sees it. Set by the kernel during init.
-	// Returns the previous mode value.
-	SetAsyncMode func(mode uint32) uint32
+	// Sidecar slot of the latest DoBlockIOSubmit.
+	submittedSidecar virtio.SidecarSlot
 }
 
 // Global device instance
 var virtioBlockDevice VirtIOBlockDevice
 
-// Init initializes the VirtIO block device.
-// Tries PCI first (works on all architectures), falls back to MMIO (RISC-V).
-// PCI transport uses MSI-X on AMD64 and ARM64 (via GICv2m), INTx on RISC-V (via PLIC).
+// Init initializes the VirtIO block device over PCI.
+// The transport uses MSI-X on AMD64 and ARM64 (via GICv2m).
 // The caller must enable the interrupt after Init returns.
 // Returns true on success, false if no device found or initialization failed.
 func Init() bool {
-	// Try PCI first (all architectures)
-	if findVirtIOBlock() {
-		dev := &virtioBlockDevice
-
-		// For PCI transport, configure MSI-X interrupts. The arch split (GICv2m
-		// doorbell on arm64, LAPIC on amd64) lives inside irq.ConfigureMSIXForDevice;
-		// no per-device wrapper is needed. The local is named irqNum to avoid
-		// shadowing the imported `irq` package.
-		if dev.MMIOBase == 0 {
-			irqNum := irq.ConfigureMSIXForDevice(dev.Bus, dev.Slot, dev.Func)
-			if irqNum != 0 {
-				dev.IRQNum = irqNum
-			}
-		}
-
-		// VirtIO handshake (MSI-X vector assigned if platform supports it)
-		if !virtioBlockInit() {
-			klog.Errf("[VirtIO Block] PCI device initialization failed\n")
-			return false
-		}
-		if !virtioBlockReadConfig() {
-			klog.Errf("[VirtIO Block] PCI failed to read config\n")
-			return false
-		}
-	} else {
-		// PCI not found — try MMIO (RISC-V)
-		if !findVirtIOBlockMMIO() {
-			klog.Errf("[VirtIO Block] No block device found (PCI or MMIO)\n")
-			return false
-		}
-		if !virtioBlockInitMMIO() {
-			klog.Errf("[VirtIO Block] MMIO device initialization failed\n")
-			return false
-		}
-		if !virtioBlockReadConfigMMIO() {
-			klog.Errf("[VirtIO Block] MMIO failed to read config\n")
-			return false
-		}
-	}
-
-	// Allocate a DMA-safe page for I/O buffers.
-	// This avoids demand paging issues — the page has a known PA via the linear map.
-	dmaPA := kmem.AllocKernelFrame()
-	if dmaPA == 0 {
-		klog.Errf("[VirtIO Block] ERROR: Failed to allocate DMA page\n")
+	if !findVirtIOBlock() {
+		klog.Errf("[VirtIO Block] No block device found\n")
 		return false
 	}
-	virtioBlockDevice.DmaPagePA = dmaPA
-	virtioBlockDevice.DmaPageVA = dmaPA + constants.KernelVAOffset
+	dev := &virtioBlockDevice
+
+	// Configure MSI-X interrupts. The arch split (GICv2m doorbell on arm64,
+	// LAPIC on amd64) lives inside irq.ConfigureMSIXForDevice; no per-device
+	// wrapper is needed. The local is named irqNum to avoid shadowing the
+	// imported `irq` package.
+	irqNum := irq.ConfigureMSIXForDevice(dev.Bus, dev.Slot, dev.Func)
+	if irqNum != 0 {
+		dev.IRQNum = irqNum
+	}
+
+	// VirtIO handshake (MSI-X vector assigned if platform supports it)
+	if !virtioBlockInit() {
+		klog.Errf("[VirtIO Block] PCI device initialization failed\n")
+		return false
+	}
+	if !virtioBlockReadConfig() {
+		klog.Errf("[VirtIO Block] PCI failed to read config\n")
+		return false
+	}
 
 	// Register with device manager
 	device.RegisterBlockDevice(&virtioBlockDevice)
@@ -177,8 +129,7 @@ func findVirtIOBlock() bool {
 }
 
 // virtioBlockInit initializes the VirtIO block device via the VirtIO handshake.
-// On AMD64 and ARM64, uses MSI-X (configured by configureBlockInterrupt before
-// this function is called). On RISC-V, uses INTx (PCI legacy interrupts via PLIC).
+// Uses MSI-X, configured by Init before this function is called.
 // Sets up the Engine for PCI-based submit/complete and the SidecarPool for
 // protocol headers (VirtIOBlockReq + status byte).
 // Returns true on success, false on failure.
@@ -198,9 +149,7 @@ func virtioBlockInit() bool {
 
 	// MSI-X config vector — shared with net via irq.DeviceMSIXVector (= 0). Block
 	// is MSI-X on both arches; the arch-specific MSI-X programming has already
-	// happened in irq.ConfigureMSIXForDevice. (The stale "INTx on ARM64/RISC-V"
-	// comment was leftover from when RISC-V used INTx; RISC-V was removed in
-	// a04ce0a and ARM64 moved to MSI-X.)
+	// happened in irq.ConfigureMSIXForDevice.
 	msixVec := irq.DeviceMSIXVector
 	dev.SetMSIXConfig(msixVec)
 
@@ -284,13 +233,7 @@ func (d *VirtIOBlockDevice) NumBlocks() uint64 {
 	return d.Capacity / (uint64(d.BlockSizeBytes) / 512)
 }
 
-// ConfigureInterrupts is kept for backward compatibility but is now a no-op.
-// INTx interrupt routing is configured during Init(). The caller should use
-// GetIRQNum/GetISRBase/GetIOCompletePtr to wire up the top-half dispatcher.
-func ConfigureInterrupts() {
-}
-
-// GetIRQNum returns the assigned IRQ number (0 = polling mode).
+// GetIRQNum returns the assigned IRQ number (0 = no interrupts).
 func GetIRQNum() uint32 {
 	return virtioBlockDevice.IRQNum
 }
@@ -300,22 +243,15 @@ func GetISRBase() uintptr {
 	return virtioBlockDevice.ISRBase
 }
 
-// GetIOCompletePtr returns a pointer to the IOComplete atomic flag.
-// PCI mode uses Engine.IOComplete (set by NonTimerIRQTopHalf).
-// MMIO mode uses device-level IOComplete (unused — MMIO has no IRQ).
-func GetIOCompletePtr() *uint32 {
-	return &virtioBlockDevice.Eng.IOComplete
-}
-
 // GetEnginePtr returns a uintptr to the Engine (for storing in bottom_half
 // without importing this package in nosplit top-half code).
 func GetEnginePtr() uintptr {
 	return uintptr(unsafe.Pointer(&virtioBlockDevice.Eng))
 }
 
-// GetInFlightSidecar returns the sidecar slot for the given in-flight index.
-func (d *VirtIOBlockDevice) GetInFlightSidecar(slotIdx uint8) virtio.SidecarSlot {
-	return d.inFlightSidecars[slotIdx]
+// SubmittedSidecar returns the sidecar slot of the latest DoBlockIOSubmit.
+func (d *VirtIOBlockDevice) SubmittedSidecar() virtio.SidecarSlot {
+	return d.submittedSidecar
 }
 
 // GetSidecarFreeBitsPtr returns a pointer to the sidecar pool's FreeBits

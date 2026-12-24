@@ -1854,7 +1854,7 @@ generic_halt_loop:
 // IF for the handler. However, under QEMU TCG on Apple Silicon, the saved
 // RFLAGS can have IF=0 — possibly a TCG translation bug. This trampoline
 // forces IF=1 in the saved RFLAGS before restoring, preventing the interrupted
-// kernel code from resuming with IF=0 (which causes HLT hangs in doBlockIO).
+// kernel code from resuming with IF=0 (which causes HLT hangs).
 //
 // Page faults and other exceptions use exception_return directly because they
 // can legitimately occur during CLI critical sections where IF=0 must be

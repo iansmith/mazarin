@@ -80,14 +80,6 @@ type RandomSource interface {
 type BlockDevice interface {
 	Closable
 
-	// ReadBlock reads a single block at the given LBA.
-	// buf must be at least BlockSize() bytes.
-	ReadBlock(lba uint64, buf []byte) error
-
-	// WriteBlock writes a single block at the given LBA.
-	// buf must be exactly BlockSize() bytes.
-	WriteBlock(lba uint64, buf []byte) error
-
 	// BlockSize returns the size of a single block in bytes.
 	// Typically 512 or 4096.
 	BlockSize() uint64

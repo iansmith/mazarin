@@ -120,11 +120,6 @@ func SyscallIOUringSetup(arg0, arg1, arg2, _, _, _ uint64) int64 {
 	// Store kernel state.
 	setupIOUringSlot(slotIdx, kva, pa, int16(shepherd.PID), deviceType)
 
-	// Enable async block mode for block device rings only.
-	if deviceType == 0 {
-		enableBlockAsyncMode()
-	}
-
 	klog.Logf("[IOUring] setup ring=%d KVA=0x%x SID=%d\n", slotIdx, uint64(kva), int(shepherd.PID))
 
 	return int64(slotIdx)
@@ -246,14 +241,14 @@ func SyscallIOUringEnter(arg0, arg1, arg2, arg3, _, _ uint64) int64 {
 				}
 
 				// Submit to VirtIO engine.
-				tag, err := dev.DoBlockIOSubmit(uint32(requestType), sqe.Off, nil, 0, pa, uint32(totalBytes))
+				tag, err := dev.DoBlockIOSubmit(uint32(requestType), sqe.Off, pa, uint32(totalBytes))
 				if err != nil {
 					klog.Errf("[IOUring] submit failed\n")
 					return -5 // EIO
 				}
 
 				// Store per-tag metadata for IRQ top-half.
-				sidecarSlot := dev.GetInFlightSidecar(0)
+				sidecarSlot := dev.SubmittedSidecar()
 				dataKernelVA := pa + constants.KernelVAOffset
 				if sqe.Opcode == iouring.IOUringOpWrite {
 					dataKernelVA = 0

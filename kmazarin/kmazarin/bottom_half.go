@@ -76,7 +76,6 @@ var uartIRQNum uint32
 // Block device IRQ state — set by SetBlockIRQ during init.
 var blockIRQNum uint32
 var blockISRBase uintptr
-var blockIOComplete *uint32
 
 // Net device IRQ state — set by SetNetIRQ during init.
 //
@@ -104,8 +103,7 @@ var (
 
 // Debug counters for block IRQ instrumentation
 var dbgBlockIRQCount uint32    // total block IRQs received
-var dbgBlockIRQSync uint32     // handled in sync mode (IOComplete)
-var dbgBlockIRQAsync uint32    // handled in async mode (CQE write + wake)
+var dbgBlockIRQAsync uint32    // block IRQs handled (CQE write + wake)
 var dbgBlockAsyncEvents uint32 // total async completions drained
 
 // Additional instrumentation counters (set by nosplit top-half, read by SVC path)
@@ -121,17 +119,9 @@ var dbgBlockLastAvailIdx uint32     // last snapshot of VQ.Available.Idx
 var dbgBlockCQEWritten uint32       // completions written to io_uring CQ
 var dbgBlockCQEMissed uint32        // completions dropped: no io_uring ring, or its CQ full
 
-// Block async completion state (Phase 4).
-// When blockAsyncMode=1, the top-half drains the Engine used ring and
+// Block completion state. The top-half drains the Engine used ring and
 // pushes CQEs to the fs shepherd's io_uring ring (see block_top_half.go).
-// When blockAsyncMode=0 (default), the top-half just sets IOComplete
-// for the kernel's early-boot WFI spin loop in blockReadBatch.
-// Both modes are retained because early-boot kernel I/O (ramdisk load,
-// shepherd ELF loading) runs before the fs shepherd process exists and
-// before any io_uring ring is registered — the WFI path is the only
-// mechanism available at that stage.
 var blockEnginePtr uintptr      // *virtio.Engine stored as uintptr (nosplit-safe)
-var blockAsyncMode uint32       // atomic: 0=sync (early boot), 1=async (shepherd active)
 var blockSidecarFreePtr *uint64 // pointer to SidecarPool.FreeBits for release
 
 // blockAsyncSlot tracks per-IOTag metadata for async completions.
@@ -156,12 +146,11 @@ type blockAsyncSlot struct {
 var blockAsyncSlots [256]blockAsyncSlot // indexed by IOTag (descriptor head index)
 
 // SetBlockIRQ registers the block device's IRQ number, ISR base address,
-// IOComplete flag pointer, engine pointer, and sidecar pool free bits pointer
-// with the top-half dispatcher.
-func SetBlockIRQ(irqNum uint32, isrBase uintptr, ioComplete *uint32, enginePtr uintptr, sidecarFreePtr *uint64) {
+// engine pointer, and sidecar pool free bits pointer with the top-half
+// dispatcher.
+func SetBlockIRQ(irqNum uint32, isrBase uintptr, enginePtr uintptr, sidecarFreePtr *uint64) {
 	blockIRQNum = irqNum
 	blockISRBase = isrBase
-	blockIOComplete = ioComplete
 	blockEnginePtr = enginePtr
 	blockSidecarFreePtr = sidecarFreePtr
 }
@@ -195,12 +184,6 @@ func SetBlockAsyncSlot(tag uint16, sidecarStatusVA uintptr, sidecarIdx uint8, da
 	}
 }
 
-// EnableBlockAsyncMode switches the top-half to async completion delivery.
-// Once enabled, SyscallBlockRead's interrupt path must not be used (falls back to polling).
-func EnableBlockAsyncMode() {
-	atomic.StoreUint32(&blockAsyncMode, 1)
-}
-
 // GetBlockIRQCount returns the total block IRQ count (for SVC-side logging).
 func GetBlockIRQCount() uint32 { return atomic.LoadUint32(&dbgBlockIRQCount) }
 
@@ -224,13 +207,6 @@ func GetBlockEmptyUsedPtr() uint64 { return atomic.LoadUint64(&dbgBlockEmptyUsed
 
 // GetBlockEmptySnapped returns 1 if the empty-drain snapshot was taken.
 func GetBlockEmptySnapped() uint32 { return atomic.LoadUint32(&dbgBlockEmptySnapped) }
-
-// SetBlockAsyncMode atomically sets the blockAsyncMode flag and returns the previous value.
-// The sync polling path uses this to temporarily disable async mode so the top-half
-// just sets IOComplete instead of draining the used ring.
-func SetBlockAsyncMode(mode uint32) uint32 {
-	return atomic.SwapUint32(&blockAsyncMode, mode)
-}
 
 // SetTopHalfDev is called during input init to register device pointers
 // for the nosplit top-half path.
