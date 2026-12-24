@@ -766,7 +766,7 @@ func MazarinMain() {
 		sysid.Pipe2,
 	)
 	if delegateErr != nil {
-		sys.UartWriteString(fmt.Sprintf("[linux] RegisterSyscallHandlers failed: %v\n", delegateErr))
+		panic(fmt.Sprintf("[linux] FATAL: RegisterSyscallHandlers: %v", delegateErr))
 	}
 
 	// Route console stdio Writes (Write fd<=2, redirect bit clear) to ring 3
@@ -774,19 +774,15 @@ func MazarinMain() {
 	// kernel checks this on every Write delegate; fd>2 and redirected fd<=2
 	// Writes still flow through ring 2.
 	if err := sys.RegisterStdioWriteRing(3); err != nil {
-		sys.UartWriteString(fmt.Sprintf("[linux] RegisterStdioWriteRing(3) failed: %v\n", err))
+		panic(fmt.Sprintf("[linux] FATAL: RegisterStdioWriteRing(3): %v", err))
 	}
 
-	var delegateDataCh <-chan delegateMsg
-	if delegateErr == nil {
-		delegateDataCh = startUringDelegateHandler(delegateCh, stdoutCh, handler)
-	}
+	delegateDataCh := startUringDelegateHandler(delegateCh, stdoutCh, handler)
 
 	// 7. Serial port soft IRQ.
 	serialCh, err := serial.Chars()
 	if err != nil {
-		sys.UartWriteString(fmt.Sprintf("[linux] serial.Chars failed: %v\n", err))
-		return
+		panic(fmt.Sprintf("[linux] FATAL: serial.Chars: %v", err))
 	}
 
 	// 8. Signal readiness.
