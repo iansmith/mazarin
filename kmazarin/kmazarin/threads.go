@@ -232,10 +232,6 @@ const (
 	WakeKindNoMutate uint32 = 3 // ready only, no context mutation (futex, nanosleep, MmapPageFill)
 )
 
-var parkedWakeApplied uint64 // MAZ-204 diag: incremented when applyParkedWake fires
-var ownWakeTaken uint64      // MAZ-279 diag: a futex/sleep block ended by the caller's own parked wake
-var readerDeadCount uint64   // MAZ-204: incremented when uring reader exits with error
-
 // MaxThreads is the maximum number of threads supported
 const MaxThreads = 512
 
@@ -1396,29 +1392,6 @@ func printEpochStatus() {
 	if uartDropped > 0 {
 		extra += fmt.Sprintf("  uart-ring: dropped=%d\n", uartDropped)
 	}
-	// MAZ-201: delegate reply-gate rejections. Any nonzero value is a caught
-	// would-have-been return-value corruption (or leaked retired page); the
-	// paired [DLG:*] klog lines carry the per-event detail, but klog is
-	// console-only once the soft-IRQ console is active, so the counters must
-	// ride the serial-visible [status] line for soak grading.
-	staleRejects := ksyscall.DelegateStaleReplyRejects.Load()
-	genRejects := ksyscall.DelegateGenerationMismatchRejects.Load()
-	retiredDrops := ksyscall.DelegateRetiredPageDrops.Load()
-	badReleases := ksyscall.DelegateBadPageReleases.Load()
-	if staleRejects+genRejects+retiredDrops+badReleases > 0 {
-		extra += fmt.Sprintf("  replygate: stale=%d gen_mismatch=%d retired_drops=%d bad_release=%d\n",
-			staleRejects, genRejects, retiredDrops, badReleases)
-	}
-	// MAZ-204: publish→save race diagnostics.
-	parkedWakes := atomic.LoadUint64(&parkedWakeApplied)
-	readerDead := atomic.LoadUint64(&readerDeadCount)
-	malformedReq := ksyscall.DelegateMalformedRequests.Load()
-	ownWakes := atomic.LoadUint64(&ownWakeTaken)
-	if readerDead+malformedReq+parkedWakes+ownWakes > 0 {
-		extra += fmt.Sprintf("  maz204: parked=%d reader_dead=%d malformed_req=%d own=%d\n",
-			parkedWakes, readerDead, malformedReq, ownWakes)
-	}
-
 	// MAZ-141: priority-wake counters (written from the IRQ-return path).
 	// Surfaced here so pwake activity is observable; a fresh ring dump on
 	// abnormal shepherd exit lives in pwake_trace_amd64.go. el1h/nog0 are the
@@ -3331,7 +3304,6 @@ func takeOwnWakeSchedLockHeld(t *Thread) bool {
 	}
 	atomic.StoreUint32(&t.PendingWakeKind, WakeKindNone)
 	atomic.StoreUint32(&t.ContextSaved, 1)
-	atomic.AddUint64(&ownWakeTaken, 1)
 	t.FutexAddr = 0
 	blockedQueue.Pluck(t.TID)
 	sleepingQueue.Pluck(t.TID)
@@ -4162,7 +4134,6 @@ func readyThreadWithKind(t *Thread, kind uint32, head bool) {
 //
 //go:nosplit
 func applyParkedWake(t *Thread, kind uint32) {
-	atomic.AddUint64(&parkedWakeApplied, 1)
 	if owner := proc.FindShepherdBySID(t.PID); owner != nil {
 		atomic.AddUint64(&owner.ParkedWakesApplied, 1)
 	}

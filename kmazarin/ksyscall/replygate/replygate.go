@@ -45,7 +45,7 @@ const (
 // Check decides whether a reply carrying replyCallerSID from replierSID may
 // fulfill the slot state (inUse, infoCallerSID, infoHandlerSID, infoGen).
 // Precedence: slot-free, then caller mismatch, then handler mismatch, then
-// generation mismatch — so the stale-reply counter classifies accurately (a
+// generation mismatch — so a stale reply is classified accurately (a
 // freed slot is not evidence of TID reuse, and a reused slot is stale
 // regardless of who the new handler is). replyGen 0 means the replier
 // supplied no witness (slot generations are always nonzero): accepted on the
