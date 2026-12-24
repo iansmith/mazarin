@@ -709,7 +709,7 @@ func MazarinMain() {
 		fv := &funcval{fn: uiInitAddr}
 		shepherdInit := *(*func(any) error)(unsafe.Pointer(&fv))
 		if err := shepherdInit(ioInit); err != nil {
-			fmt.Printf("[linux] linux-ui MazarinShepherd failed: %v\n", err)
+			panic(fmt.Sprintf("[linux] FATAL: linux-ui MazarinShepherd: %v", err))
 		}
 	}
 
