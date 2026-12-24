@@ -63,11 +63,6 @@ type topHalfDev struct {
 
 var topHalfUartRing softIRQRing
 
-// Debug counters for event flow tracking
-var dbgDrainTotal uint32                    // total events drained by userspace
-var dbgDrainCalls uint32                    // total drain syscalls
-var dbgDrainPerSlot [maxSoftIRQSlots]uint32 // per-slot drain counts
-
 // uartIRQNum is set during device init so the event poller can wake
 // the soft IRQ slot after UART dispatch.
 var uartIRQNum uint32
@@ -91,30 +86,23 @@ var (
 	netDevicePtr   uintptr // *net.VirtIONetDevice stored as uintptr (for TxTagByDescIdx)
 )
 
-// Net IRQ debug counters — bumped from nosplit top-half.
+// Net completion counters — bumped from nosplit top-half. Nothing reports them
+// yet; they are kept for reporting the RX drop path.
 var (
-	dbgNetIRQCount   uint32 // total net IRQs received (mirrors net.dbgNetIRQCount; this is the bottom_half copy)
 	dbgNetRxDrained  uint32 // total RX completions drained from RxEng (cumulative)
-	dbgNetTxDrained  uint32 // total TX completions drained from TxEng (cumulative)
 	dbgNetCQEWritten uint32 // RX+TX completions written to io_uring CQ
-	dbgNetCQEMissed  uint32 // RX+TX completions dropped because no io_uring ring registered
+	dbgNetCQEMissed  uint32 // RX+TX completions dropped: no io_uring ring, or its CQ full
 )
 
 // Debug counters for block IRQ instrumentation
-var dbgBlockIRQCount uint32    // total block IRQs received
-var dbgBlockIRQAsync uint32    // block IRQs handled (CQE write + wake)
-var dbgBlockAsyncEvents uint32 // total async completions drained
+var dbgBlockIRQCount uint32 // total block IRQs received
 
 // Additional instrumentation counters (set by nosplit top-half)
 var dbgBlockTotalDrained uint32     // total completions drained across all IRQs
 var dbgBlockEmptyIRQ uint32         // IRQs where HasUsed() was false (drained=0)
 var dbgBlockEmptyRawUsedIdx uint32  // raw Used.Idx on first empty-drain IRQ
 var dbgBlockEmptyLastUsedIdx uint32 // LastUsedIdx at first empty-drain
-var dbgBlockEmptyUsedPtr uint64     // VQ.Used pointer at first empty-drain
 var dbgBlockEmptySnapped uint32     // 1 once the empty-drain snapshot is taken
-var dbgBlockLastNumFree uint32      // last snapshot of VQ.NumFree
-var dbgBlockLastUsedIdx uint32      // last snapshot of VQ.LastUsedIdx
-var dbgBlockLastAvailIdx uint32     // last snapshot of VQ.Available.Idx
 var dbgBlockCQEWritten uint32       // completions written to io_uring CQ
 var dbgBlockCQEMissed uint32        // completions dropped: no io_uring ring, or its CQ full
 

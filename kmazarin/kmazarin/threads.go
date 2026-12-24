@@ -75,11 +75,6 @@ var timerFrequencyHz uint64 = 62500000 // Default 62.5 MHz for QEMU
 // when handling syscalls from userspace (which has a different g).
 var kmazarinG0Addr uint64
 
-// irqSavedSPSR is used by the ARM64 IRQ handler to pass the SPSR value
-// from early in the handler to right before ERET. Writing SPSR_EL1 as late
-// as possible minimizes the window for QEMU TCG translation artifacts.
-var irqSavedSPSR uint64
-
 // kmazarinFSBase holds kmazarin's FS_BASE MSR value (kernel TLS base, x86_64 only).
 // Set during InitThreads. Exception handlers WRMSR to this value before writing
 // to the TLS slot, so the write targets mapped kernel memory instead of potentially
@@ -496,7 +491,6 @@ var (
 	ThreadPreemptDeadlineOffset  uintptr
 	ThreadInCloneSetupOffset     uintptr
 	ThreadSigreturnPendingOffset uintptr
-	ThreadInSignalHandlerOffset  uintptr
 )
 
 // initThreadOffsets computes Thread struct field offsets using unsafe.Offsetof().
@@ -510,7 +504,6 @@ func initThreadOffsets() {
 	ThreadPreemptDeadlineOffset = unsafe.Offsetof(t.ThreadPreemptDeadline)
 	ThreadInCloneSetupOffset = unsafe.Offsetof(t.InCloneSetup)
 	ThreadSigreturnPendingOffset = unsafe.Offsetof(t.SigreturnPending)
-	ThreadInSignalHandlerOffset = unsafe.Offsetof(t.InSignalHandler)
 }
 
 // Id implements the ds.Ider interface
@@ -567,7 +560,6 @@ func WakeThreadForSignal(t *Thread) {
 		t.FutexAddr = 0
 		blockedQueue.Pluck(t.TID)
 		wakeOrPark(t, WakeKindNoMutate) // MAZ-204
-		atomic.AddUint64(&dbgSignalWokeFutex, 1)
 	case ThreadSleeping:
 		sleepingQueue.Pluck(t.TID)
 		wakeOrPark(t, WakeKindNoMutate) // MAZ-204
@@ -1068,7 +1060,6 @@ func processStaticDeadlinesSchedLockHeld() {
 			wakeOrPark(t, WakeKindNoMutate) // MAZ-204
 		} else if t.State == ThreadSleeping {
 			sleepingQueue.Pluck(ThreadId(tid))
-			atomic.AddUint64(&dbgDeadlineWokeSleeper, 1)
 			wakeOrPark(t, WakeKindNoMutate) // MAZ-204
 
 			// When waking a sleeping thread (e.g., sysmon from usleep),
@@ -1430,15 +1421,8 @@ func printEpochStatus() {
 // next interrupt.
 //
 // LOCK DISCIPLINE: save DAIF → mask IRQs → acquire lock → process → release → restore → WFI
-var dbgIdleCount uint64
 var DbgFutexPIDMismatch uint64 // futex_wake: address matched but PID didn't
-var wfiCount uint64
-var dbgZeroProgressCount uint64
-var dbgZeroProgressT0Count uint64 // zero-progress for TID 0 only (idle loop, expected)
-var dbgZPLastTID uint64           // TID of last non-TID0 zero-progress thread
-var dbgZPLastPC uint64            // PC of last non-TID0 zero-progress thread
-var dbgZPLastPS uint64            // Processor state of last non-TID0 zero-progress thread
-var dbgBadPC uint64               // DEBUG: kernel PC saved for userspace thread
+var dbgBadPC uint64            // DEBUG: kernel PC saved for userspace thread
 var dbgBadPS uint64
 var dbgBadTID uint64
 var dbgBadPCCount uint64
@@ -1452,19 +1436,10 @@ var dbgDelegate10sLatch [threadArraySize]uint8
 var prevSVCCountBySID [32]uint64
 var prevSysIDCounts [ksyscall.NumSyscallIDs]uint64
 var prevSysIDDelegated [ksyscall.NumSyscallIDs]uint64
-var dbgBoostAttempt uint64    // times boostThread0ForPendingWork was called
-var dbgBoostSuccess uint64    // times boost succeeded (thread 0 was Ready)
-var dbgBoostFailState uint64  // thread 0 state when boost failed (last value)
-var dbgYieldMlocksSkip uint64 // SaveThread0AndYield skipped due to m.locks
-var dbgYieldSleepPath uint64  // SaveThread0AndYield took deadline sleep path
-var dbgYieldYieldPath uint64  // SaveThread0AndYield took normal yield path
-var dbgYieldNoNext uint64     // SaveThread0AndYield found no ready thread
 
 //go:noinline
 func KernelIdleLoop() {
 	for {
-		dbgIdleCount++
-
 		// Relay pending SVC work requests to worker goroutines.
 		// Each Relay converts an atomic flag to a channel send.
 		runShepherdKW.Relay()
@@ -1533,7 +1508,6 @@ func KernelIdleLoop() {
 			hintMsg := ipc.EncodeIdleFlushHint()
 			KernelWriteToRing(linuxSID, &hintMsg)
 		}
-		wfiCount++
 		EnableIRQs()
 		WaitForInterrupt()
 	}
@@ -1586,7 +1560,6 @@ func SaveThread0AndYield() uint64 {
 			if mPtr != 0 {
 				locks := *(*int32)(unsafe.Pointer(mPtr + mLocksOff))
 				if locks != 0 {
-					atomic.AddUint64(&dbgYieldMlocksSkip, 1)
 					return 0
 				}
 			}
@@ -1606,7 +1579,6 @@ func SaveThread0AndYield() uint64 {
 	if deadline != 0 {
 		// Sleep mode: add deadline and put thread 0 to sleep.
 		// The timer ISR will wake us when the deadline fires.
-		atomic.AddUint64(&dbgYieldSleepPath, 1)
 		staticDeadlineQueue.Remove(int16(t0.TID))
 		staticDeadlineQueue.Insert(int16(t0.TID), deadline)
 		pluckFromAllQueues(t0.TID)
@@ -1650,7 +1622,6 @@ func SaveThread0AndYield() uint64 {
 		}
 	} else {
 		// Normal yield: thread 0 goes to back of ready queue.
-		atomic.AddUint64(&dbgYieldYieldPath, 1)
 		t0.State = ThreadReady
 		pluckFromAllQueues(t0.TID)
 		GetPerCPU().LocalReadyQueue.PushNoDuplicate(t0.TID)
@@ -1669,7 +1640,6 @@ func SaveThread0AndYield() uint64 {
 		// No thread available — continue running thread 0.
 		// If we were in sleep mode, undo the sleep state: remove from
 		// sleepingQueue and cancel the deadline we just added.
-		atomic.AddUint64(&dbgYieldNoNext, 1)
 		if deadline != 0 {
 			sleepingQueue.Pluck(t0.TID)
 			staticDeadlineQueue.Remove(int16(t0.TID))
@@ -3629,7 +3599,6 @@ func Thread0HasPendingWork() bool {
 //
 //go:nosplit
 func boostThread0ForPendingWork(sf *SchedulerFunc, oldThread *Thread, framePtr uint64) uint64 {
-	atomic.AddUint64(&dbgBoostAttempt, 1)
 	savedDAIF := sf.DisableAndSaveDAIF()
 	schedulerLock.Lock()
 	thread0 := threadLookupByTID(0)
@@ -3639,7 +3608,6 @@ func boostThread0ForPendingWork(sf *SchedulerFunc, oldThread *Thread, framePtr u
 			sf.EnableAndRestoreDAIF(savedDAIF)
 			return 0
 		}
-		atomic.AddUint64(&dbgBoostSuccess, 1)
 		// Save preempted thread's context and enqueue it
 		SaveContextFromFrame(uintptr(framePtr))
 		oldThread.State = ThreadReady
@@ -3672,9 +3640,6 @@ func boostThread0ForPendingWork(sf *SchedulerFunc, oldThread *Thread, framePtr u
 		schedulerLock.Unlock()
 		// Don't restore DAIF — ERET will restore from the saved context
 		return uint64(uintptr(unsafe.Pointer(&thread0.Context)))
-	}
-	if thread0 != nil {
-		atomic.StoreUint64(&dbgBoostFailState, uint64(thread0.State))
 	}
 	schedulerLock.Unlock()
 	sf.EnableAndRestoreDAIF(savedDAIF)
@@ -3752,21 +3717,7 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 	savedDAIF := sf.DisableAndSaveDAIF()
 	schedulerLock.Lock()
 
-	// Check if the thread made progress since last preemption/schedule.
-	// Compare exception frame PC (where timer interrupted) with saved context PC
-	// (where thread was scheduled to resume). Same PC = zero progress.
 	frame := (*[40]uint64)(unsafe.Pointer(uintptr(framePtr)))
-	if frame[excFramePCIndex] == oldThread.Context.GetPC() {
-		if oldThread.TID == 0 {
-			atomic.AddUint64(&dbgZeroProgressT0Count, 1)
-		} else {
-			atomic.AddUint64(&dbgZeroProgressCount, 1)
-			// Store last zero-progress details for periodic diagnostic dump
-			atomic.StoreUint64(&dbgZPLastTID, uint64(uint16(oldThread.TID)))
-			atomic.StoreUint64(&dbgZPLastPC, frame[excFramePCIndex])
-			atomic.StoreUint64(&dbgZPLastPS, frame[excFramePSIndex])
-		}
-	}
 
 	// Save current thread's context from exception frame
 	SaveContextFromFrame(uintptr(framePtr))
@@ -3774,7 +3725,7 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 	// DEBUG: detect kernel-address PC saved for a userspace thread.
 	// This would mean preemption happened while the thread was inside
 	// a syscall handler, which svcDepth should have prevented.
-	// Store in globals (zero nosplit overhead) — printed by EVT periodic dump.
+	// Recorded in globals for a debugger; nothing prints them.
 	if oldThread.PID > 0 && frame[excFramePCIndex] >= 0xFFFFFFFF00000000 {
 		atomic.StoreUint64(&dbgBadPC, frame[excFramePCIndex])
 		atomic.StoreUint64(&dbgBadPS, frame[excFramePSIndex])
@@ -3821,7 +3772,6 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 		oldThread.StartTick = currentTime
 		oldThread.ThreadPreemptDeadline = currentTime + kirq.ThreadPreemptTicks
 		oldThread.TicksStartedRunning = currentTime
-		atomic.AddUint64(&dbgPreemptNoNextCount, 1)
 		if sf.StateCheck != nil {
 			sf.StateCheck("preempt-no-next")
 		}
@@ -3830,7 +3780,6 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 		return 0
 	}
 
-	atomic.AddUint64(&dbgPreemptSwitchCount, 1)
 	// Shepherd-level tick accounting — only on inter-shepherd switches.
 	// On intra-shepherd switches the shepherd's clock keeps running across
 	// the thread change; accumulating here would re-add the same interval

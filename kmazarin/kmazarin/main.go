@@ -208,11 +208,6 @@ func copyFDTToSafeLocation() {
 	safeDTBVirtAddr = buf.VA
 }
 
-// DebugTimerCount is a debug counter for tracking timer IRQs.
-// Placed in main package to test if the kirq.TimerIRQCount location has mapping issues.
-// This variable is written from timer IRQ handler assembly.
-var DebugTimerCount uint64
-
 // testRuntimeReadiness runs a comprehensive test suite to verify Go runtime is ready
 // Returns true if all tests pass, false otherwise
 func testRuntimeReadiness() bool {
