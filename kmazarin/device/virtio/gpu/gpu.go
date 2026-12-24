@@ -168,7 +168,7 @@ func SetFramebufferMaxBytes(n uint32) {
 	}
 }
 
-// Static buffer for attach backing command (small, avoids kmalloc)
+// Static buffer for attach backing command
 var virtioGPUAttachCmdBuf [unsafe.Sizeof(VirtIOGPUResourceAttachBacking{}) + unsafe.Sizeof(VirtIOGPUMemEntry{})]byte
 
 // findVirtIOGPU finds the VirtIO GPU PCI device.
@@ -236,15 +236,13 @@ func virtioGPUInit() bool {
 		return false
 	}
 
-	// Initialize control queue (heap-allocated, uses VirtqueueInit)
-	queueSize := uint16(64)
-	if !virtio.VirtqueueInit(&dev.ControlQueue, queueSize) {
-		klog.Errf("[VirtIO GPU] ERROR: Failed to init control queue\n")
+	// Control queue (queue 0) on its own DMA page.
+	controlDmaPA, controlDmaVA := kmem.AllocDMAPageMapped()
+	if controlDmaPA == 0 {
+		klog.Errf("[VirtIO GPU] ERROR: Failed to alloc control queue DMA page\n")
 		return false
 	}
-
-	// Enable control queue on the device (EnableQueue handles heap PAs)
-	notifyOff, ok := dev.EnableQueue(0, &dev.ControlQueue, virtio.MSIXNoVector)
+	notifyOff, ok := dev.SetupQueue(0, &dev.ControlQueue, 64, controlDmaPA, controlDmaVA, 0, virtio.MSIXNoVector)
 	if !ok {
 		klog.Errf("[VirtIO GPU] ERROR: Failed to setup control queue\n")
 		return false

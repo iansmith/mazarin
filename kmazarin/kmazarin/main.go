@@ -523,11 +523,8 @@ func simpleMain() {
 	}
 	gpu.SetFramebufferMaxBytes(uint32(kernelCfg.FramebufferMaxMB) * 1024 * 1024)
 
-	// Initialize VirtIO GPU BEFORE switching exception vectors.
-	// On x86_64, kmazarin's HandlePageFault uses ARM64 PTE format and can't
-	// handle demand paging. By doing GPU init here, heap allocations in
-	// VirtqueueInit trigger diplomat's page fault handler instead.
-	// On ARM64, this is also safe — GPU init uses polling (no IRQs needed).
+	// Initialize VirtIO GPU BEFORE switching exception vectors. GPU init
+	// polls, so it needs no IRQs.
 	initVirtIOGPU()
 
 	// CRITICAL: Set VBAR_EL1 to point to kmazarin's exception vector table

@@ -19,7 +19,6 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/pci"
 	"mazzy/shared/constants"
-	"unsafe"
 )
 
 // PCIDevice holds the shared PCI transport state for any VirtIO device.
@@ -155,9 +154,8 @@ func (d *PCIDevice) Handshake(acceptedFeaturesLow, acceptedFeaturesHigh uint32) 
 }
 
 // EnableQueue writes an already-initialized VirtQueue's addresses to the device
-// and enables it. Works with both heap-allocated queues (VirtqueueInit, where
-// PAs are computed via VirtqueueGetPhysicalAddr) and DMA-page queues
-// (VirtqueueInitOnDMAPage, where PAs are stored in DescPA/AvailPA/UsedPA).
+// and enables it. The queue must have been set up by VirtqueueInitOnDMAPage,
+// which stores its physical addresses in DescPA/AvailPA/UsedPA.
 //
 // Returns the queue's notify offset and true on success, or (0, false) on failure.
 //
@@ -177,24 +175,13 @@ func (d *PCIDevice) EnableQueue(qIdx uint16, vq *VirtQueue, msixVec uint16) (not
 	// Write our queue size
 	asm.MmioWrite16(base+CfgQueueSize, vq.QueueSize)
 
-	// Get physical addresses. DMA-page queues have DescPA set;
-	// heap-allocated queues have DescPA=0 and need VA→PA conversion.
-	descPA := vq.DescPA
-	availPA := vq.AvailPA
-	usedPA := vq.UsedPA
-	if descPA == 0 {
-		descPA = VirtqueueGetPhysicalAddr(vq.DescTable)
-		availPA = VirtqueueGetPhysicalAddr(unsafe.Pointer(vq.Available))
-		usedPA = VirtqueueGetPhysicalAddr(unsafe.Pointer(vq.Used))
-	}
-
 	// Write queue addresses
-	asm.MmioWrite32(base+CfgQueueDescLow, uint32(descPA))
-	asm.MmioWrite32(base+CfgQueueDescHigh, uint32(descPA>>32))
-	asm.MmioWrite32(base+CfgQueueAvailLow, uint32(availPA))
-	asm.MmioWrite32(base+CfgQueueAvailHigh, uint32(availPA>>32))
-	asm.MmioWrite32(base+CfgQueueUsedLow, uint32(usedPA))
-	asm.MmioWrite32(base+CfgQueueUsedHigh, uint32(usedPA>>32))
+	asm.MmioWrite32(base+CfgQueueDescLow, uint32(vq.DescPA))
+	asm.MmioWrite32(base+CfgQueueDescHigh, uint32(vq.DescPA>>32))
+	asm.MmioWrite32(base+CfgQueueAvailLow, uint32(vq.AvailPA))
+	asm.MmioWrite32(base+CfgQueueAvailHigh, uint32(vq.AvailPA>>32))
+	asm.MmioWrite32(base+CfgQueueUsedLow, uint32(vq.UsedPA))
+	asm.MmioWrite32(base+CfgQueueUsedHigh, uint32(vq.UsedPA>>32))
 
 	// Read queue_notify_off for this queue
 	notifyOff = asm.MmioRead16(base + CfgQueueNotifyOff)

@@ -77,103 +77,9 @@ type VirtQueue struct {
 	FreeHead       uint16          // Index of first free descriptor
 	LastUsedIdx    uint16          // Last used index we've processed
 	NumFree        uint16          // Number of free descriptors
-	DescAlloc      unsafe.Pointer  // Allocated memory for descriptor table
-	AvailableAlloc unsafe.Pointer  // Allocated memory for available ring
-	UsedAlloc      unsafe.Pointer  // Allocated memory for used ring
 	DescPA         uint64          // Physical address of descriptor table (for DMA)
 	AvailPA        uint64          // Physical address of available ring (for DMA)
 	UsedPA         uint64          // Physical address of used ring (for DMA)
-}
-
-// virtqueueInit initializes a virtqueue
-// Allocates memory and sets up descriptor table, available ring, and used ring
-// Returns true on success, false on failure
-//
-//go:nosplit
-func VirtqueueInit(vq *VirtQueue, queueSize uint16) bool {
-	if queueSize == 0 || (queueSize&(queueSize-1)) != 0 {
-		return false
-	}
-
-	vq.QueueSize = queueSize
-
-	// Calculate sizes
-	descStride := unsafe.Sizeof(VirtQDesc{})                                  // Size of one descriptor
-	descTableSize := uintptr(queueSize) * descStride                          // Total descriptor table size
-	availSize := 2 + 2 + uintptr(queueSize)*2 + 2                             // flags + idx + ring[] + used_event
-	usedSize := 2 + 2 + uintptr(queueSize)*unsafe.Sizeof(VirtQUsedElem{}) + 2 // flags + idx + ring[] + avail_event
-
-	// Allocate descriptor table (must be 16-byte aligned)
-	descAlloc := kmalloc(uint32(descTableSize + 16))
-	if descAlloc == nil {
-		return false
-	}
-
-	// Align to 16 bytes
-	descAddr := PointerToUintptr(descAlloc)
-	if descAddr%16 != 0 {
-		descAddr = ((descAddr / 16) + 1) * 16
-	}
-	vq.DescTable = unsafe.Pointer(descAddr)
-	vq.DescAlloc = descAlloc
-
-	// Zero out descriptor table
-	Bzero4K(vq.DescTable, uint32(descTableSize))
-
-	// Allocate available ring (must be 2-byte aligned)
-	availAlloc := kmalloc(uint32(availSize + 2))
-	if availAlloc == nil {
-		kfree(descAlloc)
-		return false
-	}
-
-	// Align to 2 bytes
-	availAddr := PointerToUintptr(availAlloc)
-	if availAddr%2 != 0 {
-		availAddr = ((availAddr / 2) + 1) * 2
-	}
-	vq.Available = CastToPointer[VirtQAvailable](availAddr)
-	vq.AvailableAlloc = availAlloc
-
-	// Zero out available ring
-	Bzero4K(unsafe.Pointer(vq.Available), uint32(availSize))
-
-	// Allocate used ring (must be 4-byte aligned)
-	usedAlloc := kmalloc(uint32(usedSize + 4))
-	if usedAlloc == nil {
-		kfree(descAlloc)
-		kfree(availAlloc)
-		return false
-	}
-
-	// Align to 4 bytes
-	usedAddr := PointerToUintptr(usedAlloc)
-	if usedAddr%4 != 0 {
-		usedAddr = ((usedAddr / 4) + 1) * 4
-	}
-	vq.Used = CastToPointer[VirtQUsed](usedAddr)
-	vq.UsedAlloc = usedAlloc
-
-	// Zero out used ring
-	Bzero4K(unsafe.Pointer(vq.Used), uint32(usedSize))
-
-	// Initialize free descriptor list
-	// All descriptors are initially free, linked in a chain
-	vq.FreeHead = 0
-	vq.NumFree = queueSize
-	for i := uint16(0); i < queueSize-1; i++ {
-		descPtr := CastToPointer[VirtQDesc](PointerToUintptr(vq.DescTable) + uintptr(i)*descStride)
-		descPtr.Next = i + 1
-	}
-	lastDescPtr := CastToPointer[VirtQDesc](PointerToUintptr(vq.DescTable) + uintptr(queueSize-1)*descStride)
-	lastDescPtr.Next = 0xFFFF // End of chain marker
-
-	// Initialize ring indices
-	vq.Available.Idx = 0
-	vq.Used.Idx = 0
-	vq.LastUsedIdx = 0
-
-	return true
 }
 
 // VirtqueueInitOnDMAPage initializes a virtqueue using a pre-allocated DMA page.
@@ -223,11 +129,6 @@ func VirtqueueInitOnDMAPage(vq *VirtQueue, queueSize uint16, pagePA, pageVA uint
 	vq.AvailPA = uint64(pagePA + availOff)
 	vq.UsedPA = uint64(pagePA + usedOff)
 
-	// No separate allocations to track
-	vq.DescAlloc = nil
-	vq.AvailableAlloc = nil
-	vq.UsedAlloc = nil
-
 	// Zero everything (page was zeroed but be safe)
 	Bzero4K(vq.DescTable, uint32(descSize))
 	Bzero4K(unsafe.Pointer(vq.Available), uint32(availSize))
@@ -262,7 +163,7 @@ func touchDemandPage(ptr unsafe.Pointer) {
 	touchSink = *(*byte)(ptr)
 }
 
-// VirtqueueGetPhysicalAddr returns the physical address of a virtqueue structure
+// VirtqueueGetPhysicalAddr returns the physical address of a command buffer.
 // Uses page table walk to get the actual physical address mapping.
 //
 //go:nosplit
