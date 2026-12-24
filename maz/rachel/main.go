@@ -272,117 +272,21 @@ func flushRect(x, y, w, h int) {
 	fbCtx.Flush(int32(x0), int32(y0), int32(x1), int32(y1))
 }
 
-// generateStandardCursor returns a 64x64 NRGBA cursor image (white outline, black fill).
-func generateStandardCursor() []byte {
+// cursorImage returns a 64x64 NRGBA image of bitmap, drawn with the grey levels
+// outline and fill. Transparent pixels are written too, to fault in all pages.
+func cursorImage(bitmap *[64][64]byte, outline, fill byte) []byte {
 	img := make([]byte, 64*64*4)
 	for y := 0; y < 64; y++ {
 		for x := 0; x < 64; x++ {
-			off := (y*64 + x) * 4
-			v := cursorBitmap[y][x]
-			switch v {
-			case 0: // transparent
-				img[off+0] = 0 // R
-				img[off+1] = 0 // G
-				img[off+2] = 0 // B
-				img[off+3] = 0 // A
-			case 1: // white outline
-				img[off+0] = 255 // R
-				img[off+1] = 255 // G
-				img[off+2] = 255 // B
-				img[off+3] = 255 // A
-			case 2: // black fill
-				img[off+0] = 0   // R
-				img[off+1] = 0   // G
-				img[off+2] = 0   // B
-				img[off+3] = 255 // A
+			var grey, alpha byte
+			switch bitmap[y][x] {
+			case 1:
+				grey, alpha = outline, 255
+			case 2:
+				grey, alpha = fill, 255
 			}
-		}
-	}
-	return img
-}
-
-// generateInverseCursor returns a 64x64 NRGBA cursor image (black outline, white fill).
-func generateInverseCursor() []byte {
-	img := make([]byte, 64*64*4)
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
 			off := (y*64 + x) * 4
-			v := cursorBitmap[y][x]
-			switch v {
-			case 0: // transparent
-				img[off+0] = 0 // R
-				img[off+1] = 0 // G
-				img[off+2] = 0 // B
-				img[off+3] = 0 // A
-			case 1: // black outline (inverted from white)
-				img[off+0] = 0   // R
-				img[off+1] = 0   // G
-				img[off+2] = 0   // B
-				img[off+3] = 255 // A
-			case 2: // white fill (inverted from black)
-				img[off+0] = 255 // R
-				img[off+1] = 255 // G
-				img[off+2] = 255 // B
-				img[off+3] = 255 // A
-			}
-		}
-	}
-	return img
-}
-
-// generateHResizeCursor returns a 64x64 NRGBA horizontal resize cursor (↔).
-func generateHResizeCursor() []byte {
-	img := make([]byte, 64*64*4)
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			off := (y*64 + x) * 4
-			v := hResizeBitmap[y][x]
-			switch v {
-			case 0: // transparent — write zeros explicitly to fault in all pages
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 0
-			case 1: // white outline
-				img[off+0] = 255
-				img[off+1] = 255
-				img[off+2] = 255
-				img[off+3] = 255
-			case 2: // black fill
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 255
-			}
-		}
-	}
-	return img
-}
-
-// generateVResizeCursor returns a 64x64 NRGBA vertical resize cursor (↕).
-func generateVResizeCursor() []byte {
-	img := make([]byte, 64*64*4)
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			off := (y*64 + x) * 4
-			v := vResizeBitmap[y][x]
-			switch v {
-			case 0: // transparent — write zeros explicitly to fault in all pages
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 0
-			case 1: // white outline
-				img[off+0] = 255
-				img[off+1] = 255
-				img[off+2] = 255
-				img[off+3] = 255
-			case 2: // black fill
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 255
-			}
+			img[off], img[off+1], img[off+2], img[off+3] = grey, grey, grey, alpha
 		}
 	}
 	return img
@@ -483,7 +387,7 @@ var cursorBitmap = [64][64]byte{
 
 // initCursors generates and registers the standard and inverse cursor images.
 func initCursors() {
-	stdImg := generateStandardCursor()
+	stdImg := cursorImage(&cursorBitmap, 255, 0) // white outline, black fill
 	id, err := sys.RegisterCursor(stdImg, 0, 0)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(standard) failed: %v\n", err)
@@ -491,7 +395,7 @@ func initCursors() {
 	}
 	standardCursorID = id
 
-	invImg := generateInverseCursor()
+	invImg := cursorImage(&cursorBitmap, 0, 255) // black outline, white fill
 	id, err = sys.RegisterCursor(invImg, 0, 0)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(inverse) failed: %v\n", err)
@@ -500,7 +404,7 @@ func initCursors() {
 	inverseCursorID = id
 
 	// Register resize cursors.
-	hImg := generateHResizeCursor()
+	hImg := cursorImage(&hResizeBitmap, 255, 0)
 	id, err = sys.RegisterCursor(hImg, 32, 32)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(hResize) failed: %v\n", err)
@@ -508,7 +412,7 @@ func initCursors() {
 		hResizeCursorID = id
 	}
 
-	vImg := generateVResizeCursor()
+	vImg := cursorImage(&vResizeBitmap, 255, 0)
 	id, err = sys.RegisterCursor(vImg, 32, 32)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(vResize) failed: %v\n", err)
@@ -963,51 +867,12 @@ func moveWindowTo(ta *trackedApp, newX, newY int32) {
 		newX = dw + bL - boxW
 	}
 
-	if dragActive && ta.sid == dragSID {
-		oldRect := dragPrevRect
-		ta.x = newX
-		ta.y = newY
-		newRect := windowVisibleRect(ta, true) // focused = face + light shadow pad
-
-		// Clip all rects to screen bounds. Without this, negative
-		// coordinates cause framebuffer row-wrap (writing to the end
-		// of the previous row instead of the current one).
-		screen := image.Rect(0, 0, int(displayWidth), int(displayHeight))
-		oldClip := oldRect.Intersect(screen)
-		newClip := newRect.Intersect(screen)
-
-		// 1. Restore newly-exposed area from drag background.
-		if !oldClip.Empty() {
-			exposed := rectSubtract(oldClip, newClip)
-			for _, r := range exposed {
-				copyRectFromBuffer(fbPix, fbStride, dragBG, dragBGStride, r)
-			}
-		}
-
-		// 2. Restore shadow zone background from dragBG for correct alpha.
-		if !newClip.Empty() {
-			face := faceScreenRect(ta).Intersect(screen)
-			shadowStrips := rectSubtract(newClip, face)
-			for _, s := range shadowStrips {
-				copyRectFromBuffer(fbPix, fbStride, dragBG, dragBGStride, s)
-			}
-
-			// 3. Blit the dragged window at its new position (with alpha).
-			blitWindow(ta.sid, []image.Rectangle{newClip}, fbPix, fbStride)
-		}
-
-		// 4. Flush only the union of old and new rects (clipped).
-		union := oldClip.Union(newClip)
-		if !union.Empty() {
-			flushRect(union.Min.X, union.Min.Y, union.Dx(), union.Dy())
-		}
-
-		dragPrevRect = newRect
-		return
-	}
-
 	ta.x = newX
 	ta.y = newY
+	if dragActive && ta.sid == dragSID {
+		compositeDragged(ta)
+		return
+	}
 	blitAllWindows()
 }
 
@@ -1088,12 +953,7 @@ const KEY_F1 = 59
 // so that overlapping windows are composited correctly.
 func blitAllWindows() {
 	// Clear framebuffer to desktop background color.
-	for i := 0; i+3 < len(fbPix); i += 4 {
-		fbPix[i] = desktopBG.B
-		fbPix[i+1] = desktopBG.G
-		fbPix[i+2] = desktopBG.R
-		fbPix[i+3] = desktopBG.A
-	}
+	fillDesktopBG(fbPix)
 
 	// Walk z-order back-to-front (last element = backmost).
 	// Unfocused windows blit only their face area (titlebar + content).

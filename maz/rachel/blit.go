@@ -94,6 +94,13 @@ func windowVisibleRect(ta *trackedApp, focused bool) image.Rectangle {
 // Unfocused windows use only their face rect (no shadow borders) for
 // both their own bounds and for occluding windows below.
 func exposedRegion(sid int) []image.Rectangle {
+	return exposedRegionExcluding(sid, -1)
+}
+
+// exposedRegionExcluding is like exposedRegion but ignores excludeSID when
+// computing occlusion. Used to render the drag background as if the dragged
+// window doesn't exist.
+func exposedRegionExcluding(sid, excludeSID int) []image.Rectangle {
 	ta, ok := trackedApps[sid]
 	if !ok {
 		return nil
@@ -115,6 +122,9 @@ func exposedRegion(sid int) []image.Rectangle {
 	for _, aboveSID := range zOrder {
 		if aboveSID == sid {
 			break // reached our window; everything below is behind us
+		}
+		if aboveSID == excludeSID {
+			continue
 		}
 		above, ok := trackedApps[aboveSID]
 		if !ok {
@@ -252,8 +262,8 @@ func fillDesktopBG(dst []byte) {
 }
 
 // blitWindow copies the exposed region of sid's backing store to the
-// framebuffer. Each exposed rect is copied scanline by scanline.
-// fb is the framebuffer pixel slice, fbStride is bytes per framebuffer row.
+// screen-sized buffer fb (the framebuffer or the drag background), whose rows
+// are fbStride bytes. Each exposed rect is copied scanline by scanline.
 func blitWindow(sid int, regions []image.Rectangle, fb []byte, fbStride int) {
 	ta, ok := trackedApps[sid]
 	if !ok || ta.backingStore == nil {
@@ -571,45 +581,6 @@ func applyDecorations(ta *trackedApp, focused bool) {
 
 // --- Drag compositing helpers ---
 
-// exposedRegionExcluding is like exposedRegion but ignores excludeSID when
-// computing occlusion. Used to render the drag background as if the dragged
-// window doesn't exist.
-func exposedRegionExcluding(sid, excludeSID int) []image.Rectangle {
-	ta, ok := trackedApps[sid]
-	if !ok {
-		return nil
-	}
-	focused := sid == mouseFocusSID
-	winRect := windowVisibleRect(ta, focused)
-	screenRect := image.Rect(0, 0, int(displayWidth), int(displayHeight))
-	winRect = winRect.Intersect(screenRect)
-	if winRect.Empty() {
-		return nil
-	}
-	rects := []image.Rectangle{winRect}
-
-	for _, aboveSID := range zOrder {
-		if aboveSID == sid {
-			break
-		}
-		if aboveSID == excludeSID {
-			continue // skip the dragged window
-		}
-		above, ok := trackedApps[aboveSID]
-		if !ok {
-			continue
-		}
-		aboveFocused := aboveSID == mouseFocusSID
-		aboveRect := windowVisibleRect(above, aboveFocused)
-		var next []image.Rectangle
-		for _, r := range rects {
-			next = append(next, rectSubtract(r, aboveRect)...)
-		}
-		rects = next
-	}
-	return rects
-}
-
 // copyRectFromBuffer copies a rectangle of pixels from src buffer to dst buffer.
 // Both buffers have the same stride (screen-width * 4). Only copies within bounds.
 func copyRectFromBuffer(dst []byte, dstStride int, src []byte, srcStride int, r image.Rectangle) {
@@ -646,12 +617,7 @@ func startDragComposite(sid int) {
 	dragBGStride = stride
 
 	// Fill with desktop background color.
-	for i := 0; i+3 < bufSize; i += 4 {
-		dragBG[i] = desktopBG.B
-		dragBG[i+1] = desktopBG.G
-		dragBG[i+2] = desktopBG.R
-		dragBG[i+3] = desktopBG.A
-	}
+	fillDesktopBG(dragBG[:bufSize])
 
 	// Render all windows except the dragged one, back-to-front.
 	for i := len(zOrder) - 1; i >= 0; i-- {
@@ -664,7 +630,7 @@ func startDragComposite(sid int) {
 			continue
 		}
 		regions := exposedRegionExcluding(otherSID, sid)
-		blitWindowToBuffer(otherSID, regions, dragBG, dragBGStride)
+		blitWindow(otherSID, regions, dragBG, dragBGStride)
 	}
 
 	ta := trackedApps[sid]
@@ -690,10 +656,18 @@ func compositeDragWindow() {
 	if !ok || ta.backingStore == nil {
 		return
 	}
+	compositeDragged(ta)
+}
 
+// compositeDragged draws ta, the window being dragged, over the drag background
+// where it is now, and flushes what changed since dragPrevRect.
+func compositeDragged(ta *trackedApp) {
 	oldRect := dragPrevRect
-	newRect := windowVisibleRect(ta, true)
+	newRect := windowVisibleRect(ta, true) // focused = face + light shadow pad
 
+	// Clip all rects to screen bounds. Without this, negative
+	// coordinates cause framebuffer row-wrap (writing to the end
+	// of the previous row instead of the current one).
 	screen := image.Rect(0, 0, int(displayWidth), int(displayHeight))
 	oldClip := oldRect.Intersect(screen)
 	newClip := newRect.Intersect(screen)
@@ -714,8 +688,8 @@ func compositeDragWindow() {
 			copyRectFromBuffer(fbPix, fbStride, dragBG, dragBGStride, s)
 		}
 
-		// 3. Blit the resized window.
-		blitWindow(dragSID, []image.Rectangle{newClip}, fbPix, fbStride)
+		// 3. Blit the window at its new place and size (with alpha).
+		blitWindow(ta.sid, []image.Rectangle{newClip}, fbPix, fbStride)
 	}
 
 	// 4. Flush union of old and new rects.
@@ -725,74 +699,4 @@ func compositeDragWindow() {
 	}
 
 	dragPrevRect = newRect
-}
-
-// blitWindowToBuffer is like blitWindow but renders to an arbitrary buffer
-// instead of fbPix. Used for rendering the drag background.
-func blitWindowToBuffer(sid int, regions []image.Rectangle, buf []byte, bufStride int) {
-	ta, ok := trackedApps[sid]
-	if !ok || ta.backingStore == nil {
-		return
-	}
-	bs := ta.backingStore
-	bsStride := int(ta.bsStride)
-	bsW := int(ta.bsWidth)
-	bsH := int(ta.bsHeight)
-	winX, winY := screenOrigin(ta)
-
-	for _, r := range regions {
-		localX0 := r.Min.X - winX
-		localX1 := r.Max.X - winX
-
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			localY := y - winY
-			bufRowOff := y*bufStride + r.Min.X*4
-			bsRowOff := localY*bsStride + localX0*4
-			w := r.Dx() * 4
-
-			if bufRowOff < 0 || bufRowOff+w > len(buf) || bsRowOff < 0 || bsRowOff+w > len(bs) {
-				continue
-			}
-
-			inBorderRow := localY < borderTop || localY >= bsH-borderBottom
-			if inBorderRow {
-				blitScanlineAlpha(buf[bufRowOff:bufRowOff+w], bs[bsRowOff:bsRowOff+w])
-			} else {
-				cStart := borderLeft - localX0
-				if cStart < 0 {
-					cStart = 0
-				}
-				cEnd := (bsW - borderRight) - localX0
-				if cEnd > r.Dx() {
-					cEnd = r.Dx()
-				}
-				if localX0 < borderLeft {
-					lEnd := borderLeft - localX0
-					if lEnd > r.Dx() {
-						lEnd = r.Dx()
-					}
-					blitScanlineAlpha(buf[bufRowOff:bufRowOff+lEnd*4], bs[bsRowOff:bsRowOff+lEnd*4])
-				}
-				if cStart < cEnd {
-					cBufOff := bufRowOff + cStart*4
-					cBsOff := bsRowOff + cStart*4
-					cLen := (cEnd - cStart) * 4
-					copy(buf[cBufOff:cBufOff+cLen], bs[cBsOff:cBsOff+cLen])
-				}
-				if localX1 > bsW-borderRight {
-					rStart := (bsW - borderRight) - localX0
-					if rStart < 0 {
-						rStart = 0
-					}
-					if rStart < r.Dx() {
-						rEnd := r.Dx()
-						rBufOff := bufRowOff + rStart*4
-						rBsOff := bsRowOff + rStart*4
-						rLen := (rEnd - rStart) * 4
-						blitScanlineAlpha(buf[rBufOff:rBufOff+rLen], bs[rBsOff:rBsOff+rLen])
-					}
-				}
-			}
-		}
-	}
 }
