@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -12,11 +11,6 @@ import (
 	"mazzy/shared/fs/ext2"
 	"mazzy/shared/ipc"
 )
-
-// isZapPath gates the [fs:open .zap] traces.
-func isZapPath(p string) bool {
-	return strings.HasSuffix(p, ".zap")
-}
 
 const maxFSHandles = 256
 
@@ -326,16 +320,12 @@ func (s *fsIPCServer) ipcOpen(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 
 	const oCREAT = 0x40
 	const oEXCL = 0x80
-	zapTrace := isZapPath(path)
 
 	inum, err := fsys.ResolveInode(relPath)
 	if err != nil {
 		if err == ext2.ErrNotFound && (flags&oCREAT) != 0 {
 			f, createErr := fsys.Create(relPath, mode|ext2.PermOwnerRW)
 			if createErr != nil {
-				if zapTrace {
-					fmt.Printf("[fs:open .zap CREATE FAIL] path=%q rel=%q err=%v\n", path, relPath, createErr)
-				}
 				resp.Err = ext2ToErrno(createErr)
 				return
 			}
@@ -369,10 +359,6 @@ func (s *fsIPCServer) ipcOpen(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 			resp.Result1 = uint64(h.ftype)<<32 | uint64(h.size)
 			return
 		}
-		if zapTrace {
-			fmt.Printf("[fs:open .zap RESOLVE FAIL] path=%q rel=%q flags=0x%x oCREAT=%v err=%v\n",
-				path, relPath, flags, (flags&oCREAT) != 0, err)
-		}
 		resp.Err = ext2ToErrno(err)
 		return
 	}
@@ -382,17 +368,11 @@ func (s *fsIPCServer) ipcOpen(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 	// patterns (lock files, fresh segment files). Returning the existing
 	// handle silently violates the contract.
 	if (flags & (oCREAT | oEXCL)) == (oCREAT | oEXCL) {
-		if zapTrace {
-			fmt.Printf("[fs:open .zap EEXIST] path=%q inum=%d flags=0x%x\n", path, inum, flags)
-		}
 		resp.Err = -17 // EEXIST
 		return
 	}
 	inode, err := fsys.ReadInode(inum)
 	if err != nil {
-		if zapTrace {
-			fmt.Printf("[fs:open .zap READINODE FAIL] path=%q inum=%d err=%v\n", path, inum, err)
-		}
 		resp.Err = ext2ToErrno(err)
 		return
 	}
@@ -742,10 +722,6 @@ func ext2ToErrno(err error) int32 {
 		return -5 // EIO
 	}
 }
-
-// writeStatBuf writes a 128-byte Linux struct stat from an ext2 inode.
-// Arch-specific: ARM64/RISC-V and x86_64 have different struct stat layouts.
-// See stat_arm64.go / stat_amd64.go / stat_riscv64.go.
 
 // marshalDirents writes ext2 directory entries as linux_dirent64 into buf.
 // Starts from startIdx, returns (bytes written, entries written).

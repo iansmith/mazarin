@@ -21,7 +21,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -79,10 +78,6 @@ func main() {
 	sys.MarkShepherdStart("fs")
 	fmt.Println("[fs] starting filesystem shepherd")
 
-	// Timing hooks disabled — enable for block I/O debugging.
-	ext2.ReadIntoTimingHook = nil
-	ext2.ReadBlocksTimingHook = nil
-
 	// Diagnostic: log dirent-block invariant violations after each
 	// addDirEntry/removeDirEntry. The wrapper only invokes this hook
 	// when verifyDirInvariants returns non-nil; successful operations
@@ -90,35 +85,6 @@ func main() {
 	ext2.DirVerifyHook = func(parentInum uint32, op string, err error) {
 		fmt.Printf("[ext2:dir-verify FAIL] parent=%d op=%s err=%v\n",
 			parentInum, op, err)
-	}
-
-	// Experiment 3: Enable per-syscall tracing for this SID around large readBlocks.
-	// Magic marker 0xDB6 sets kernel DbgTraceSID via DebugPrint syscall.
-	var fsSID atomic.Int32
-	fsSID.Store(-1)
-	ext2.ReadBlocksPreHook = func(blocks int) {
-		sid := fsSID.Load()
-		if sid < 0 {
-			// Resolve our own SID once via ShepherdInfo
-			entries, err := sys.ShepherdInfo()
-			if err == nil {
-				for _, e := range entries {
-					fn := string(e.Filename[:e.FilenameLen])
-					if fn == "/fs.elf" || fn == "fs" {
-						sid = int32(e.SID)
-						fsSID.Store(sid)
-						break
-					}
-				}
-			}
-		}
-		if sid >= 0 {
-			syscall.RawSyscall6(0x1006, 0xDB6, uintptr(sid), 0, 0, 0, 0)
-		}
-	}
-	ext2.ReadBlocksPostHook = func(blocks int) {
-		// Disable tracing: set DbgTraceSID = -1
-		syscall.RawSyscall6(0x1006, 0xDB6, ^uintptr(0), 0, 0, 0, 0)
 	}
 
 	// 1. Register for block device soft IRQ
@@ -419,17 +385,8 @@ func newAsyncBlockDev(scratchVA uintptr, ring *iouring.IORing, ringID int) *asyn
 	}
 }
 
-var singleReadCount int
-var singleReadTotal time.Duration
-
-// doReadBlock reads a single 4KB block via io_uring. Only called from dmaWorker.
+// doReadBlock reads a single 4KB block via io_uring.
 func (d *asyncBlockDev) doReadBlock(lba uint64, buf []byte) error {
-	t0 := time.Now()
-	defer func() {
-		singleReadCount++
-		singleReadTotal += time.Since(t0)
-	}()
-
 	sectorLBA := lba * sectorsPerBlock
 	dmaBuf := unsafe.Slice((*byte)(unsafe.Pointer(d.scratchVA)), asyncBlockSize)
 
@@ -495,7 +452,7 @@ const (
 // across the whole call. This lets a different goroutine's chunk fit
 // cleanly between two of ours: each chunk submits N SQEs, drains N CQEs,
 // copies scratch→dst, then unlocks — leaving zero in-flight requests
-// before another goroutine's chunk runs. The scratch buffer (cap 8 pages)
+// before another goroutine's chunk runs. The scratch buffer (scratchPages pages)
 // is fully consumed before unlock, so no cross-chunk aliasing.
 func (d *asyncBlockDev) doReadBatch(blocks []uint32, dst []byte) error {
 	total := uint32(len(blocks))
