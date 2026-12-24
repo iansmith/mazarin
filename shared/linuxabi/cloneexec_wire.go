@@ -72,8 +72,8 @@ func PackArgv(argv [][]byte) []byte {
 
 // UnpackArgv splits a NUL-separated blob back into its components — the inverse
 // of PackArgv. Zero-length runs between NULs are skipped (no empty elements in
-// v1) and a trailing NUL is optional, mirroring the kernel's readPackedArgs and
-// maz/linux/internal/execve.UnpackArgs. An empty blob yields nil. The returned
+// v1) and a trailing NUL is optional, mirroring the kernel's readPackedArgs.
+// An empty blob yields nil. The returned
 // slices ALIAS blob; the caller must keep blob alive for their lifetime.
 func UnpackArgv(blob []byte) [][]byte {
 	return bytes.FieldsFunc(blob, func(r rune) bool { return r == 0 })

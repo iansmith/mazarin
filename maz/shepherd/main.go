@@ -35,8 +35,12 @@ func main() {
 		panic("[shepherd] missing plugin path")
 	}
 	pluginPath := os.Args[2]
-	pluginSID, _ := strconv.Atoi(os.Args[1])
-	_ = pluginSID // MAZ-136: per-shepherd "[shepherd] loading" line silenced (serial-cost)
+	// Not named err: LoadMazBootstrap below returns a *merror.Error, and a nil
+	// one assigned to an error variable would compare as non-nil.
+	pluginSID, sidErr := strconv.Atoi(os.Args[1])
+	if sidErr != nil {
+		panic(fmt.Sprintf("[shepherd] bad shepherd ID %q: %v", os.Args[1], sidErr))
+	}
 
 	// Ring 1: fs responses. Ring 0 is kernel-allocated and already mapped.
 	const fsRing = 1
@@ -75,7 +79,7 @@ func main() {
 			Args:     os.Args,
 		}
 		if err := shepherdInit(init); err != nil {
-			fmt.Printf("[shepherd] MazarinShepherd injection failed: %v\n", err)
+			panic(fmt.Sprintf("[shepherd] MazarinShepherd injection into %q failed: %v", pluginPath, err))
 		}
 	}
 

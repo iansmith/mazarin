@@ -649,11 +649,6 @@ func MazarinMain() {
 	sys.MarkShepherdStart("linux")
 	fmt.Printf("[linux] MazarinMain() entered\n")
 
-	// MAZ-121: pipe2 data-plane boot self-test. Runs first — it is self-contained
-	// (no fs/rachel dependency) and deterministic, so its [pipe2test] marker lands
-	// before the shepherd-launch storm. Proves DoD items 1-3 on the live shepherd.
-	runPipe2SelfTest()
-
 	// Use the fsclient passed by the generic shepherd (already connected,
 	// dispatcher on ring 1 feeding responses).
 	fsClient := shepherdInit.GetFSClient()
@@ -714,7 +709,7 @@ func MazarinMain() {
 		fv := &funcval{fn: uiInitAddr}
 		shepherdInit := *(*func(any) error)(unsafe.Pointer(&fv))
 		if err := shepherdInit(ioInit); err != nil {
-			fmt.Printf("[linux] linux-ui MazarinShepherd failed: %v\n", err)
+			panic(fmt.Sprintf("[linux] FATAL: linux-ui MazarinShepherd: %v", err))
 		}
 	}
 
@@ -766,12 +761,12 @@ func MazarinMain() {
 		sysid.Ioctl, sysid.Writev, sysid.Readv,
 		sysid.Statfs, sysid.Fstatfs, sysid.Fsync, sysid.Fdatasync,
 		sysid.Flock, sysid.Pread64, sysid.Pwrite64,
-		sysid.Clone, sysid.Execve, sysid.Wait4,
+		sysid.Execve, sysid.Wait4,
 		sysid.Dup3, sysid.Fcntl,
 		sysid.Pipe2,
 	)
 	if delegateErr != nil {
-		sys.UartWriteString(fmt.Sprintf("[linux] RegisterSyscallHandlers failed: %v\n", delegateErr))
+		panic(fmt.Sprintf("[linux] FATAL: RegisterSyscallHandlers: %v", delegateErr))
 	}
 
 	// Route console stdio Writes (Write fd<=2, redirect bit clear) to ring 3
@@ -779,32 +774,25 @@ func MazarinMain() {
 	// kernel checks this on every Write delegate; fd>2 and redirected fd<=2
 	// Writes still flow through ring 2.
 	if err := sys.RegisterStdioWriteRing(3); err != nil {
-		sys.UartWriteString(fmt.Sprintf("[linux] RegisterStdioWriteRing(3) failed: %v\n", err))
+		panic(fmt.Sprintf("[linux] FATAL: RegisterStdioWriteRing(3): %v", err))
 	}
 
-	var delegateDataCh <-chan delegateMsg
-	if delegateErr == nil {
-		delegateDataCh = startUringDelegateHandler(delegateCh, stdoutCh, handler)
-	}
+	delegateDataCh := startUringDelegateHandler(delegateCh, stdoutCh, handler)
 
 	// 7. Serial port soft IRQ.
 	serialCh, err := serial.Chars()
 	if err != nil {
-		sys.UartWriteString(fmt.Sprintf("[linux] serial.Chars failed: %v\n", err))
-		return
+		panic(fmt.Sprintf("[linux] FATAL: serial.Chars: %v", err))
 	}
 
 	// 8. Signal readiness.
 	sys.SetReady(true)
 	sys.StartMemStatsLogger("linux", 0) // default 30s
 
-	// 9. Launch helloworld.maz.
-	mazhost.LaunchMaz(fsClient, "helloworld")
-
-	// 10. Line accumulator goroutine — serial + delegates -> WriteCh.
+	// 9. Line accumulator goroutine — serial + delegates -> WriteCh.
 	go lineAccumulator(serialCh, delegateDataCh, writeCh, notifyCh)
 
-	// 11. ReadChannel watcher — moves input lines from channel to queue.
+	// 10. ReadChannel watcher — moves input lines from channel to queue.
 	lineQueue := queue.New[[]byte]()
 	go func() {
 		for line := range readCh {
@@ -812,31 +800,31 @@ func MazarinMain() {
 		}
 	}()
 
-	// 12. Main goroutine becomes the stdin drainer.
+	// 11. Main goroutine becomes the stdin drainer.
 	// Pairs input lines with outstanding read(0) requests.
+	//
+	// No wakeup is lost: Enqueue adds the item before it signals the queue's
+	// one-deep Wake channel, and a signal that finds the channel full is
+	// covered by the pending one, whose receive comes after the item was added.
+	// Items left in one queue are paired when the other queue signals.
+	drain := func() {
+		for lineQueue.Len() > 0 {
+			// Take the request first: death cleanup removes requests from
+			// reqQueue on another goroutine. Only this goroutine takes lines.
+			rdr, ok := reqQueue.Dequeue()
+			if !ok {
+				return
+			}
+			line, _ := lineQueue.Dequeue()
+			fulfillRead(rdr, line)
+		}
+	}
 	for {
 		select {
 		case <-lineQueue.Wake():
-			// Input line arrived — check for pending read(0) request.
-			for lineQueue.Len() > 0 && reqQueue.Len() > 0 {
-				line, _ := lineQueue.Dequeue()
-				rdr, _ := reqQueue.Dequeue()
-				fulfillRead(rdr, line)
-			}
+			drain()
 		case <-reqQueue.Wake():
-			// Read(0) request arrived — check for pending input line.
-			for lineQueue.Len() > 0 && reqQueue.Len() > 0 {
-				line, _ := lineQueue.Dequeue()
-				rdr, _ := reqQueue.Dequeue()
-				fulfillRead(rdr, line)
-			}
-		case <-time.After(500 * time.Millisecond):
-			// Periodic check — pair any accumulated items.
-			for lineQueue.Len() > 0 && reqQueue.Len() > 0 {
-				line, _ := lineQueue.Dequeue()
-				rdr, _ := reqQueue.Dequeue()
-				fulfillRead(rdr, line)
-			}
+			drain()
 		}
 	}
 }

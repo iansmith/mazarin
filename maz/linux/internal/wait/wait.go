@@ -6,15 +6,13 @@
 // Why this is in `internal/`: maz/linux's main package is `package main`
 // (a shepherd binary), which makes unit-testing painful. Lifting the
 // decision logic here keeps the shepherd thin and gives us a testable home.
-// Matches the pattern at maz/linux/internal/{processrecord,execve}.
+// Matches the pattern at maz/linux/internal/fdtable.
 //
 // Concurrency: the Reaper IS goroutine-safe. wait4 dispatch runs on the
 // linux shepherd's ring-2 file-lane WORKER POOL (several goroutines), while
 // child-exit / exec-complete notifications are funneled onto the single
 // delegate-loop goroutine. Both lanes touch the same Reaper, so every
-// method takes the Reaper's internal mutex. (The notification funnel keeps
-// the non-goroutine-safe processrecord.Table single-threaded; the Reaper
-// has its own state and guards it directly.)
+// method takes the Reaper's internal mutex.
 //
 // Status-encoding contract: the KERNEL ships the RAW exit code (MAZ-77);
 // the linux shepherd owns the Linux ABI and applies the <<8 encoding here

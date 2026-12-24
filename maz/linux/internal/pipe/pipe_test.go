@@ -1,20 +1,7 @@
-// MAZ-121 Phase 0: red tests for the linux shepherd's Unix-pipe data plane.
-//
-// These tests describe the expected post-implementation behavior of the pipe
-// package: a pipe2-created (read, write) End pair, O_CLOEXEC/O_NONBLOCK flag
-// propagation, EOF on writer close, and the would-block signal a blocking read
-// reports so the shepherd can park (deferred-Reply). They fail against the
-// stub in pipe.go — that is the point (RED). The implementation phase makes
-// them pass.
-//
-// Mapping to the ticket's named RED tests:
-//   - TestPipe2CreatesLinkedPair   → write to write-end, read from read-end
-//                                     returns the bytes in order.
-//   - TestPipe2OCloexecSetsBit     → both ends Cloexec()==true with O_CLOEXEC;
-//                                     false without.
-//   - TestPipeEOFWhenWriteEndClosed→ close write-end → read returns 0/EOF.
-//   - TestPipeReadBlocksThenWakes  → read with no data + no closed writer
-//                                     reports "would block / park".
+// MAZ-121: tests for the linux shepherd's Unix-pipe data plane: a linked
+// (read, write) End pair from pipe2, the O_NONBLOCK flag, EOF on writer close,
+// and the would-block signal a blocking read reports so the shepherd can park
+// it (deferred Reply).
 
 package pipe
 
@@ -51,27 +38,6 @@ func TestPipe2CreatesLinkedPair(t *testing.T) {
 	}
 	if !bytes.Equal(got[:rn], msg) {
 		t.Fatalf("Read: got %q, want %q", got[:rn], msg)
-	}
-}
-
-// TestPipe2OCloexecSetsBit verifies O_CLOEXEC propagation to both ends.
-func TestPipe2OCloexecSetsBit(t *testing.T) {
-	// With O_CLOEXEC: both ends report Cloexec()==true.
-	rc, wc := New(OCLOEXEC)
-	if !rc.Cloexec() {
-		t.Error("read end: Cloexec()==false with O_CLOEXEC, want true")
-	}
-	if !wc.Cloexec() {
-		t.Error("write end: Cloexec()==false with O_CLOEXEC, want true")
-	}
-
-	// Without O_CLOEXEC: both ends report Cloexec()==false.
-	r, w := New(0)
-	if r.Cloexec() {
-		t.Error("read end: Cloexec()==true without O_CLOEXEC, want false")
-	}
-	if w.Cloexec() {
-		t.Error("write end: Cloexec()==true without O_CLOEXEC, want false")
 	}
 }
 

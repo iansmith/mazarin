@@ -1,10 +1,9 @@
 // Phase-0 spec-lock tests for the canonical clone_exec intent encoding
-// (MAZ-118). These pin the single-source-of-truth contract that BOTH
-// kmazarin/proc and maz/linux/internal/cloneexec import. They mirror the
-// invariants the proc-side TestCloneExec* tests used to assert locally —
-// now they assert them on the shared definition, and the proc/shepherd sides
-// inherit them by importing (see proc's TestProcIntentOpIsLinuxabiAlias and
-// cloneexec's window_test.go).
+// (MAZ-118). These pin the single-source-of-truth contract that
+// kmazarin/proc imports. They mirror the invariants the proc-side
+// TestCloneExec* tests used to assert locally — now they assert them on the
+// shared definition, and the proc side inherits them by importing (see proc's
+// TestProcIntentOpIsLinuxabiAlias).
 
 package linuxabi
 

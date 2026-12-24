@@ -13,9 +13,7 @@ import (
 	"mazzy/shared/ipc"
 )
 
-// isZapPath gates the [fs:open .zap] traces. Pairs with the same
-// helper in maz/linux to let us compare what each side sees for
-// the same .zap path (create vs reopen).
+// isZapPath gates the [fs:open .zap] traces.
 func isZapPath(p string) bool {
 	return strings.HasSuffix(p, ".zap")
 }

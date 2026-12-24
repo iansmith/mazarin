@@ -1,6 +1,13 @@
 
-// helloworld is the simplest .maz userspace test program.
-// It calls GetTime (Mazzy syscall) and Printf (Linux syscall via shepherd).
+// helloworld is the smallest example .maz: it writes one line to stdout with
+// raw write syscalls and returns, after which its shepherd exits.
+//
+// It is on the disk image but is not started at boot. To start it, add this
+// entry to config/startup.<arch>.toml:
+//
+//	[[shepherd]]
+//	name = "helloworld"
+//	path = "/helloworld.maz"
 package main
 
 import (
@@ -11,7 +18,7 @@ import (
 func init() { mazhost.PinEntry(MazarinMain, nil) }
 
 // MazarinMain is the entry point called by the shepherd when this .maz is loaded.
-// The shepherd finds this symbol in the ELF symbol table and launches it as a goroutine.
+// init registers it with mazhost.PinEntry, and the shepherd runs it.
 //
 //go:noinline
 func MazarinMain() {

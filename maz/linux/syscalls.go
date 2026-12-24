@@ -3,13 +3,11 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
 
-	"mazzy/maz/linux/internal/cloneexec"
 	"mazzy/maz/linux/internal/fdtable"
 	"mazzy/maz/linux/internal/pipe"
 	"mazzy/maz/linux/internal/wait"
@@ -17,17 +15,8 @@ import (
 	"mazzy/mazarin/sys"
 	"mazzy/shared/dlist"
 	"mazzy/shared/ipc"
-	"mazzy/shared/linuxabi"
 	"mazzy/shared/sysid"
 )
-
-// isZapPath returns true for bleve scorch *.zap segment files.
-// Diagnostic-only: gates the [lin:openat .zap] traces so we can
-// compare resolved paths between create and reopen of the same
-// segment (path-resolution-divergence hypothesis).
-func isZapPath(p string) bool {
-	return strings.HasSuffix(p, ".zap")
-}
 
 // syscallHandler processes delegated file syscalls for the linux shepherd.
 // Per-shepherd filesystem state (FD tables, flocks, CWD) is tracked in
@@ -51,26 +40,6 @@ type syscallHandler struct {
 	// for an inum is removed, and on shepherd death.
 	orphanHandles map[int16]map[uint32]uint32
 
-	// cloneWindows holds the per-cloning-thread buffering windows (MAZ-118)
-	// opened when a process-flavor clone (CLONE_THREAD clear) is forwarded
-	// here (MAZ-78). A window stays open across the in-child setup syscalls
-	// until the matching execve flushes it (MAZ-79). The parked clone caller
-	// blocks in the kernel delegate path until that Reply; until execve lands
-	// the only window-closing path is Abort on shepherd death (cleanupShepherd).
-	//
-	// cloneWindows is keyed by global TID; cloneTIDsBySID maps each caller SID
-	// to the TIDs whose windows it owns, so a dying shepherd's still-open
-	// windows can be aborted (windows are TID-keyed, cleanup is SID-keyed).
-	//
-	// cloneMu guards BOTH maps. The per-shepherd ShepherdFilesystemData.mu held
-	// across handle() serializes one shepherd's syscalls, but different
-	// shepherds run on different goroutines and would touch the single shared
-	// Registry concurrently — and cloneexec.Registry is not goroutine-safe (see
-	// its package doc). cloneMu is the wrapping mutex that doc prescribes.
-	cloneMu        sync.Mutex
-	cloneWindows   *cloneexec.Registry
-	cloneTIDsBySID map[int16]map[int32]struct{}
-
 	// reaper holds the wait4 child bookkeeping (live-child set, zombie set)
 	// and the Linux wait-status encoding (MAZ-80). It is goroutine-safe: the
 	// wait4 dispatch runs on the file-lane worker pool, while the child-exit /
@@ -89,10 +58,10 @@ type syscallHandler struct {
 	waiters map[waiterKey]wait4Waiter
 
 	// pendingChildFDTs holds the FD tables pre-built for children that have
-	// been fork+exec'd but have not yet made their first syscall. It is
-	// populated by sysExecve after sys.CloneExec() succeeds (keyed by child
-	// SID = child PID) and consumed by getShepherd() on the child's first
-	// contact. Protected by mu (the same lock that guards shepherds).
+	// not yet made their first syscall, keyed by child SID = child PID. A
+	// vfork transient's FD and cwd setup fills it (resolveTargetFDT),
+	// sysExecve finishes it, and getShepherd() consumes it on the child's
+	// first contact. Protected by mu (the same lock that guards shepherds).
 	//
 	// This is the MAZ-63 Gap-1 fix: without it, getShepherd creates a fresh
 	// empty table for the child, losing the parent's open FDs (including the
@@ -147,8 +116,6 @@ func newSyscallHandler(fs fsclient.FSClient) *syscallHandler {
 		fs:               fs,
 		cache:            newPageCache(),
 		orphanHandles:    make(map[int16]map[uint32]uint32),
-		cloneWindows:     cloneexec.New(),
-		cloneTIDsBySID:   make(map[int16]map[int32]struct{}),
 		reaper:           wait.New(),
 		waiters:          make(map[waiterKey]wait4Waiter),
 		pendingChildFDTs: make(map[int16]*fdtable.Table),
@@ -239,7 +206,7 @@ func (h *syscallHandler) getShepherd(sid int16) *ShepherdFilesystemData {
 		// MAZ-156: a fork/exec child can reach this consume BEFORE sysExecve's
 		// post-CloneExec code runs (the child starts inside the SVC). That is
 		// safe ONLY because the pending table is fully finalized pre-SVC
-		// (execve.go step 5c) — do not move finalization back after the SVC.
+		// (execve.go step 3c) — do not move finalization back after the SVC.
 		fdt := h.pendingChildFDTs[sid]
 		if fdt != nil {
 			delete(h.pendingChildFDTs, sid)
@@ -259,13 +226,6 @@ func (h *syscallHandler) getShepherd(sid int16) *ShepherdFilesystemData {
 // cleanupShepherd closes all open FDs, releases all flocks, and removes
 // the per-shepherd state for the given SID. Called on shepherd death.
 func (h *syscallHandler) cleanupShepherd(sid int16) {
-	// Abort any clone buffering windows still open for this shepherd's threads.
-	// A process-flavor clone that never reached its matching execve (the caller
-	// died first) leaves a parked window; without this the window would leak
-	// (MAZ-78 DoD item 4). The parked caller itself is unblocked kernel-side by
-	// CleanupDelegateForDeadShepherd — it is part of the dying shepherd.
-	h.abortCloneWindowsForSID(sid)
-
 	// Drop any wait4 waiters owned by this shepherd (and its child bookkeeping):
 	// the parked caller is woken kernel-side with -ESRCH, so a stale stashed
 	// request would otherwise double-Reply (MAZ-80).
@@ -289,7 +249,7 @@ func (h *syscallHandler) cleanupShepherd(sid int16) {
 // dropAbandonedPendingFDT removes pendingChildFDTs[pid] and closes any pipe
 // ends the table holds, waking readers parked on closed write ends. A pending
 // table that will never be consumed — its exec failed after priming (MAZ-156
-// step 5c unwind), or its child died before its first syscall — otherwise
+// step 3c unwind), or its child died before its first syscall — otherwise
 // keeps the Fork()'d pipe writer counts elevated forever: readers waiting for
 // EOF (e.g. os/exec's stdout capture or errpipe) hang, and a later kernel
 // reuse of the same PID would hand an unrelated child this stale table via
@@ -386,16 +346,16 @@ func (h *syscallHandler) tearDownShepherdFDState(sid int16, s *ShepherdFilesyste
 // child's transient just built — the redirected stdout / chdir silently vanish.
 //
 // sysExecve calls this for the reserved child PID BEFORE sys.CloneExec
-// (step 5c) — the only point where it is genuinely race-free: the reserved
+// (step 3c) — the only point where it is genuinely race-free: the reserved
 // PID is not a live PID (the allocator only hands out free ones) and the
 // child does not exist yet, so any h.shepherds[pid] present is definitively
-// the dead predecessor's. MAZ-156: calling this AFTER CloneExec (the old
-// step 7a) destroyed the LIVE child's state whenever the child's first
+// the dead predecessor's. MAZ-156: calling this AFTER CloneExec, as
+// sysExecve once did, destroyed the LIVE child's state whenever the child's first
 // syscall beat the post-SVC code — the child starts running inside
 // CloneExec. Only the bare-exec fallback still calls it post-SVC (child PID
 // unknowable earlier; tripwire-logged). It deliberately does NOT touch
 // pendingChildFDTs[pid] (the new child's table, keyed identically) or the
-// parent-keyed clone-window / wait4-waiter state.
+// parent-keyed wait4-waiter state.
 func (h *syscallHandler) evictStaleChildShepherd(sid int16) {
 	h.mu.Lock()
 	s := h.shepherds[sid]
@@ -442,8 +402,6 @@ func (h *syscallHandler) handle(req sys.SyscallRequest, seq uint64) {
 	}
 	switch req.SysID {
 	// --- Process lifecycle ---
-	case sysid.Clone:
-		h.sysCloneProcess(req)
 	case sysid.Execve:
 		h.sysExecve(req)
 	case sysid.Wait4:
@@ -529,48 +487,6 @@ func (h *syscallHandler) handle(req sys.SyscallRequest, seq uint64) {
 // ============================================================
 // Process lifecycle
 // ============================================================
-
-// sysCloneProcess handles a process-flavor clone (CLONE_THREAD clear) forwarded
-// here by the kernel dispatch gate (MAZ-78). Thread-flavor clones never reach
-// the shepherd — they are served in-kernel by SyscallClone → CloneThread.
-//
-// It opens a MAZ-118 buffering window keyed by the cloning thread's TID and
-// then WITHHOLDS the Reply: the os/exec idiom is clone() → a short run of
-// in-child setup syscalls (dup3/close/fcntl/chdir) → execve(). The caller stays
-// parked in the kernel delegate path with the window open; the matching execve
-// (MAZ-79) flushes the buffered intent and replies to the parked clone. This is
-// the deferred-Reply park model (mirrors MAZ-80), the same mechanism the stdin
-// drainer uses to defer a read(0) reply.
-//
-// Defensive guard: a thread-flavor mask arriving here would be a dispatch bug
-// (the kernel gate should have routed it to CloneThread); reply ENOSYS rather
-// than open a window that no execve will ever flush. A duplicate Open for a TID
-// that already has a window (reused before its prior clone resolved) likewise
-// fails closed.
-func (h *syscallHandler) sysCloneProcess(req sys.SyscallRequest) {
-	if !linuxabi.IsProcessClone(req.Args[0]) {
-		req.Reply(ENOSYS)
-		return
-	}
-	tid := int32(req.CallerTID)
-
-	h.cloneMu.Lock()
-	if err := h.cloneWindows.Open(tid); err != nil {
-		h.cloneMu.Unlock()
-		req.Reply(EWOULDBLOCK) // EAGAIN: a window for this TID is already open
-		return
-	}
-	tids := h.cloneTIDsBySID[req.CallerPID]
-	if tids == nil {
-		tids = make(map[int32]struct{})
-		h.cloneTIDsBySID[req.CallerPID] = tids
-	}
-	tids[tid] = struct{}{}
-	h.cloneMu.Unlock()
-
-	// No req.Reply here: the caller stays parked until execve flushes the
-	// window (MAZ-79) or the window is aborted on shepherd death.
-}
 
 // sysWait4 handles wait4(pid, *wstatus, options, *rusage) (MAZ-80).
 //
@@ -719,18 +635,6 @@ func (h *syscallHandler) dropWait4Waiters(sid int16) {
 	h.reaper.DropParent(int32(sid))
 }
 
-// abortCloneWindowsForSID drops every clone buffering window owned by sid's
-// threads. Called from cleanupShepherd on shepherd death so a clone that never
-// reached its execve does not leak a window (MAZ-78 DoD item 4). Idempotent.
-func (h *syscallHandler) abortCloneWindowsForSID(sid int16) {
-	h.cloneMu.Lock()
-	defer h.cloneMu.Unlock()
-	for tid := range h.cloneTIDsBySID[sid] {
-		h.cloneWindows.Abort(tid)
-	}
-	delete(h.cloneTIDsBySID, sid)
-}
-
 // ============================================================
 // Local-only syscalls
 // ============================================================
@@ -777,7 +681,7 @@ func (h *syscallHandler) releaseFDResources(sid int16, fd int, e *fdtable.Entry)
 	}
 	// Linux semantics: mmap'd pages survive close. If the cache still has
 	// pages for this inode, leave the fs handle open so the eventual
-	// munmap (or shepherd death) can flush dirty pages back to disk via
+	// munmap (or shepherd death) can write them back to disk via
 	// that handle. The page cache stores its own copy of `handle` in
 	// every entry, so even after fdt.Free() the writeback path keeps
 	// working. The handle is released by closeOrphanHandleIfDrained when
@@ -796,12 +700,6 @@ func (h *syscallHandler) releaseFDResources(sid int16, fd int, e *fdtable.Entry)
 // transient's pre-execve FD/cwd setup) and sysExecve (picking up whichever
 // table — freshly built or already primed by pre-execve setup — a just-forked
 // child should get), so the map is only ever get-or-created in one place.
-//
-// childStdioRedirectMask (execve.go) deliberately does NOT use this helper:
-// it needs a pre-SVC PEEK, and get-or-create would pay fdt.Copy()'s pipe
-// writer-ref Fork() increments (and store the table) before knowing the exec
-// succeeds — leaking writer refs on the failure paths. If this map's locking
-// or key semantics change (e.g. MAZ-151), update that peek in lockstep.
 func (h *syscallHandler) getOrCreatePendingChildFDT(pid int16, fallback func() *fdtable.Table) *fdtable.Table {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1051,11 +949,9 @@ func (h *syscallHandler) sysFsync(req sys.SyscallRequest) {
 			}
 		}
 
-		// Flush dirty cached pages for this inode to ext2 BEFORE syncing.
-		// The pwrite fast path writes directly to cached pages without
-		// touching ext2. Without this flush, fdatasync/fsync would leave
-		// stale data on disk, causing mmap coherence failures after re-mmap
-		// (bbolt reads zeros for pages it just wrote).
+		// Write this inode's cached pages to ext2 BEFORE syncing: stores
+		// through a mapping are in those pages only, and fdatasync/fsync
+		// must put them on disk.
 		if e := fdt.Get(fd); e != nil {
 			h.cache.FlushAllPagesForInum(req.CallerPID, e.Inum, func(handle uint32, offset int64, data []byte) (int, error) {
 				return h.writePageByHandle(req.CallerPID, handle, offset, data)
@@ -1379,10 +1275,6 @@ func (h *syscallHandler) sysOpenat(req sys.SyscallRequest) {
 	rawPath := req.PathString()
 	absPath, e := fdt.ResolveAt(int32(req.Args[0]), rawPath)
 	if e != 0 {
-		if isZapPath(rawPath) || isZapPath(absPath) {
-			fmt.Printf("[lin:openat .zap RESOLVEAT FAIL] dirfd=%d raw=%q err=%d\n",
-				int32(req.Args[0]), rawPath, e)
-		}
 		req.Reply(e)
 		return
 	}
@@ -1391,10 +1283,6 @@ func (h *syscallHandler) sysOpenat(req sys.SyscallRequest) {
 
 	handle, inum, ftype, size, err := h.fs.Open(absPath, uint32(flags), mode)
 	if err != nil {
-		if isZapPath(absPath) {
-			fmt.Printf("[lin:openat .zap FAIL] abspath=%q flags=0x%x mode=0%o err=%v errno=%d\n",
-				absPath, uint32(flags), mode, err, errToErrno(err))
-		}
 		req.Reply(int64(errToErrno(err)))
 		return
 	}
@@ -2229,11 +2117,10 @@ func (h *syscallHandler) sysMmapPageFill(req sys.SyscallRequest) {
 	req.Reply(int64(n))
 }
 
-// sysMmapPageFlush handles kernel requests to flush dirty cached pages and
+// sysMmapPageFlush handles kernel requests to flush cached pages and
 // return handler VAs for PTE cleanup. The kernel sends this on munmap or
 // shepherd death. The handler:
-//  1. Flushes dirty pages to ext2 (first round only — subsequent rounds
-//     have no dirty pages left)
+//  1. Writes the cached pages to ext2 (every round writes those still cached)
 //  2. Removes up to 511 page cache entries
 //  3. Writes their handler VAs into the response page
 //  4. Replies with the number of VAs written
@@ -2285,8 +2172,7 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 		}
 	}
 
-	// Flush all pages to ext2. We flush everything (not just pages marked
-	// dirty via syscalls) because user writes through the mmap VA don't
+	// Flush all pages to ext2: user writes through the mmap VA don't
 	// generate syscalls, so we have no way to track which pages changed.
 	// Range-bounded flush is an optimization; flushing the whole inode is
 	// always safe (just extra IO).
@@ -2336,24 +2222,6 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 	req.Reply(int64(count))
 }
 
-// writePageToExt2 writes a single page to ext2 for the given (sid, fd, offset).
-func (h *syscallHandler) writePageToExt2(sid int16, fd int, offset int64, data []byte) (int, error) {
-	fdt := h.getShepherd(sid).FDT
-	e := fdt.Get(fd)
-	if e == nil || e.Kind != fdtable.KindFile {
-		return 0, nil // skip non-file fds
-	}
-	written, err := h.fs.Write(e.Handle, offset, data)
-	if err != nil {
-		return 0, err
-	}
-	endPos := offset + int64(written)
-	if uint32(endPos) > e.Size {
-		e.Size = uint32(endPos)
-	}
-	return written, nil
-}
-
 // writePageByHandle writes a single page to ext2 using a stored fs handle
 // directly, bypassing the FDT. Used by mmap flush paths because the cache
 // is keyed by inode and stores its own copy of the handle — the original
@@ -2380,9 +2248,6 @@ func (h *syscallHandler) writePageByHandle(sid int16, handle uint32, offset int6
 // ============================================================
 // Helpers
 // ============================================================
-
-// fillStdioStatBuf writes a minimal stat struct for stdin/stdout/stderr.
-// Arch-specific: see stat_arm64.go / stat_amd64.go / stat_riscv64.go.
 
 // errToErrno converts an fsclient error to a negative errno value.
 func errToErrno(err error) int32 {

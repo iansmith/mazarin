@@ -1,22 +1,13 @@
-// Phase 0 red tests for MAZ-122 (linux shepherd: honor O_CLOEXEC end-to-end).
+// Tests for MAZ-122 (linux shepherd: honor O_CLOEXEC end-to-end): the FD
+// table's close-on-exec contract.
 //
-// These tests lock the behavioral spec for the FD-table cloexec contract
-// BEFORE it is implemented. They fail on current code (the package
-// maz/linux/internal/fdtable does not exist yet — the live FD table is in
-// maz/linux's `package main`, which is not host-testable). The
-// implementation work lifts the FD-table contract into this internal
-// package, adds the Cloexec field, and provides the CloseCloexecFDs sweep.
+// The three sites the contract unifies:
+//  1. SET   — openat / pipe2 set Cloexec when the caller passes O_CLOEXEC.
+//  2. TOGGLE — fcntl(F_SETFD, FD_CLOEXEC) / F_GETFD flips it.
+//  3. CLOSE — the exec step sweeps and closes every Cloexec FD, via
+//     CloseCloexecFDs.
 //
-// The three landing sites this contract unifies (per the ticket):
-//  1. SET   — openat (this ticket) / pipe2 (MAZ-121) set Cloexec when the
-//     caller passes O_CLOEXEC.
-//  2. TOGGLE — fcntl(F_SETFD, FD_CLOEXEC) / F_GETFD flips it (MAZ-119).
-//  3. CLOSE — the exec step sweeps and closes every Cloexec FD (MAZ-113),
-//     via CloseCloexecFDs.
-//
-// These tests cover the two sites this ticket owns (SET via openat-flag
-// derivation, and the CLOSE sweep helper). They must be RED until the
-// fdtable package implements the contract.
+// These tests cover SET (openat-flag derivation) and the CLOSE sweep.
 
 package fdtable
 

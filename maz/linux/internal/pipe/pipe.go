@@ -9,13 +9,12 @@
 // (a shepherd binary), which makes unit-testing painful. Lifting the pipe
 // data plane into an internal package keeps the linux shepherd thin and
 // gives the logic a host-testable home — matching the pattern at
-// `maz/linux/internal/processrecord/` and `maz/protocol-http/internal/`.
+// `maz/protocol-http/internal/`.
 //
 // The shepherd-side fdEntry (owned by the FD-table cluster: MAZ-122/119/113)
 // wraps an *End here; sysPipe2 / pipe-backed read+write delegate into this
-// package. The O_CLOEXEC bit on the resulting fdEntry is set from each End's
-// Cloexec flag — this package is the single source of truth for the flag at
-// pipe-creation time, consistent with MAZ-122's end-to-end O_CLOEXEC contract.
+// package. Close-on-exec belongs to the fd entry, not to the pipe: see
+// internal/fdtable.
 //
 // Concurrency: a Pipe is NOT goroutine-safe on its own. The linux shepherd's
 // per-shepherd handler holds ShepherdFilesystemData.mu for the lifetime of a
@@ -30,12 +29,9 @@ import (
 	"sync/atomic"
 )
 
-// O_CLOEXEC / O_NONBLOCK as seen on the pipe2 flags argument. Linux ARM64 and
-// x86_64 share these values (asm-generic + x86 agree).
-const (
-	OCLOEXEC  = 0x80000
-	ONONBLOCK = 0x800
-)
+// ONONBLOCK is O_NONBLOCK as seen on the pipe2 flags argument. Linux ARM64 and
+// x86_64 share the value (asm-generic + x86 agree).
+const ONONBLOCK = 0x800
 
 // bufCap bounds a single pipe's buffer. The fork/exec consumers this ticket
 // feeds (cmd.Stdout capture, the errpipe success protocol) carry at most a few
@@ -82,9 +78,9 @@ type buf struct {
 
 // End is one end of a pipe — either the read end or the write end. Both ends
 // share the same underlying buffer. isWriter distinguishes the two so Close on
-// the write end can decrement the shared writer count. The Cloexec / Nonblock
-// flags are derived from the pipe2 flags argument (stored on the shared buf)
-// and apply to both ends.
+// the write end can decrement the shared writer count. The Nonblock flag is
+// derived from the pipe2 flags argument (stored on the shared buf) and applies
+// to both ends.
 type End struct {
 	b        *buf
 	isWriter bool
@@ -92,8 +88,7 @@ type End struct {
 }
 
 // New creates a linked (read, write) End pair sharing a fresh buffer. flags is
-// the pipe2(2) flags argument (O_CLOEXEC / O_NONBLOCK); both ends inherit the
-// derived Cloexec / Nonblock flags. The pair starts with one open writer.
+// the pipe2(2) flags argument; both ends inherit O_NONBLOCK from it. The pair starts with one open writer.
 func New(flags int) (read *End, write *End) {
 	b := &buf{writers: 1, flags: flags}
 	return &End{b: b}, &End{b: b, isWriter: true}
@@ -123,13 +118,6 @@ func (e *End) Fork() *End {
 		return &End{b: e.b, isWriter: true}
 	}
 	return &End{b: e.b}
-}
-
-// Cloexec reports whether this end was created with O_CLOEXEC. The shepherd
-// copies this into the backing fdEntry.cloexec so the close-at-exec sweep
-// (MAZ-113) closes it.
-func (e *End) Cloexec() bool {
-	return e.b.flags&OCLOEXEC != 0
 }
 
 // Nonblock reports whether this end was created with O_NONBLOCK.

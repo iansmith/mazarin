@@ -6,7 +6,7 @@
 // (a shepherd binary), which makes unit-testing painful — `task test` runs
 // `./maz/linux/internal/...` only. Lifting the FD table here keeps the linux
 // shepherd thin and gives the contract a host-testable home. Matches the
-// pattern at maz/linux/internal/processrecord and maz/protocol-http/internal.
+// pattern at maz/protocol-http/internal.
 //
 // # The O_CLOEXEC contract (MAZ-122)
 //
