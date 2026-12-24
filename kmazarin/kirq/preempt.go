@@ -159,16 +159,10 @@ func InitPreemptConfig(tickRate, preemptIntervalMs, timeUpdateHz int) {
 // Checked by exception handler after TimerIRQHandlerAsm returns.
 var NeedsThreadPreempt uint32
 
-// Diagnostic counters for timer preemption debugging (written by assembly)
-var DbgTimerReachedCheck uint64   // timer ticks that reached deadline comparison
-var DbgTimerDeadlineHit uint64    // times current >= deadline (preempt signaled)
-var DbgTimerDeadlineNotHit uint64 // times current < deadline (no preempt)
-
-// Timer interval instrumentation (written by assembly timer handler)
-var DbgTimerPrevCounter uint64   // counter at previous timer fire
-var DbgTimerFirstCounter uint64  // counter at first timer fire
-var DbgTimerLatestCounter uint64 // counter at most recent timer fire
-var DbgTimerMaxDelta uint64      // largest gap between consecutive fires
+// Counter at the first and the most recent timer fire (written by the timer
+// handler; the status line computes the measured tick rate from them)
+var DbgTimerFirstCounter uint64
+var DbgTimerLatestCounter uint64
 
 // Kernel time accounting - measures time spent in kernel mode
 // All values are in timer ticks (use SystemTimerFrequency to convert to seconds)

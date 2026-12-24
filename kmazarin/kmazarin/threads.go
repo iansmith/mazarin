@@ -169,9 +169,6 @@ func InitTopHalfGCWake() {
 // timerCtxSwitchCount counts timer interrupts that resulted in a context switch.
 var timerCtxSwitchCount uint64
 
-// timerNoSwitchCount counts timer interrupts where no switch happened.
-var timerNoSwitchCount uint64
-
 // scanTimerCount is incremented by ProcessDeadlinesTopHalf on every timer IRQ.
 // ProcessDeadlinesTopHalf is called from the timer top-half on both
 // architectures (exceptions_arm64.s, exceptions_amd64.s — grep for the CALL;
@@ -1442,16 +1439,9 @@ var dbgZPLastTID uint64           // TID of last non-TID0 zero-progress thread
 var dbgZPLastPC uint64            // PC of last non-TID0 zero-progress thread
 var dbgZPLastPS uint64            // Processor state of last non-TID0 zero-progress thread
 var dbgBadPC uint64               // DEBUG: kernel PC saved for userspace thread
-// Timer preemption path diagnostics (written by exceptions_{arm64,riscv64}.s)
-var dbgTimerEL0 uint64           // timer IRQ interrupted EL0 (userspace)
-var dbgTimerSkipEL1h uint64      // skipped: EL1h (exception handler mode)
-var dbgTimerSkipSVC uint64       // skipped: svcDepth > 0
-var dbgTimerPreemptNotSet uint64 // reached check but NeedsThreadPreempt was 0
 var dbgBadPS uint64
 var dbgBadTID uint64
 var dbgBadPCCount uint64
-var dbgLastEL1hELR uint64  // ELR when timer skipped due to EL1h
-var dbgLastEL1hSPSR uint64 // SPSR when timer skipped due to EL1h
 
 // prevSVCCountBySID holds the previous epoch's per-SID SVC counts for delta computation.
 // dbgDelegate10sLatch is a one-shot latch per TID for the "delegate blocked >10s"

@@ -1726,17 +1726,17 @@ skip_deadline_processing:
 	// If EL0: always eligible for preemption (userspace).
 	MOVD	(EXC_FRAME_ELR_SPSR+8)(RSP), R10	// R10 = saved SPSR
 	AND	$0x4, R10, R10				// EL1 bit (M[2])
-	CBZ	R10, timer_is_el0			// EL0 — always check
+	CBZ	R10, timer_check_preemption		// EL0 — always check
 
 	// EL1: check if EL1h (SPSR.M[0]=1, exception handler mode).
 	// NEVER preempt EL1h code — the exception stack has a live frame.
 	MOVD	(EXC_FRAME_ELR_SPSR+8)(RSP), R10	// Re-read SPSR
 	AND	$0x1, R10, R10				// M[0] bit
-	CBNZ	R10, timer_skip_el1h			// EL1h → NEVER preempt
+	CBNZ	R10, timer_no_thread_preempt		// EL1h → NEVER preempt
 
 	// EL1t: check svcDepth — only safe to preempt when depth==0
 	MOVW	·svcDepth(SB), R10
-	CBNZ	R10, timer_skip_svcdepth		// depth=1, inside SVC — skip
+	CBNZ	R10, timer_no_thread_preempt		// depth=1, inside SVC — skip
 
 	// EL1t, depth=0: check kernel goroutine async preemption.
 	MOVD	RSP, R0
@@ -1744,38 +1744,11 @@ skip_deadline_processing:
 	CBNZ	R0, timer_no_thread_preempt		// frame was modified, skip thread preempt
 
 	// EL1, depth=0 — safe to preempt kernel thread
-	B	timer_check_preemption
-
-timer_is_el0:
-	// Diagnostic: count EL0 timer interrupts
-	MOVD	·dbgTimerEL0(SB), R10
-	ADD	$1, R10
-	MOVD	R10, ·dbgTimerEL0(SB)
-	B	timer_check_preemption
-
-timer_skip_el1h:
-	// Diagnostic: count EL1h skips and capture ELR/SPSR for debugging
-	MOVD	·dbgTimerSkipEL1h(SB), R10
-	ADD	$1, R10
-	MOVD	R10, ·dbgTimerSkipEL1h(SB)
-	// Save the ELR and SPSR of the interrupted code for later diagnosis
-	LDP	(EXC_FRAME_ELR_SPSR)(RSP), (R10, R11)
-	MOVD	R10, ·dbgLastEL1hELR(SB)
-	MOVD	R11, ·dbgLastEL1hSPSR(SB)
-	B	timer_no_thread_preempt
-
-timer_skip_svcdepth:
-	// Diagnostic: count svcDepth skips
-	MOVD	·dbgTimerSkipSVC(SB), R10
-	ADD	$1, R10
-	MOVD	R10, ·dbgTimerSkipSVC(SB)
-	B	timer_no_thread_preempt
-
 timer_check_preemption:
 
 	// Check NeedsThreadPreempt flag set by TimerIRQHandlerAsm
 	MOVW	mazzy∕kmazarin∕kirq·NeedsThreadPreempt(SB), R10
-	CBZ	R10, timer_preempt_not_set
+	CBZ	R10, timer_no_thread_preempt
 
 	// NOTE: m.locks check removed for EL0 (userspace) thread preemption.
 	// Each shepherd runs in its own address space with isolated Go runtime state.
@@ -1803,13 +1776,7 @@ g0_addr_ok:
 	MOVD	R0, R21                        // R21 = new context pointer (or 0)
 
 	// Check if context switch happened
-	CBNZ	R21, timer_switch_ok
-
-	// Increment no-switch counter
-	MOVD	·timerNoSwitchCount(SB), R10
-	ADD	$1, R10
-	MOVD	R10, ·timerNoSwitchCount(SB)
-	B	timer_no_thread_preempt
+	CBZ	R21, timer_no_thread_preempt
 
 timer_switch_ok:
 	// Increment context switch counter
@@ -1830,12 +1797,6 @@ timer_switch_ok:
 
 	// Skip async preemption - we already switched threads
 	B	timer_no_preempt
-
-timer_preempt_not_set:
-	// Diagnostic: NeedsThreadPreempt was 0 when we checked
-	MOVD	·dbgTimerPreemptNotSet(SB), R10
-	ADD	$1, R10
-	MOVD	R10, ·dbgTimerPreemptNotSet(SB)
 
 timer_no_thread_preempt:
 timer_no_preempt:
