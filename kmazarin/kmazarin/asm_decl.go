@@ -125,21 +125,6 @@ func CheckThreadPreemption(framePtr uint64) uint64
 // Safe because exception stack address > g0.stackguard0, so stack check passes.
 func CheckKernelGoroutinePreempt(framePtr uint64) uint64
 
-// ThreadExitAsm is the ABI0 entry point for killing the current thread.
-// Called from exception handler when an unrecoverable user-mode fault occurs.
-// Returns pointer to next ThreadContext (or 0 if no threads remain).
-//
-//go:nosplit
-func ThreadExitAsm() uint64
-
-// TerminateShepherdAsm is the ABI0 entry point for killing all threads of a shepherd.
-// Called from exception handler or syscall handler.
-// Args: pid (uint64), status (int64)
-// Returns pointer to next ThreadContext (or 0 if no threads remain).
-//
-//go:nosplit
-func TerminateShepherdAsm(pid uint64, status int64) uint64
-
 // HandleUnhandledExceptionAsm is the ABI0 entry point for handling unhandled
 // userspace exceptions (data abort, instruction abort, illegal instruction, etc.).
 // Maps hardware exception to signal, delivers to handler or kills shepherd.

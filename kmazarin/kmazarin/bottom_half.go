@@ -2,13 +2,11 @@ package main
 
 import (
 	"mazzy/kmazarin/asm"
-	"mazzy/kmazarin/console"
 	"mazzy/kmazarin/device/virtio/gpu"
 	"mazzy/kmazarin/kmem"
 	"mazzy/shared/hid"
 	"mazzy/shared/iouring"
 	"sync/atomic"
-	"unsafe"
 )
 
 // buddyFreeHook calls kmem.BuddyFreeTyped via an indirect function pointer
@@ -16,43 +14,12 @@ import (
 var buddyFreeHook func(pa uintptr, order int, pageType kmem.PageType)
 
 // ============================================================================
-// Bottom Half Processing - Safe Go Context for Deferred IRQ Work
+// Bottom Half Processing - Safe Go Context for Deferred Work
 // ============================================================================
 //
-// This file implements the "lower half" of interrupt handling using channels.
-//
-// Architecture:
-//   1. IRQ handlers (assembly) drain hardware FIFOs → ring buffers, set flags
-//   2. KernelIdleLoop (thread 0) checks flags → sends on channels (wakes bottom halves)
-//   3. Bottom half processors (goroutines) wait on channels → process in safe Go context
-//
-// Why this works:
-//   - IRQ handlers are pure assembly (no Go calls)
-//   - Flags are just atomic loads/stores (safe from any context)
-//   - KernelIdleLoop bridges flags to channels each iteration
-//   - Bottom half processors run in normal goroutine context (safe for Go code)
-
-// ============================================================================
-// UART Ring Buffers and Flags
-// ============================================================================
-
-// UART RX: IRQ handler writes, Go reads
-const uartRxRingSize = 4096
-
-var (
-	uartRxRingBuffer [uartRxRingSize]byte
-	uartRxRingHead   uint32 // Read position (Go code)
-	uartRxRingTail   uint32 // Write position (IRQ handler)
-	uartRxPending    uint32 // Flag: RX data available
-)
-
-// ============================================================================
-// Other Bottom Half Flags
-// ============================================================================
-
-var (
-	DeadlinePending uint32 // Flag: deadlines need processing
-)
+// A bottom half is a goroutine that waits on a channel and does, in normal Go
+// context, work that was asked for where Go code could not run: page tracking,
+// the status dump and the page audit.
 
 // topHalfIRQNum is set by the assembly IRQ handler before calling NonTimerIRQTopHalf.
 var topHalfIRQNum uint64
@@ -66,13 +33,10 @@ var topHalfTablet topHalfDev
 // softIRQRingSize must be a power of 2 for mask-based indexing.
 // 4096 gives the UART ring enough headroom for multi-line klog output
 // (e.g. LogPageAudit) without dropping bytes between goroutine yields.
-// 256 entries: small enough that the ring empties between processing cycles,
-// forcing the consumer to block periodically (releasing the Go runtime P).
-// A larger ring causes the consumer to monopolize the P during heavy input.
 const softIRQRingSize = 4096
 
-// softIRQRing is an SPSC ring buffer for delivering HID events from
-// the nosplit top-half (producer) to the syscall drain path (consumer).
+// softIRQRing is an SPSC ring buffer that carries UART bytes, one per HIDEvent,
+// from the nosplit top-half (producer) to the syscall drain path (consumer).
 type softIRQRing struct {
 	events [softIRQRingSize]hid.HIDEvent
 	head   uint32 // atomic: consumer (syscall side)
@@ -91,20 +55,14 @@ type topHalfDev struct {
 	lastUsedIdx     uint16
 	queueSize       uint16
 	nextAvailIdx    uint16
-	ring            *softIRQRing
 	lastUsedIdxSync *uint16 // points to VirtQueue.LastUsedIdx to prevent double-drain
 	// Debug counters
-	dbgPushOK   uint32 // events successfully pushed to ring
-	dbgPushFail uint32 // events dropped (ring full)
+	dbgPushOK   uint32 // events written to the io_uring CQ
+	dbgPushFail uint32 // events dropped (CQ full)
 	dbgIRQCount uint32 // total IRQ invocations
 }
 
-var topHalfKbdRing softIRQRing
-var topHalfMouseRing softIRQRing
-var topHalfTabletRing softIRQRing
 var topHalfUartRing softIRQRing
-var topHalfTimerRing softIRQRing
-var topHalfBlockRing softIRQRing
 
 // Debug counters for event flow tracking
 var dbgDrainTotal uint32                    // total events drained by userspace
@@ -147,13 +105,12 @@ var (
 // Debug counters for block IRQ instrumentation
 var dbgBlockIRQCount uint32    // total block IRQs received
 var dbgBlockIRQSync uint32     // handled in sync mode (IOComplete)
-var dbgBlockIRQAsync uint32    // handled in async mode (ring push + wake)
-var dbgBlockAsyncEvents uint32 // total async completion events pushed to ring
+var dbgBlockIRQAsync uint32    // handled in async mode (CQE write + wake)
+var dbgBlockAsyncEvents uint32 // total async completions drained
 
 // Additional instrumentation counters (set by nosplit top-half, read by SVC path)
 var dbgBlockTotalDrained uint32     // total completions drained across all IRQs
 var dbgBlockEmptyIRQ uint32         // IRQs where HasUsed() was false (drained=0)
-var dbgBlockRingFull uint32         // completion ring push failures (ring full)
 var dbgBlockEmptyRawUsedIdx uint32  // raw Used.Idx on first empty-drain IRQ
 var dbgBlockEmptyLastUsedIdx uint32 // LastUsedIdx at first empty-drain
 var dbgBlockEmptyUsedPtr uint64     // VQ.Used pointer at first empty-drain
@@ -162,7 +119,7 @@ var dbgBlockLastNumFree uint32      // last snapshot of VQ.NumFree
 var dbgBlockLastUsedIdx uint32      // last snapshot of VQ.LastUsedIdx
 var dbgBlockLastAvailIdx uint32     // last snapshot of VQ.Available.Idx
 var dbgBlockCQEWritten uint32       // completions written to io_uring CQ
-var dbgBlockCQEMissed uint32        // completions routed to legacy path (ioRing was nil)
+var dbgBlockCQEMissed uint32        // completions dropped: no io_uring ring, or its CQ full
 
 // Block async completion state (Phase 4).
 // When blockAsyncMode=1, the top-half drains the Engine used ring and
@@ -188,7 +145,7 @@ var blockSidecarFreePtr *uint64 // pointer to SidecarPool.FreeBits for release
 // the shepherd's fixed DMAClumps array and outlives all in-flight I/O
 // (InFlight > 0 prevents deallocation).
 type blockAsyncSlot struct {
-	sidecarStatusVA uintptr // VA of status byte in sidecar
+	sidecarStatusVA uintptr // VA of the status byte in the sidecar (blockTopHalf does not read it)
 	sidecarIdx      uint8   // Sidecar slot index (for release)
 	dataKernelVA    uintptr // Kernel VA of data page (PA + KernelVAOffset)
 	dataLen         uint32  // Data buffer size (for cache invalidate)
@@ -253,9 +210,6 @@ func GetBlockTotalDrained() uint32 { return atomic.LoadUint32(&dbgBlockTotalDrai
 // GetBlockEmptyIRQ returns the count of IRQs with no used entries.
 func GetBlockEmptyIRQ() uint32 { return atomic.LoadUint32(&dbgBlockEmptyIRQ) }
 
-// GetBlockRingFull returns the count of completion ring push failures.
-func GetBlockRingFull() uint32 { return atomic.LoadUint32(&dbgBlockRingFull) }
-
 // GetBlockLastNumFree returns the last snapshot of VQ.NumFree.
 func GetBlockLastNumFree() uint32 { return atomic.LoadUint32(&dbgBlockLastNumFree) }
 
@@ -283,13 +237,10 @@ func SetBlockAsyncMode(mode uint32) uint32 {
 // devType: 0=keyboard, 1=mouse, 2=tablet
 func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr, evtBufPA, isrBase uintptr, queueSize, initAvailIdx uint16, devType int, lastUsedIdxSync *uint16) {
 	dev := &topHalfKbd
-	ring := &topHalfKbdRing
 	if devType == 1 {
 		dev = &topHalfMouse
-		ring = &topHalfMouseRing
 	} else if devType == 2 {
 		dev = &topHalfTablet
-		ring = &topHalfTabletRing
 	}
 	dev.irqNum = irqNum
 	dev.usedVA = usedVA
@@ -302,7 +253,6 @@ func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr,
 	dev.lastUsedIdx = 0
 	dev.queueSize = queueSize
 	dev.nextAvailIdx = initAvailIdx
-	dev.ring = ring
 	dev.lastUsedIdxSync = lastUsedIdxSync
 }
 
@@ -319,32 +269,6 @@ func ringPush(r *softIRQRing, ev hid.HIDEvent) bool {
 	}
 	r.events[tail&(softIRQRingSize-1)] = ev
 	atomic.StoreUint32(&r.tail, tail+1)
-	return true
-}
-
-// completionRingPush writes an event to the shared completion ring page.
-// Acquires a spinlock for multi-core safety. If the ring is full, the event
-// is dropped and an overflow counter is incremented.
-//
-//go:nosplit
-//go:noinline
-func completionRingPush(kva uintptr, ev hid.HIDEvent) bool {
-	ring := (*hid.CompletionRing)(unsafe.Pointer(kva))
-	// CAS spinlock acquire
-	for !atomic.CompareAndSwapUint32(&ring.Lock, 0, 1) {
-		asm.Wfe()
-	}
-	tail := atomic.LoadUint32(&ring.Tail)
-	head := atomic.LoadUint32(&ring.Head)
-	if tail-head >= hid.CompletionRingSize {
-		atomic.AddUint32(&ring.Flags, 1) // overflow counter
-		atomic.StoreUint32(&ring.Lock, 0)
-		return false
-	}
-	ring.Events[ring.EventSlot(tail)] = ev
-	asm.Dsb() // ensure event data visible before tail update
-	atomic.StoreUint32(&ring.Tail, tail+1)
-	atomic.StoreUint32(&ring.Lock, 0)
 	return true
 }
 
@@ -381,28 +305,11 @@ func RingDrain(r *softIRQRing, buf []hid.HIDEvent, max int) int {
 	return n
 }
 
-// classifyInputEvent maps an HID event to an InputClass for focus routing.
-// dev == &topHalfKbd means keyboard device; nil or other means mouse/tablet.
-// Returns -1 if the event doesn't map to any input class (e.g. EV_SYN).
-//
-//go:nosplit
-func classifyInputEvent(dev *topHalfDev, evtType, evtCode uint16) int {
-	switch evtType {
-	case hid.EvKey:
-		if evtCode < hid.BtnMouse {
-			return hid.InputClassKeyboard
-		}
-		return hid.InputClassMouseClick
-	case hid.EvRel, hid.EvAbs:
-		return hid.InputClassMouseMove
-	}
-	return -1 // EV_SYN or unknown — don't route
-}
-
 // NonTimerIRQTopHalf is called directly from the assembly exception handler
 // (on the exception stack with g set to kmazarin g0) for non-timer IRQs.
-// Reads the virtqueue used ring, pushes HIDEvents into the per-device
-// softIRQRing, and wakes any blocked slot consumer.
+// UART bytes go to topHalfUartRing. Input events are read from the device's
+// used ring and written to the window manager's io_uring completion queue.
+// Block and network completions have their own top halves.
 // All functions called must be nosplit and non-allocating.
 //
 //go:nosplit
@@ -664,76 +571,10 @@ func topHalfTabletHandler() {
 // ============================================================================
 
 var (
-	uartRxEventChan       = make(chan struct{}, 1) // Buffered to avoid blocking poller
-	deadlineEventChan     = make(chan struct{}, 1)
 	pageTrackingEventChan = make(chan struct{}, 1)
 	epochStatusChan       = make(chan struct{}, 1) // Epoch status request from timer top-half
 	pageAuditChan         = make(chan struct{}, 1) // Page audit request from timer top-half (~30s)
 )
-
-// ============================================================================
-// UART RX Bottom Half
-// ============================================================================
-
-// uartRxBottomHalf processes received UART data in safe Go context.
-// It blocks on a channel until the event poller signals that data is available.
-func uartRxBottomHalf() {
-	for range uartRxEventChan {
-		// Process all available bytes from ring buffer
-		processUartRxBuffer()
-	}
-}
-
-// processUartRxBuffer reads bytes from the RX ring buffer (filled by IRQ handler)
-// and processes them. This runs in safe Go context.
-func processUartRxBuffer() {
-	for {
-		// Atomically read head and tail
-		head := atomic.LoadUint32(&uartRxRingHead)
-		tail := atomic.LoadUint32(&uartRxRingTail)
-
-		if head == tail {
-			// Ring buffer empty
-			return
-		}
-
-		// Read byte from buffer
-		b := uartRxRingBuffer[head&(uartRxRingSize-1)]
-
-		// Update head atomically
-		newHead := (head + 1) & (uartRxRingSize - 1)
-		if !atomic.CompareAndSwapUint32(&uartRxRingHead, head, newHead) {
-			// Race condition (shouldn't happen), retry
-			continue
-		}
-
-		// Process the byte in safe Go context
-		processRxByte(b)
-	}
-}
-
-// processRxByte handles a single received byte.
-// This is where protocol handling, echoing, etc. would go.
-// Runs in normal goroutine context, safe to call console functions.
-func processRxByte(b byte) {
-	// For now, just echo back using console abstraction
-	// In the future, this could build command buffers, parse protocols, etc.
-	console.KWriteByte(b)
-}
-
-// ============================================================================
-// Deadline Processing Bottom Half
-// ============================================================================
-
-// deadlineBottomHalf processes timer deadlines in safe Go context.
-// It blocks on a channel until the timer IRQ handler signals that
-// deadlines need to be checked.
-func deadlineBottomHalf() {
-	for range deadlineEventChan {
-		// Process deadline queue in safe Go context
-		ProcessDeadlines()
-	}
-}
 
 // ============================================================================
 // Page Tracking Bottom Half
@@ -805,8 +646,6 @@ func pageAuditBottomHalf() {
 // StartBottomHalfProcessors starts all bottom half processor goroutines.
 // Must be called during initialization, BEFORE enabling interrupts.
 func StartBottomHalfProcessors() {
-	go uartRxBottomHalf()
-	go deadlineBottomHalf()
 	go pageTrackingBottomHalf()
 	go epochStatusBottomHalf()
 	go pageAuditBottomHalf()

@@ -7,7 +7,6 @@ import (
 	"mazzy/kmazarin/console"
 	"mazzy/kmazarin/device/virtio/input"
 	"mazzy/kmazarin/klog"
-	"mazzy/kmazarin/kmem"
 	"mazzy/shared/hid"
 	"sync/atomic"
 	"unsafe"
@@ -31,12 +30,8 @@ var dbgBlockOnSlotNoNext uint32  // no next thread found, fell through to WFI lo
 var dbgDeadlineWokeSleeper uint64
 var dbgSignalWokeFutex uint64
 
-// dbgLastTimerWakeTID records the TID of the last thread woken by PushTimerEventAndWake.
-// Read from the EVT handler for diagnostics.
-var dbgLastTimerWakeTID int32 = -1
-
 // blockDeviceOwnerPID tracks which shepherd owns the block device.
-// Set when a shepherd registers for BlockVirtualIRQ via RegisterSoftIRQ.
+// Set by IOUringSetup when a shepherd creates a block ring.
 // -1 means no owner.
 var blockDeviceOwnerPID int16 = -1
 
@@ -55,205 +50,13 @@ func SetBlockDeviceOwnerPID(pid int16) {
 }
 
 // ============================================================================
-// Block Completion Ring — Shared Memory IRQ Delivery
-// ============================================================================
-//
-// When registered, the IRQ top-half writes block I/O completions directly
-// to a userspace-owned page (CompletionRing). Userspace polls the ring
-// without any syscall. A mailbox notification wakes the shepherd.
-
-// blockCompletionRingKVA is the kernel VA of the shared completion ring page.
-// 0 = not registered (legacy soft IRQ path used instead).
-var blockCompletionRingKVA uintptr
-
-// blockCompletionRingPA is the PA for cleanup (unpin on shepherd death).
-var blockCompletionRingPA uintptr
-
-// blockCompletionRingOwnerSID is the shepherd that owns the completion ring.
-var blockCompletionRingOwnerSID int16 = -1
-
-// GetBlockCompletionRingKVA returns the kernel VA of the shared completion ring.
-// Returns 0 if no completion ring is registered (legacy mode).
-//
-//go:nosplit
-func GetBlockCompletionRingKVA() uintptr {
-	return blockCompletionRingKVA
-}
-
-// GetBlockCompletionRingOwnerSID returns the shepherd ID that owns the ring.
-//
-//go:nosplit
-func GetBlockCompletionRingOwnerSID() int16 {
-	return blockCompletionRingOwnerSID
-}
-
-// RegisterBlockCompletionRing pins a userspace page and sets it up as the
-// shared completion ring for block I/O. Called from ksyscall via linkname.
-func RegisterBlockCompletionRing(ringVA uintptr, shepherdID int16) int64 {
-	if blockCompletionRingKVA != 0 {
-		return -16 // EBUSY — already registered
-	}
-
-	// Walk user page table to get PA
-	pa := kmem.WalkUserPageTable(ringVA)
-	if pa == 0 {
-		// Demand-fault the page
-		if !kmem.HandleUserPageFault(ringVA, 0) {
-			return -14 // EFAULT
-		}
-		pa = kmem.WalkUserPageTable(ringVA)
-		if pa == 0 {
-			return -14 // EFAULT
-		}
-	}
-
-	// Pin the page
-	desc := kmem.GetPageDescriptor(pa)
-	if desc == nil {
-		return -14 // EFAULT
-	}
-	kmem.RefSharedPage(desc, kmem.PD_PINNED)
-
-	// Compute kernel VA (all RAM is identity-mapped at KernelVAOffset)
-	kva := kmem.MapPAToKernelScratch(pa)
-	if kva == 0 {
-		kmem.ClearPageDescriptorFlags(desc, kmem.PD_PINNED)
-		kmem.UnrefSharedPage(desc, 0)
-		return -14 // EFAULT
-	}
-
-	// Initialize ring header
-	ring := (*hid.CompletionRing)(unsafe.Pointer(kva))
-	ring.Head = 0
-	ring.Tail = 0
-	ring.Capacity = hid.CompletionRingSize
-	ring.Flags = 0
-	ring.Lock = 0
-
-	// Store for top-half access and cleanup
-	blockCompletionRingKVA = kva
-	blockCompletionRingPA = pa
-	blockCompletionRingOwnerSID = shepherdID
-	blockDeviceOwnerPID = shepherdID // allow BlockSubmit from this shepherd
-
-	return 0
-}
-
-// CleanupBlockCompletionRing unpins and releases the completion ring page
-// when the owning shepherd dies. Must be called before CleanupShepherdPages.
-func CleanupBlockCompletionRing(shepherdID int16) {
-	if blockCompletionRingOwnerSID != shepherdID {
-		return
-	}
-	if blockCompletionRingPA != 0 {
-		desc := kmem.GetPageDescriptor(blockCompletionRingPA)
-		if desc != nil {
-			kmem.ClearPageDescriptorFlags(desc, kmem.PD_PINNED)
-			kmem.UnrefSharedPage(desc, 0)
-		}
-	}
-	blockCompletionRingKVA = 0
-	blockCompletionRingPA = 0
-	blockCompletionRingOwnerSID = -1
-	if blockDeviceOwnerPID == shepherdID {
-		blockDeviceOwnerPID = -1
-	}
-}
-
-// ============================================================================
-// WM Input Completion Ring — Shared Memory IRQ Delivery for HID Input
-// ============================================================================
-//
-// When registered, the IRQ top-half writes HID input events (keyboard, mouse,
-// tablet) directly to a userspace-owned page. A mailbox notification wakes the
-// window manager shepherd to drain the ring.
-
-// wmInputRingKVA is the kernel VA of the WM's shared input completion ring.
-// 0 = not registered (legacy WaitInputEvent path used instead).
-var wmInputRingKVA uintptr
-
-// wmInputRingPA is the PA for cleanup (unpin on shepherd death).
-var wmInputRingPA uintptr
-
-// wmInputRingOwnerSID is the shepherd that owns the input completion ring.
-var wmInputRingOwnerSID int16 = -1
-
-// RegisterInputCompletionRing pins a userspace page and sets it up as the
-// shared completion ring for HID input events. Called from ksyscall via linkname.
-func RegisterInputCompletionRing(ringVA uintptr, shepherdID int16) int64 {
-	if wmInputRingKVA != 0 {
-		return -16 // EBUSY — already registered
-	}
-
-	// Walk user page table to get PA
-	pa := kmem.WalkUserPageTable(ringVA)
-	if pa == 0 {
-		if !kmem.HandleUserPageFault(ringVA, 0) {
-			return -14 // EFAULT
-		}
-		pa = kmem.WalkUserPageTable(ringVA)
-		if pa == 0 {
-			return -14 // EFAULT
-		}
-	}
-
-	// Pin the page
-	desc := kmem.GetPageDescriptor(pa)
-	if desc == nil {
-		return -14 // EFAULT
-	}
-	kmem.RefSharedPage(desc, kmem.PD_PINNED)
-
-	// Compute kernel VA
-	kva := kmem.MapPAToKernelScratch(pa)
-	if kva == 0 {
-		kmem.ClearPageDescriptorFlags(desc, kmem.PD_PINNED)
-		kmem.UnrefSharedPage(desc, 0)
-		return -14 // EFAULT
-	}
-
-	// Initialize ring header
-	ring := (*hid.CompletionRing)(unsafe.Pointer(kva))
-	ring.Head = 0
-	ring.Tail = 0
-	ring.Capacity = hid.CompletionRingSize
-	ring.Flags = 0
-	ring.Lock = 0
-
-	// Store for top-half access and cleanup
-	wmInputRingKVA = kva
-	wmInputRingPA = pa
-	wmInputRingOwnerSID = shepherdID
-
-	return 0
-}
-
-// CleanupInputCompletionRing unpins and releases the input completion ring page
-// when the owning shepherd dies. Must be called before CleanupShepherdPages.
-func CleanupInputCompletionRing(shepherdID int16) {
-	if wmInputRingOwnerSID != shepherdID {
-		return
-	}
-	if wmInputRingPA != 0 {
-		desc := kmem.GetPageDescriptor(wmInputRingPA)
-		if desc != nil {
-			kmem.ClearPageDescriptorFlags(desc, kmem.PD_PINNED)
-			kmem.UnrefSharedPage(desc, 0)
-		}
-	}
-	wmInputRingKVA = 0
-	wmInputRingPA = 0
-	wmInputRingOwnerSID = -1
-}
-
-// ============================================================================
 // Soft IRQ Slot System
 // ============================================================================
 //
-// Maps InterruptType → slot → ring buffer → blocked thread.
-// Userspace registers slots via RegisterSoftIRQ. The top-half pushes events
-// into per-device ring buffers. The WaitSoftIRQ syscall drains from the ring,
-// blocking if empty.
+// Maps the UART interrupt → slot → ring buffer → blocked thread.
+// Userspace registers a slot via RegisterSoftIRQ. The UART ring is the only
+// one: input and block events go through io_uring. The WaitSoftIRQ syscall
+// drains from the ring, blocking if empty.
 
 const maxSoftIRQSlots = 32
 
@@ -262,11 +65,8 @@ type softIRQSlot struct {
 	active           uint32 // atomic: 1 = active
 	irqNum           uint32
 	shepherdID       int16
-	devIdx           int               // index into input.AllDevices()
-	intKind          hid.InterruptType // KeyboardInterrupt or MouseInterrupt
-	blockedTID       ThreadId          // TID of thread blocked on this slot (-1 = none)
-	blockedThreadPtr uintptr           // cached *Thread as uintptr (avoids GC write barrier in nosplit ISR)
-	ring             *softIRQRing      // pointer to per-device ring buffer
+	blockedTID       ThreadId // TID of thread blocked on this slot (-1 = none)
+	blockedThreadPtr uintptr  // cached *Thread as uintptr (avoids GC write barrier in nosplit ISR)
 }
 
 // Ider implementation for StaticList compatibility.
@@ -278,13 +78,6 @@ var softIRQSlotInUse [maxSoftIRQSlots]bool
 
 // irqToSlot maps IRQ numbers to slot indices for fast lookup from IRQ context.
 var irqToSlot [256]int32 // -1 = no mapping
-
-// SoftIRQSlotFire is called from the input device IRQ handler (via softIRQFireFunc).
-// With the ring buffer architecture, this is a no-op — events are pushed directly
-// by NonTimerIRQTopHalf and wake happens via WakeSlotForIRQ.
-//
-//go:nosplit
-func SoftIRQSlotFire(irqNum uint32) {}
 
 func init() {
 	for i := range irqToSlot {
@@ -302,56 +95,14 @@ func RegisterSoftIRQSlotKsyscall(irqNum uint32, slotNum int32, shepherdID int16)
 		return -22 // EINVAL
 	}
 
-	// Find which device has this IRQ
-	devIdx := -1
-	var intKind hid.InterruptType
-	devices := input.AllDevices()
-	for i, dev := range devices {
-		if dev != nil && dev.IRQNum == irqNum {
-			devIdx = i
-			if dev.DevType == hid.DeviceTypeMouse {
-				intKind = hid.MouseInterrupt
-			} else {
-				intKind = hid.KeyboardInterrupt
-			}
-			break
-		}
-	}
-	var ring *softIRQRing
-	if devIdx < 0 {
-		// Not an input device — check if it's the UART or timer
-		if irqNum == uartIRQNum && uartIRQNum != 0 {
-			intKind = hid.SerialInterrupt
-			ring = &topHalfUartRing
-			devIdx = 0 // dummy
-		} else if irqNum == hid.TimerVirtualIRQ {
-			intKind = hid.TimerInterrupt
-			ring = &topHalfTimerRing
-			devIdx = 0 // dummy
-		} else if irqNum == hid.BlockVirtualIRQ {
-			intKind = hid.DiskInterrupt
-			ring = &topHalfBlockRing // Async completions pushed by top-half in async mode
-			devIdx = 0               // dummy
-			blockDeviceOwnerPID = shepherdID
-		} else {
-			klog.Errf("[SoftIRQSlot] No device found for IRQ %d\n", irqNum)
-			return -19 // ENODEV
-		}
-	} else {
-		// Determine which ring buffer to use for input devices
-		if intKind == hid.MouseInterrupt {
-			ring = &topHalfMouseRing
-		} else {
-			ring = &topHalfKbdRing
-		}
+	if uartIRQNum == 0 || irqNum != uartIRQNum {
+		klog.Errf("[SoftIRQSlot] IRQ %d has no soft IRQ events\n", irqNum)
+		return -19 // ENODEV
 	}
 
 	slot := &softIRQSlotData[slotNum]
 	slot.irqNum = irqNum
 	slot.shepherdID = shepherdID
-	slot.devIdx = devIdx
-	slot.intKind = intKind
-	slot.ring = ring
 	slot.blockedTID = -1
 	atomic.StoreUint32(&slot.active, 1)
 	softIRQSlotInUse[slotNum] = true
@@ -363,7 +114,7 @@ func RegisterSoftIRQSlotKsyscall(irqNum uint32, slotNum int32, shepherdID int16)
 	// When a userspace shepherd registers on the UART serial slot,
 	// switch the kernel console to push through the soft IRQ ring
 	// so the shepherd receives kernel output.
-	if intKind == hid.SerialInterrupt && !IsSoftIRQConsoleActive() {
+	if !IsSoftIRQConsoleActive() {
 		EnableSoftIRQConsole()
 	}
 
@@ -487,23 +238,17 @@ func DrainSoftIRQSlotEvents(slotNum int32, buf []hid.HIDEvent, max int) int {
 	if atomic.LoadUint32(&slot.active) == 0 {
 		return 0
 	}
-	if slot.ring == nil {
-		return 0
-	}
-
-	n := RingDrain(slot.ring, buf, max)
+	n := RingDrain(&topHalfUartRing, buf, max)
 	if n > 0 {
 		atomic.AddUint32(&dbgDrainTotal, uint32(n))
 		atomic.AddUint32(&dbgDrainCalls, 1)
 		if slotNum < maxSoftIRQSlots {
 			atomic.AddUint32(&dbgDrainPerSlot[slotNum], uint32(n))
 		}
-		// If this is the UART ring, a slot just freed up — wake any
-		// kernel pusher parked on ThreadBlockedKernelRingPush. Mirrors
-		// WakeSenderAfterDrain in uring_ipc.go.
-		if slot.ring == &topHalfUartRing {
-			WakeKernelRingPusher()
-		}
+		// Ring space just freed up — wake any kernel pusher parked on
+		// ThreadBlockedKernelRingPush. Mirrors WakeSenderAfterDrain in
+		// uring_ipc.go.
+		WakeKernelRingPusher()
 	}
 	return n
 }
@@ -546,51 +291,6 @@ func WakeKernelRingPusher() {
 	RestoreIRQs(savedDAIF)
 }
 
-// PushTimerEventAndWake pushes time events into the timer ring and wakes the slot.
-// Called from processStaticDeadlinesSchedLockHeld when a timer deadline expires.
-// REQUIRES: schedulerLock held, IRQs masked.
-//
-//go:nosplit
-//go:noinline
-func PushTimerEventAndWake(sec, nsec uint64) {
-	// Push 3 events: seconds low, nanoseconds, seconds high
-	ev0 := hid.HIDEvent{Type: 0, Code: 0, Value: uint32(sec)}
-	ev1 := hid.HIDEvent{Type: 0, Code: 1, Value: uint32(nsec)}
-	ev2 := hid.HIDEvent{Type: 0, Code: 2, Value: uint32(sec >> 32)}
-	ringPush(&topHalfTimerRing, ev0)
-	ringPush(&topHalfTimerRing, ev1)
-	ringPush(&topHalfTimerRing, ev2)
-
-	// Wake the slot — but we already hold schedulerLock, so inline the wake logic
-	irqNum := hid.TimerVirtualIRQ
-	slotIdx := irqToSlot[irqNum]
-	if slotIdx < 0 || slotIdx >= maxSoftIRQSlots {
-		return
-	}
-	slot := &softIRQSlotData[slotIdx]
-	tid := slot.blockedTID
-	if tid < 0 {
-		return
-	}
-	t := (*Thread)(unsafe.Pointer(slot.blockedThreadPtr))
-	if t == nil || t.State != ThreadBlockedSoftIRQ {
-		slot.blockedTID = -1
-		slot.blockedThreadPtr = 0
-		return
-	}
-	slot.blockedTID = -1
-	slot.blockedThreadPtr = 0
-	// To the HEAD of the queue so the timer goroutine is scheduled promptly.
-	// processStaticDeadlinesSchedLockHeld processes futex deadlines before
-	// the timer deadline, filling the queue with futex-cycling runtime Ms.
-	// Without head-push, the timer thread is at the back and gets starved.
-	if !wakeOrParkHead(t, WakeKindRewind) { // MAZ-204
-		return
-	}
-	asm.Dsb() // Memory barrier to ensure enqueue is visible
-	dbgLastTimerWakeTID = int32(tid)
-}
-
 // GetUartSlotShepherdID returns the shepherd ID that owns the UART serial slot.
 // Returns -1 if no shepherd has registered on the UART slot.
 //
@@ -616,10 +316,8 @@ func GetUartSlotShepherdID() int16 {
 //   - Wakes any blocked thread (marks ready, enqueues)
 //   - Clears slot fields
 //
-// If the shepherd owned the UART serial slot, reverts the kernel console to
+// Every slot is a UART serial slot, so this also reverts the kernel console to
 // direct UART output by nilling softIRQConsole and clearing suppressSerial.
-//
-// If the shepherd owned the block device, clears blockDeviceOwnerPID.
 //
 // NOT nosplit — breaks the nosplit chain in TerminateShepherd (same pattern as
 // terminateShepherdDelegateCleanup). Acquires schedulerLock internally for
@@ -646,16 +344,11 @@ func CleanupSoftIRQSlotsForShepherd(shepherdID int16) {
 			atomic.StoreInt32(&irqToSlot[slot.irqNum], -1)
 		}
 
-		// If the UART slot is being cleaned up, revert console to direct UART
-		if slot.intKind == hid.SerialInterrupt && softIRQConsole != nil {
+		// Revert the console to direct UART
+		if softIRQConsole != nil {
 			softIRQConsole = nil
 			console.Set(nil)
 			atomic.StoreUint32(&suppressSerial, 0)
-		}
-
-		// If the block device slot is being cleaned up, clear owner
-		if slot.intKind == hid.DiskInterrupt {
-			blockDeviceOwnerPID = -1
 		}
 
 		// Wake any blocked thread on this slot
@@ -671,23 +364,12 @@ func CleanupSoftIRQSlotsForShepherd(shepherdID int16) {
 		slot.blockedThreadPtr = 0
 		slot.irqNum = 0
 		slot.shepherdID = 0
-		slot.devIdx = 0
-		slot.intKind = 0
-		slot.ring = nil
 		softIRQSlotInUse[i] = false
 
 	}
 
 	schedulerLock.Unlock()
 	RestoreIRQs(savedDAIF)
-}
-
-// GetSlotInterruptKind returns the InterruptType for a given slot.
-func GetSlotInterruptKind(slotNum int32) hid.InterruptType {
-	if slotNum < 0 || slotNum >= maxSoftIRQSlots {
-		return 0
-	}
-	return softIRQSlotData[slotNum].intKind
 }
 
 // QueryInputDevicesKernel fills device info from discovered input devices.
@@ -728,15 +410,6 @@ func QueryInputDevicesKernel(infos []hid.InputDeviceInfo, max int) int {
 			IRQNum:        uartIRQNum,
 			DeviceType:    hid.DeviceTypeSerial,
 			InterruptKind: hid.SerialInterrupt,
-		}
-		n++
-	}
-	// Report the timer as a virtual device
-	if n < max && n < len(infos) {
-		infos[n] = hid.InputDeviceInfo{
-			IRQNum:        hid.TimerVirtualIRQ,
-			DeviceType:    hid.DeviceTypeTimer,
-			InterruptKind: hid.TimerInterrupt,
 		}
 		n++
 	}

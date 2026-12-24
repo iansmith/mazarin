@@ -14,8 +14,9 @@ func InitTimer() {
 }
 
 // TimerIRQHandlerCanPreempt handles the timer interrupt from the dispatch table.
-// The actual timer handling and thread preemption is done by TimerIRQHandlerAsm
-// (pure assembly). This Go handler just re-arms the timer as a fallback.
+// On ARM64 the thread preemption check is done by TimerIRQHandlerAsm (pure
+// assembly); on x86_64 timerIRQHandlerInternal does it. This handler counts the
+// tick and re-arms the timer.
 //
 // Goroutine-level preemption is now handled by the Go runtime in userspace
 // via SIGURG signals — the kernel no longer injects asyncPreempt.
@@ -23,9 +24,9 @@ func InitTimer() {
 //go:nosplit
 //go:noinline
 func TimerIRQHandlerCanPreempt(irqNum uint64, framePtr uintptr, elr, spEl0 uint64) PreemptInfo {
-	// Increment timer IRQ counter (on ARM64/RISC-V this is done by
-	// TimerIRQHandlerAsm in assembly; on x86_64 we do it here since
-	// the pure-asm handler is not in the interrupt path).
+	// Increment timer IRQ counter (on ARM64 this is done by
+	// TimerIRQHandlerAsm in assembly; x86_64 has no such handler, so we do
+	// it here).
 	c := atomic.AddUint64(&TimerIRQCount, 1)
 
 	// Track counter values for Hz calculation

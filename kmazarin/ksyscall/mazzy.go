@@ -12,24 +12,24 @@ import (
 // mazzySyscallTable holds Mazzy-specific syscall handlers.
 // Indexed by (syscallNum - mazzy.MazzySyscallBase).
 var mazzySyscallTable = [74]SyscallHandler{
-	0:  SyscallGetTime,           // GetTime = 0x1000
-	1:  SyscallSubscribeDeaths,   // SubscribeDeaths = 0x1001
-	2:  SyscallFreePages,         // FreePages = 0x1002
-	3:  SyscallAllocPages,        // AllocPages = 0x1003
-	4:  SyscallMazzyExit,         // Exit = 0x1004
-	5:  nil,                      // Reap = 0x1005 (not yet implemented)
-	6:  SyscallDebugPrint,        // DebugPrint = 0x1006
-	7:  SyscallGetFramebuffer,    // GetFramebuffer = 0x1007
-	8:  SyscallWaitKernelAsync,   // WaitKernelAsync = 0x1008
+	0: SyscallGetTime,         // GetTime = 0x1000
+	1: SyscallSubscribeDeaths, // SubscribeDeaths = 0x1001
+	2: SyscallFreePages,       // FreePages = 0x1002
+	3: SyscallAllocPages,      // AllocPages = 0x1003
+	4: SyscallMazzyExit,       // Exit = 0x1004
+	5: nil,                    // Reap = 0x1005 (not yet implemented)
+	6: SyscallDebugPrint,      // DebugPrint = 0x1006
+	7: SyscallGetFramebuffer,  // GetFramebuffer = 0x1007
+	// slot 8 freed (was SyscallWaitKernelAsync)
 	9:  SyscallUringSetup,        // UringSetup = 0x1009
 	10: SyscallWaitSoftIRQ,       // WaitSoftIRQ = 0x100A
 	11: SyscallRegisterSoftIRQ,   // RegisterSoftIRQ = 0x100B
 	12: SyscallQueryInputDevices, // QueryInputDevices = 0x100C
 	13: SyscallFlushFramebuffer,  // FlushFramebuffer = 0x100D
-	14: SyscallSetTimerDeadline,  // SetTimerDeadline = 0x100E
-	15: SyscallSetScanoutOffset,  // SetScanoutOffset = 0x100F
-	16: SyscallTransferPages,     // TransferPages = 0x1010
-	17: SyscallMapSharedPage,     // MapSharedPage = 0x1011
+	// slot 14 freed (was SyscallSetTimerDeadline)
+	15: SyscallSetScanoutOffset, // SetScanoutOffset = 0x100F
+	16: SyscallTransferPages,    // TransferPages = 0x1010
+	17: SyscallMapSharedPage,    // MapSharedPage = 0x1011
 	// slot 18 freed (was SyscallLoadMaz = 0x1012 — retired with mazdl/Phase 5)
 	19: SyscallUringConnect,           // UringConnect = 0x1013
 	20: SyscallUringSend,              // UringSend = 0x1014
@@ -58,7 +58,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	43: SyscallAttrIncrementI64,     // AttrIncrementI64 = 0x102B
 	44: SyscallRequestWindowManager, // RequestWindowManager = 0x102C
 	45: SyscallAttrWriteCollI64,     // AttrWriteCollI64 = 0x102D
-	// slot 46 freed (was WaitInputEvent — rachel uses completion ring now)
+	// slot 46 freed (was WaitInputEvent — rachel gets input through io_uring)
 	47: SyscallSharePages, // SharePages = 0x102F
 	// slots 48-49 freed (were MailboxSend/MailboxRecv — all IPC uses uring now)
 	50: SyscallRegisterCursor, // RegisterCursor = 0x1032
@@ -67,7 +67,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
 	55: SyscallBlockSubmit, // BlockSubmit = 0x1037
 	// slot 56 freed (was SyscallReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
-	57: SyscallRegisterCompletionRing, // RegisterCompletionRing = 0x1039
+	// slot 57 freed (was SyscallRegisterCompletionRing)
 	58: SyscallIOUringSetup,           // IOUringSetup = 0x103A
 	59: SyscallIOUringEnter,           // IOUringEnter = 0x103B
 	60: SyscallSharePagesWithTarget,   // SharePagesWithTarget = 0x103C

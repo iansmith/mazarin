@@ -1702,11 +1702,11 @@ irq_entry_sp_ok:
 	// ========================================================================
 	// Process deadline queue in top-half context
 	// ========================================================================
-	// CRITICAL: Must run ProcessDeadlines HERE (not in bottom half) because
+	// CRITICAL: Deadlines must run HERE (not in a bottom half) because
 	// bottom half goroutines run on kernel threads that may be blocked on futex.
 	// If all kernel threads are blocked, the bottom half never runs, and timed
 	// futex waits / nanosleep deadlines never fire — starving the kernel.
-	// ProcessDeadlines moves expired threads to the ready queue so they can
+	// ProcessDeadlinesTopHalf moves expired threads to the ready queue so they can
 	// be picked by the next scheduling decision.
 	MOVD	·kmazarinG0Addr(SB), R10
 	CBZ	R10, skip_deadline_processing  // g0 not ready yet
