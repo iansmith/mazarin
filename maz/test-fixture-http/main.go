@@ -1,21 +1,37 @@
-// test-fixture-http is the A-node (allocator) in the MAZ-53 chained-share
-// boot test (A → B → C: test-fixture-http → sharetest → shareprobe).
+// test-fixture-http is a test peer: a shepherd that does what a boot test
+// asks of it and reports back. It serves two requests.
 //
-// Protocol: on receiving a ProtoChainReq from any shepherd, allocate a
-// 2-page Slab, fill with PatternA, and share the whole Slab back to the
-// requester. When the requester returns a Release (after having reshared
-// with shareprobe and confirmed PatternB propagation), verify PatternB is
-// visible in the Slab and print PASS.
-//
-// Expected output in serial log:
+// ProtoChainReq (MAZ-53, from sharetest): be the A-node (allocator) of the
+// chained share A → B → C (test-fixture-http → sharetest → shareprobe).
+// Allocate a 2-page Slab, fill it with PatternA and share the whole Slab
+// back to the requester. When the requester returns a Release (after having
+// reshared with shareprobe and confirmed PatternB propagation), verify
+// PatternB is visible in the Slab and print
 //
 //	[test-fixture-http] PASS chain A→B→C
 //
-// Any failure prints `[test-fixture-http] FAIL ...`.
+// ProtoPageCheckReq (MAZ-277, from xfertest): read a range of this process's
+// own address space, count the bytes that differ from the expected one,
+// optionally overwrite the range, and answer with a ProtoPageCheckResp. This
+// is how xfertest learns what the target of a page transfer or share really
+// sees. Nothing is printed for it here; xfertest prints the verdict. The
+// address comes from the requester and is not validated: if the kernel
+// mapped nothing there, this process faults and the kernel's kill report is
+// the failure.
+//
+// Any failure of its own prints `[test-fixture-http] FAIL ...`.
+//
+// It serves for as long as the system runs, so it has no time limit of its
+// own. A request that never arrives shows at the requester: sharetest's
+// chain stage and xfertest's two hand-over stages run under limits and print
+// `FAIL ... timed out`, and the PASS chain line above is then missing from
+// the serial log (it is in config/boot-markers.<arch>.txt).
 package main
 
 import (
+	"os"
 	"sync"
+	"unsafe"
 
 	"mazzy/maz/internal/sharepayload"
 	"mazzy/mazarin/mazhost"
@@ -74,6 +90,9 @@ func MazarinMain() {
 	// Handle ProtoChainReq IPCs from sharetest (B).
 	disp.OnFunc(ipc.ProtoChainReq, decodeChainReq, handleChainReq)
 
+	// Handle ProtoPageCheckReq IPCs from xfertest.
+	disp.OnFunc(ipc.ProtoPageCheckReq, decodePageCheckReq, handlePageCheckReq)
+
 	disp.Start()
 	sys.SetReady(true)
 	select {}
@@ -116,6 +135,35 @@ func handleChainReq(v any) {
 	pendingMu.Lock()
 	pendingSlabs[id] = slab
 	pendingMu.Unlock()
+}
+
+type pageCheckReqMsg struct {
+	senderSID int16
+	req       ipc.PageCheckReqPayload
+}
+
+func decodePageCheckReq(msg *ipc.UringIPCMsg) any {
+	return pageCheckReqMsg{senderSID: msg.SenderSID, req: *ipc.DecodePageCheckReq(msg)}
+}
+
+// handlePageCheckReq is called by the dispatcher when a ProtoPageCheckReq
+// arrives. It reads [VA, VA+Length) in this address space, counts the bytes
+// that are not Want, overwrites the range with Fill when asked, and sends
+// the counts back to the requester.
+func handlePageCheckReq(v any) {
+	m := v.(pageCheckReqMsg)
+	b := unsafe.Slice((*byte)(unsafe.Pointer(uintptr(m.req.VA))), m.req.Length)
+	resp := ipc.PageCheckRespPayload{ReqID: m.req.ReqID}
+	resp.Wrong, resp.FirstBad = ipc.CheckPattern(b, m.req.Want)
+	if m.req.Flags&ipc.PageCheckFill != 0 {
+		for i := range b {
+			b[i] = m.req.Fill
+		}
+	}
+	msg := ipc.EncodePageCheckResp(&resp, int16(os.Getpid()))
+	if err := uring.Send(int(m.senderSID), &msg); err != nil {
+		sys.UartWriteString(tag + "FAIL: page check response: " + err.Error() + "\n")
+	}
 }
 
 func main() { MazarinMain() }

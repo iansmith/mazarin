@@ -36,7 +36,7 @@ tasks:
       - '{{.GO}} tool go-echo "protocol-http.maz ready at {{.PROTOCOL_HTTP_MAZ}}"'
 
   amd64:
-    desc: Build protocol-http.maz for x86_64 via mazgo (pattern parity; not gated)
+    desc: Build protocol-http.maz for x86_64 via mazgo
     run: once
     deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:

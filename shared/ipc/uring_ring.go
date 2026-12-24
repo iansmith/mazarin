@@ -51,6 +51,8 @@ const (
 	ProtoHttpIPCReq      uint32 = 25 // mazarin/httpclient → protocol-http: Do request — MAZ-49
 	ProtoHttpIPCResp     uint32 = 26 // protocol-http → mazarin/httpclient: Do response — MAZ-49
 	ProtoProcessNotify   uint32 = 27 // kernel → linux shepherd: process lifecycle event (child-exit / parent-death / exec-complete) — MAZ-71
+	ProtoPageCheckReq    uint32 = 28 // page-check boot test: xfertest → test-fixture-http "check this range of your address space" — MAZ-277
+	ProtoPageCheckResp   uint32 = 29 // page-check boot test: test-fixture-http → xfertest, the count of wrong bytes — MAZ-277
 )
 
 // UringIPCRingHeader is the metadata at offset 0 of the ring's first page.

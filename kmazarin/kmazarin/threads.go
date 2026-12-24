@@ -7,6 +7,7 @@ import (
 	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/ksyscall"
 	"mazzy/kmazarin/ktime"
 	"mazzy/kmazarin/proc"
@@ -2839,6 +2840,10 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 		kmem.CleanupShepherdPages(pid, &shepherd.Spans, l0PA, true)
 	}
 
+	// A shepherd that dies with the test-only map failure injection armed
+	// must not leave it for the next shepherd that is given this PID.
+	mapfail.Disarm(int16(pid))
+
 	// Release the shepherd slot (clears the struct and frees the PID for storage).
 	proc.Shepherds.Release(pid)
 
@@ -4477,6 +4482,9 @@ func readyThreadWithKind(t *Thread, kind uint32, head bool) {
 //go:nosplit
 func applyParkedWake(t *Thread, kind uint32) {
 	atomic.AddUint64(&parkedWakeApplied, 1)
+	if owner := proc.FindShepherdBySID(t.PID); owner != nil {
+		atomic.AddUint64(&owner.ParkedWakesApplied, 1)
+	}
 	atomic.StoreUint32(&t.PendingWakeKind, WakeKindNone)
 	readyThreadWithKind(t, kind, false)
 }
