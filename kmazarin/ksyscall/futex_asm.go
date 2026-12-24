@@ -8,8 +8,13 @@ import _ "unsafe" // for go:linkname
 // These handle the actual thread state management
 // Note: Functions return uintptr (thread node pointer, 0 = none)
 
+// ThreadBlockFutex blocks the current thread on futexAddr. deadline is the
+// absolute counter value of a timed wait, 0 for none. It returns (next
+// thread's context, true) to switch, (0, true) when the wait already ended,
+// (0, false) when the futex value had changed.
+//
 //go:linkname ThreadBlockFutex main.ThreadBlockFutex
-func ThreadBlockFutex(futexAddr uint64, expectedVal uint32) uintptr
+func ThreadBlockFutex(futexAddr uint64, expectedVal uint32, deadline uint64) (uintptr, bool)
 
 //go:linkname ThreadWakeFutex main.ThreadWakeFutex
 func ThreadWakeFutex(futexAddr uint64, maxWake int32) int32

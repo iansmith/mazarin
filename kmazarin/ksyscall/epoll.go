@@ -273,21 +273,22 @@ func SyscallEpollPwait(epfd, eventsPtr, maxEvents, timeoutMS, _, _ uint64) int64
 	}
 	p.NetpollWaiterTID = currentTID
 
-	// Add deadline only for explicit timeouts (ms > 0).
+	// A deadline only for explicit timeouts (ms > 0).
 	// Indefinite blocking (ms < 0) relies on write(eventfd) -> WakeNetpollThread.
+	// ThreadBlockSleep arms it under the lock that marks the thread sleeping
+	// (MAZ-279).
+	var deadline uint64
 	if ms > 0 {
 		frequency := uint64(kirq.GetTimerFrequency())
 		ticks := (uint64(ms) * frequency) / 1000
 		if ticks == 0 {
 			ticks = 1
 		}
-		currentTick := kirq.ReadCounterValue()
-		deadline := currentTick + ticks
-		AddDeadlineStatic(deadline, currentTID)
+		deadline = kirq.ReadCounterValue() + ticks
 	}
 
 	// Block thread until deadline fires or eventfd write wakes us.
-	nextThread := ThreadBlockSleep()
+	nextThread := ThreadBlockSleep(deadline)
 	if nextThread != 0 {
 		SetSyscallSwitchTarget(nextThread)
 	}

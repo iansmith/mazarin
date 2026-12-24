@@ -192,18 +192,10 @@ func WakeIOUringFromIRQ() {
 		t := (*Thread)(unsafe.Pointer(slot.BlockedPtr))
 		if t != nil && t.State == ThreadBlockedIOUring {
 			atomic.AddUint32(&dbgWakeURWoke, 1)
-			t.PriorityWoken = true
 			slot.BlockedTID = -1
 			slot.BlockedPtr = 0
 			slot.BlockDeadline = 0
-			if atomic.LoadUint32(&t.ContextSaved) == 0 {
-				atomic.StoreUint32(&t.PendingWakeKind, WakeKindRewind) // MAZ-204
-			} else {
-				t.Context.RewindToSyscall()
-				t.Context.RestoreSyscallArg0(t.SoftIRQSlotArg)
-				t.Context.RestoreSyscallNum(t.SoftIRQSyscallNum)
-				t.State = ThreadReady
-				enqueueReadyPrioritySchedLockHeld(t)
+			if wakeOrParkPriority(t, WakeKindRewind) { // MAZ-204
 				if fastWakeAllowedForWaiter(t.PReleasedWaiter) {
 					atomic.StoreUint32(&priorityWakePending, 1)
 				}

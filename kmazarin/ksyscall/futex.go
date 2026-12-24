@@ -94,8 +94,12 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 			return -11 // -EAGAIN: value already changed
 		}
 
-		// Add a deadline only if the caller provided an explicit timeout.
+		// A deadline only if the caller provided an explicit timeout.
 		// Untimed futex_wait blocks until futex_wake — no implicit deadline.
+		// ThreadBlockFutex arms it, in the same critical section that marks
+		// the thread blocked: armed here, it could expire and be thrown away
+		// before the thread was blocked (MAZ-279).
+		var deadline uint64
 		if timeout != 0 {
 			atomic.AddUint64(&DbgFutexExplicitTimeout, 1)
 			ts, ok := kmem.ReadUserInt64Pair(uintptr(timeout))
@@ -115,24 +119,25 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 			if ticks == 0 {
 				ticks = 1
 			}
-			currentTick := kirq.ReadCounterValue()
-			deadline := currentTick + ticks
-			currentTID := int32(GetCurrentThreadTID())
-			AddDeadlineStatic(deadline, currentTID)
+			deadline = kirq.ReadCounterValue() + ticks
 		}
 
 		// Block current thread and context-switch to another.
 		// ThreadBlockFutex re-checks the value under lock to prevent missed
 		// wakeup race. If the value still matches, the thread is unconditionally
 		// marked ThreadBlockedFutex. If no thread is ready, ThreadBlockFutex
-		// enters idleWaitForReadyThread (WFI loop) until the timer wakes one.
-		// Returns 0 only if the value changed (EAGAIN — caller retries).
-		nextThread := ThreadBlockFutex(uaddr, uint32(val))
+		// waits for an interrupt in place until one is, or until this thread
+		// is itself woken.
+		nextThread, blocked := ThreadBlockFutex(uaddr, uint32(val), deadline)
 
-		if nextThread != 0 {
-			// Successfully blocked - context switch to next thread
+		if blocked {
 			atomic.AddUint64(&FutexWaitBlocked, 1)
-			SetSyscallSwitchTarget(nextThread)
+			if nextThread != 0 {
+				// Context switch to the next thread; this one resumes
+				// here, with 0, when it is woken.
+				SetSyscallSwitchTarget(nextThread)
+			}
+			// nextThread == 0: woken before any other thread was ready.
 			return 0
 		}
 

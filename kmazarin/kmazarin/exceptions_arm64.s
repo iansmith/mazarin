@@ -2227,7 +2227,7 @@ el0_sync_handler:
 
 	// Mark that we're inside an EL0 SVC handler (unsafe to preempt by timer).
 	// Without this, timer preemption during SVC handling (e.g., when
-	// enableIRQsAndWait or idleWaitForReadyThread explicitly enable IRQs)
+	// enableIRQsAndWait or waitForNextOrOwnWakeSchedLockHeld explicitly enable IRQs)
 	// saves the EL1 context (ELR inside this handler, SPSR=EL1) as the
 	// thread's context. When restored, the thread ERETsto EL1 inside
 	// the handler with a corrupted SP_EL1 stack — livelock.
