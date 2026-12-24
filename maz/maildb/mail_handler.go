@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sync"
 	"time"
 	"unsafe"
@@ -66,19 +67,15 @@ func (mh *mailHandler) handleCreateCollection(req *mailproto.CreateCollectionReq
 	coll, err := cs.createCollection(req.FilterType, req.SortOrder, req.FilterArg, int16(senderSID))
 	if err != nil {
 		mlogErrorf("[maildb] createCollection: %v", err)
-		resp := mailproto.RespCreateCollection{RequestId: req.RequestId, ErrCode: mailproto.ErrFilterInvalid}
-		msg := mailproto.EncodeRespCreateCollection(&resp)
-		sendMailMsg(senderSID, &msg)
+		sendMail(senderSID, mailproto.EncodeRespCreateCollection, mailproto.RespCreateCollection{RequestId: req.RequestId, ErrCode: mailproto.ErrFilterInvalid})
 		return
 	}
-	resp := mailproto.RespCreateCollection{
+	sendMail(senderSID, mailproto.EncodeRespCreateCollection, mailproto.RespCreateCollection{
 		RequestId: req.RequestId,
 		CollId:    coll.id,
 		Size:      uint32(coll.totalSize),
 		ErrCode:   mailproto.ErrNone,
-	}
-	msg := mailproto.EncodeRespCreateCollection(&resp)
-	sendMailMsg(senderSID, &msg)
+	})
 	mlogInfo("[maildb] createCollection: collId=%d filter=%d size=%d", coll.id, req.FilterType, coll.totalSize)
 }
 
@@ -87,17 +84,13 @@ func (mh *mailHandler) handleCreateCollection(req *mailproto.CreateCollectionReq
 func (mh *mailHandler) handleKeyHeaders(req *mailproto.KeyHeadersReq, senderSID int, ms *MessageStore, cs *collectionStore) {
 	coll, err := cs.lookupCollection(req.CollId)
 	if err != nil {
-		resp := mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrCollectionExpired}
-		msg := mailproto.EncodeRespKeyHeaders(&resp)
-		sendMailMsg(senderSID, &msg)
+		sendMail(senderSID, mailproto.EncodeRespKeyHeaders, mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrCollectionExpired})
 		return
 	}
 
 	if err := cs.loadWindow(coll, req.From, req.To); err != nil {
 		mlogErrorf("[maildb] loadWindow: %v", err)
-		resp := mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError}
-		msg := mailproto.EncodeRespKeyHeaders(&resp)
-		sendMailMsg(senderSID, &msg)
+		sendMail(senderSID, mailproto.EncodeRespKeyHeaders, mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError})
 		return
 	}
 
@@ -110,88 +103,64 @@ func (mh *mailHandler) handleKeyHeaders(req *mailproto.KeyHeadersReq, senderSID 
 	}
 
 	if count == 0 {
-		resp := mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrNone}
-		msg := mailproto.EncodeRespKeyHeaders(&resp)
-		sendMailMsg(senderSID, &msg)
+		sendMail(senderSID, mailproto.EncodeRespKeyHeaders, mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrNone})
 		return
 	}
 
 	numBytes := count * mailproto.KeyHeaderEntrySize
 	numPages := (numBytes + 4095) / 4096
-	pages, allocErr := mem.AllocPagesSlice(numPages, mem.PageShared)
-	if allocErr != nil {
-		mlogErrorf("[maildb] KeyHeaders AllocPages(%d): %v", numPages, allocErr)
-		resp := mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError}
-		msg := mailproto.EncodeRespKeyHeaders(&resp)
-		sendMailMsg(senderSID, &msg)
-		return
-	}
-
-	// Pack entries into pages.
 	idx := 0
-	for i := req.From; i <= req.To; i++ {
-		msgId := coll.entries[i]
-		if msgId == "" {
-			continue
+	targetVA, err := transferPages(senderSID, numPages, func(pages []byte) {
+		for i := req.From; i <= req.To; i++ {
+			msgId := coll.entries[i]
+			if msgId == "" {
+				continue
+			}
+			headers, hErr := ms.LoadHeaders(msgId)
+			if hErr != nil {
+				continue
+			}
+			date := ""
+			if !headers.Timestamp.IsZero() {
+				date = headers.Timestamp.UTC().Format(time.RFC3339)
+			}
+			entry := mailproto.PackKeyHeaderEntry(i, 0, headers.Sender, headers.Subject, date)
+			*(*mailproto.KeyHeaderEntry)(unsafe.Pointer(&pages[idx*mailproto.KeyHeaderEntrySize])) = entry
+			idx++
 		}
-		headers, hErr := ms.LoadHeaders(msgId)
-		if hErr != nil {
-			continue
-		}
-		date := ""
-		if !headers.Timestamp.IsZero() {
-			date = headers.Timestamp.UTC().Format(time.RFC3339)
-		}
-		entry := mailproto.PackKeyHeaderEntry(i, 0, headers.Sender, headers.Subject, date)
-		*(*mailproto.KeyHeaderEntry)(unsafe.Pointer(&pages[idx*mailproto.KeyHeaderEntrySize])) = entry
-		idx++
-	}
-
-	pagePtr := unsafe.Pointer(&pages[0])
-	targetVA, transErr := sys.TransferAndUnmap(senderSID, uintptr(pagePtr), numPages)
-	if transErr != nil {
-		_ = mem.FreePages(pagePtr, numPages)
-		mlogErrorf("[maildb] KeyHeaders TransferAndUnmap: %v", transErr)
-		resp := mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError}
-		msg := mailproto.EncodeRespKeyHeaders(&resp)
-		sendMailMsg(senderSID, &msg)
+	})
+	if err != nil {
+		mlogErrorf("[maildb] KeyHeaders %v", err)
+		sendMail(senderSID, mailproto.EncodeRespKeyHeaders, mailproto.RespKeyHeaders{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError})
 		return
 	}
 
-	resp := mailproto.RespKeyHeaders{
+	sendMail(senderSID, mailproto.EncodeRespKeyHeaders, mailproto.RespKeyHeaders{
 		RequestId: req.RequestId,
 		TargetVA:  uint64(targetVA),
 		NumBytes:  uint32(idx * mailproto.KeyHeaderEntrySize),
 		Count:     uint32(idx),
 		ErrCode:   mailproto.ErrNone,
-	}
-	msg := mailproto.EncodeRespKeyHeaders(&resp)
-	sendMailMsg(senderSID, &msg)
+	})
 }
 
 // handleBody loads the raw body bytes for a message and transfers them as pages.
 func (mh *mailHandler) handleBody(req *mailproto.BodyReq, senderSID int, ms *MessageStore, cs *collectionStore) {
 	coll, err := cs.lookupCollection(req.CollId)
 	if err != nil {
-		resp := mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrCollectionExpired}
-		msg := mailproto.EncodeRespBody(&resp)
-		sendMailMsg(senderSID, &msg)
+		sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrCollectionExpired})
 		return
 	}
 
 	msgId, ok := coll.entries[req.MsgNum]
 	if !ok || msgId == "" {
 		if loadErr := cs.loadWindow(coll, req.MsgNum, req.MsgNum); loadErr != nil {
-			resp := mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrInvalidMsgNumber}
-			msg := mailproto.EncodeRespBody(&resp)
-			sendMailMsg(senderSID, &msg)
+			sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrInvalidMsgNumber})
 			return
 		}
 		msgId = coll.entries[req.MsgNum]
 		if msgId == "" {
-			resp := mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrInvalidMsgNumber}
-			msg := mailproto.EncodeRespBody(&resp)
-			sendMailMsg(senderSID, &msg)
+			sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrInvalidMsgNumber})
 			return
 		}
 	}
@@ -201,61 +170,62 @@ func (mh *mailHandler) handleBody(req *mailproto.BodyReq, senderSID int, ms *Mes
 		// Variant not present (e.g. plain-text message, html requested) is
 		// expected and not worth logging — just return ErrMessageNotFound so
 		// the client can render an empty body / placeholder.
-		resp := mailproto.RespBody{
+		sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{
 			RequestId: req.RequestId,
 			Variant:   req.Variant,
 			ErrCode:   mailproto.ErrMessageNotFound,
-		}
-		msg := mailproto.EncodeRespBody(&resp)
-		sendMailMsg(senderSID, &msg)
+		})
 		return
 	}
 
 	if len(bodyBytes) == 0 {
-		resp := mailproto.RespBody{
+		sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{
 			RequestId: req.RequestId,
 			Variant:   req.Variant,
 			ErrCode:   mailproto.ErrMessageNotFound,
-		}
-		msg := mailproto.EncodeRespBody(&resp)
-		sendMailMsg(senderSID, &msg)
+		})
 		return
 	}
 
 	numPages := (len(bodyBytes) + 4095) / 4096
-	pages, allocErr := mem.AllocPagesSlice(numPages, mem.PageShared)
-	if allocErr != nil {
-		resp := mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError}
-		msg := mailproto.EncodeRespBody(&resp)
-		sendMailMsg(senderSID, &msg)
+	targetVA, err := transferPages(senderSID, numPages, func(pages []byte) { copy(pages, bodyBytes) })
+	if err != nil {
+		sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError})
 		return
 	}
 
-	copy(pages, bodyBytes)
-
-	pagePtr := unsafe.Pointer(&pages[0])
-	targetVA, transErr := sys.TransferAndUnmap(senderSID, uintptr(pagePtr), numPages)
-	if transErr != nil {
-		_ = mem.FreePages(pagePtr, numPages)
-		resp := mailproto.RespBody{RequestId: req.RequestId, ErrCode: mailproto.ErrBadgerError}
-		msg := mailproto.EncodeRespBody(&resp)
-		sendMailMsg(senderSID, &msg)
-		return
-	}
-
-	resp := mailproto.RespBody{
+	sendMail(senderSID, mailproto.EncodeRespBody, mailproto.RespBody{
 		RequestId: req.RequestId,
 		TargetVA:  uint64(targetVA),
 		NumBytes:  uint32(len(bodyBytes)),
 		Variant:   req.Variant,
 		ErrCode:   mailproto.ErrNone,
-	}
-	msg := mailproto.EncodeRespBody(&resp)
-	sendMailMsg(senderSID, &msg)
+	})
 }
 
-func sendMailMsg(targetSID int, msg *ipc.UringIPCMsg) {
-	if err := uring.Send(targetSID, msg); err != nil {
+// transferPages has fill write numPages fresh shared pages, then moves them
+// to targetSID and returns their address there. The error names the step
+// that failed.
+func transferPages(targetSID, numPages int, fill func([]byte)) (uintptr, error) {
+	pages, err := mem.AllocPagesSlice(numPages, mem.PageShared)
+	if err != nil {
+		return 0, fmt.Errorf("AllocPages(%d): %v", numPages, err)
+	}
+	fill(pages)
+
+	pagePtr := unsafe.Pointer(&pages[0])
+	targetVA, err := sys.TransferAndUnmap(targetSID, uintptr(pagePtr), numPages)
+	if err != nil {
+		_ = mem.FreePages(pagePtr, numPages)
+		return 0, fmt.Errorf("TransferAndUnmap: %v", err)
+	}
+	return targetVA, nil
+}
+
+// sendMail encodes m and sends it to targetSID, logging a failed send.
+func sendMail[T any](targetSID int, encode func(*T) ipc.UringIPCMsg, m T) {
+	msg := encode(&m)
+	if err := uring.Send(targetSID, &msg); err != nil {
 		mlogErrorf("[maildb] send to SID %d failed: %v", targetSID, err)
 	}
 }

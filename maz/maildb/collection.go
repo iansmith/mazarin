@@ -277,9 +277,8 @@ func (cs *collectionStore) addMessage(msgId string, ts time.Time) {
 			MsgNum:  msgNum,
 			NewSize: uint32(coll.totalSize),
 		}
-		msg := mailproto.EncodeCollectionAdd(&notif)
 		for _, sid := range coll.subscribers {
-			sendMailMsg(int(sid), &msg)
+			sendMail(int(sid), mailproto.EncodeCollectionAdd, notif)
 		}
 	}
 }
