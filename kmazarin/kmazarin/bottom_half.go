@@ -310,8 +310,9 @@ func RingDrain(r *softIRQRing, buf []hid.HIDEvent, max int) int {
 
 // NonTimerIRQTopHalf is called directly from the assembly exception handler
 // (on the exception stack with g set to kmazarin g0) for non-timer IRQs.
-// Reads the virtqueue used ring, pushes HIDEvents into the per-device
-// softIRQRing, and wakes any blocked slot consumer.
+// UART bytes go to topHalfUartRing. Input events are read from the device's
+// used ring and written to the window manager's io_uring completion queue.
+// Block and network completions have their own top halves.
 // All functions called must be nosplit and non-allocating.
 //
 //go:nosplit
