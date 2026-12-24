@@ -427,16 +427,6 @@ func SerialHex16(v uint64) {
 	}
 }
 
-// BuddyFree returns a block of 2^order pages starting at pa to the allocator.
-// Counts as PageKernelHeap for per-type accounting. Use BuddyFreeTyped for explicit type.
-// Attempts to merge with the buddy if it is also free.
-// Thread-safe.
-//
-//go:nosplit
-func BuddyFree(pa uintptr, order int) {
-	BuddyFreeTyped(pa, order, PageKernelHeap)
-}
-
 // BuddyFreeTyped returns a block of 2^order pages starting at pa to the allocator,
 // decrementing the correct per-type counter (mirror of BuddyAllocTyped).
 // Attempts to merge with the buddy if it is also free.
@@ -723,17 +713,6 @@ func AllocBuffer(size uint64) *BuddyBuffer {
 		Size:  size,
 		Type:  PageFileBuffer,
 	}
-}
-
-// FreeBuffer returns a buddy-allocated buffer to the allocator.
-//
-// MAZ-163: BuddyFreeTyped now enqueues the untrack itself; do not add a
-// second call here.
-func FreeBuffer(buf *BuddyBuffer) {
-	if buf == nil {
-		return
-	}
-	BuddyFreeTyped(buf.PA, buf.Order, buf.Type)
 }
 
 // Bytes returns a []byte slice backed by the buddy-allocated buffer.

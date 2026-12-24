@@ -158,29 +158,6 @@ func GetPageDescriptor(pa uintptr) *PageDescriptor {
 	return pdAt(idx)
 }
 
-// ClearPageDescriptor zeros the descriptor for a page.
-// Called when a page is freed back to the buddy allocator.
-//
-//go:nosplit
-func ClearPageDescriptor(pa uintptr) {
-	if atomic.LoadUint32(&pdInitialized) == 0 {
-		return
-	}
-	idx := (pa - pdPoolStart) >> PageShift
-	if idx >= uintptr(pdCapacity) {
-		return
-	}
-	desc := pdAt(idx)
-	pageDescLock.Lock()
-	desc.PA = 0
-	desc.Type = 0
-	desc.Owner = 0
-	desc.RefCount = 0
-	desc.Order = 0
-	desc.Flags = 0
-	pageDescLock.Unlock()
-}
-
 // SnapshotPageDescriptor returns a consistent (Type, Owner, RefCount, Flags)
 // snapshot of the descriptor for pa, taken under pageDescLock so it cannot
 // tear against a concurrent release/clear mutating those fields one at a

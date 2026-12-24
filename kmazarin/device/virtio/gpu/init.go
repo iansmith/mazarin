@@ -362,7 +362,7 @@ func fillScreen(color uint32) {
 }
 
 // GetFramebufferPA returns the physical address of the GPU framebuffer.
-// Used by MapUserFramebuffer to map the correct physical pages into userspace.
+// Used by MapUserFramebufferWithL0 to map the correct physical pages into userspace.
 func GetFramebufferPA() uintptr {
 	return virtioGPUFramebufferAddr
 }

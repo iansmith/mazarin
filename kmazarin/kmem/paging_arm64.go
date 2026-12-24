@@ -171,22 +171,6 @@ func makeKernelDevicePTE(pa uintptr) uint64 {
 		PTE_ATTR_DEVICE | PTE_AP_RW_EL1 | PTE_EXEC_NEVER
 }
 
-// makeFileBufferPTE creates a leaf PTE for kernel file buffer pages.
-// ARM64: Same as kernel page PTE (normal memory, RW EL1, no execute).
-//
-//go:nosplit
-func makeFileBufferPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
-// makeKernelScratchPTE creates a leaf PTE for kernel scratch mapping pages.
-// ARM64: Same as kernel page PTE (normal memory, RW EL1, no execute, inner shareable).
-//
-//go:nosplit
-func makeKernelScratchPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
 // pteIsValid returns true if the PTE is valid/present.
 //
 //go:nosplit
@@ -468,61 +452,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 	}
 
 	return flags
-}
-
-// platformFlagsToUserPTE converts arch-neutral PTEFlags to a native ARM64
-// leaf PTE for userspace pages.
-//
-//go:nosplit
-func platformFlagsToUserPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | PTE_VALID | PTE_TABLE | PTE_AF |
-		PTE_ATTR_NORMAL | PTE_SH_INNER | PTE_NG
-
-	if flags.Has(PF_Write) {
-		pte |= PTE_AP_RW_ALL
-	} else {
-		pte |= PTE_AP_RO_ALL
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= PTE_UXN
-	}
-	// Always set PXN — kernel should not execute user code
-	pte |= PTE_PXN
-
-	if flags.Has(PF_Device) {
-		// Override attribute to device-nGnRnE
-		pte &^= 0x7 << 2 // clear AttrIdx
-		pte |= PTE_ATTR_DEVICE
-	}
-
-	return pte
-}
-
-// platformFlagsToKernelPTE converts arch-neutral PTEFlags to a native ARM64
-// leaf PTE for kernel pages.
-//
-//go:nosplit
-func platformFlagsToKernelPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | PTE_VALID | PTE_TABLE | PTE_AF |
-		PTE_ATTR_NORMAL | PTE_SH_INNER
-
-	if flags.Has(PF_Write) {
-		pte |= PTE_AP_RW_EL1
-	} else {
-		pte |= PTE_AP_RO_EL1
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= PTE_EXEC_NEVER
-	}
-
-	if flags.Has(PF_Device) {
-		pte &^= 0x7 << 2
-		pte |= PTE_ATTR_DEVICE
-	}
-
-	return pte
 }
 
 // platformReadPTEAt walks the ARM64 page table for va and returns the leaf PTE.

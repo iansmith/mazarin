@@ -193,22 +193,6 @@ func makeKernelDevicePTE(pa uintptr) uint64 {
 	return uint64(pa) | X86_PTE_PRESENT | X86_PTE_RW | X86_PTE_NX
 }
 
-// makeFileBufferPTE creates a leaf PTE for kernel file buffer pages.
-// x86_64: Same as kernel page PTE (Present + RW + NX).
-//
-//go:nosplit
-func makeFileBufferPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
-// makeKernelScratchPTE creates a leaf PTE for kernel scratch mapping pages.
-// x86_64: Same as kernel page PTE (Present + RW + NX).
-//
-//go:nosplit
-func makeKernelScratchPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
 // pteIsValid returns true if the PTE is present.
 //
 //go:nosplit
@@ -353,42 +337,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 	}
 
 	return flags
-}
-
-// platformFlagsToUserPTE converts arch-neutral PTEFlags to a native x86_64
-// leaf PTE for userspace pages.
-//
-//go:nosplit
-func platformFlagsToUserPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | X86_PTE_PRESENT | X86_PTE_USER
-
-	if flags.Has(PF_Write) {
-		pte |= X86_PTE_RW
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= X86_PTE_NX
-	}
-
-	return pte
-}
-
-// platformFlagsToKernelPTE converts arch-neutral PTEFlags to a native x86_64
-// leaf PTE for kernel pages.
-//
-//go:nosplit
-func platformFlagsToKernelPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | X86_PTE_PRESENT
-
-	if flags.Has(PF_Write) {
-		pte |= X86_PTE_RW
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= X86_PTE_NX
-	}
-
-	return pte
 }
 
 // platformReadPTEAt walks the x86_64 page table for va and returns the leaf PTE.

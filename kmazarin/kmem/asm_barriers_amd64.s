@@ -86,39 +86,12 @@ TEXT ·icIVAUAsm(SB), NOSPLIT, $0-8
 TEXT ·icIALLUAsm(SB), NOSPLIT, $0-0
 	RET
 
-// dcZVAAsm - Zero a single cache line
-// x86_64: Zero 64 bytes at the given address
-TEXT ·dcZVAAsm(SB), NOSPLIT, $0-8
-	MOVQ	addr+0(FP), DI
-	XORQ	AX, AX
-	MOVQ	AX, 0(DI)
-	MOVQ	AX, 8(DI)
-	MOVQ	AX, 16(DI)
-	MOVQ	AX, 24(DI)
-	MOVQ	AX, 32(DI)
-	MOVQ	AX, 40(DI)
-	MOVQ	AX, 48(DI)
-	MOVQ	AX, 56(DI)
-	RET
-
 // bzero4KAsm - Zero a 4KB page
 // x86_64: Zero 4096 bytes using REP STOSQ
 TEXT ·bzero4KAsm(SB), NOSPLIT, $0-8
 	MOVQ	ptr+0(FP), DI
 	XORQ	AX, AX
 	MOVQ	$512, CX	// 4096/8 = 512 quadwords
-	REP
-	STOSQ
-	RET
-
-// bzeroNAsm - Zero n bytes starting at ptr
-// ptr must be 8-byte aligned, n must be a multiple of 8.
-// Uses REP STOSQ for maximum throughput.
-TEXT ·bzeroNAsm(SB), NOSPLIT, $0-16
-	MOVQ	ptr+0(FP), DI
-	MOVQ	n+8(FP), CX
-	SHRQ	$3, CX		// n/8 = number of quadwords
-	XORQ	AX, AX
 	REP
 	STOSQ
 	RET
@@ -131,13 +104,6 @@ TEXT ·writeTTBR0Asm(SB), NOSPLIT, $0-8
 	MOVQ	$0x0000FFFFFFFFFFFF, CX
 	ANDQ	CX, AX			// Strip ASID from high bits
 	MOVQ	AX, CR3
-	RET
-
-// atS1E0R - Address Translation Stage 1 EL0 Read
-// x86_64: No direct equivalent. Return 1 (bit 0 set = fault) to indicate failure.
-// Page table walking on x86_64 must be done in software.
-TEXT ·atS1E0R(SB), NOSPLIT, $0-16
-	MOVQ	$1, ret+8(FP)	// Return fault indicator
 	RET
 
 // dcCleanInvalidateAll - Clean and Invalidate entire D-cache

@@ -716,8 +716,8 @@ func loadSegment(elfData []byte, phdr *elf64Phdr, l0PA uintptr) ([]uintptr, erro
 		}
 	}
 
-	// BSS (memsz > filesz) is automatically zeroed by AllocAndMapUserPage
-	// No explicit zeroing needed - DC ZVA already cleared the pages
+	// BSS (memsz > filesz) needs no explicit zeroing:
+	// AllocAndMapUserPageWithL0 zeroed each page.
 
 	// Clean the data cache for all pages we wrote to.
 	// This ensures the data is visible to userspace when it reads via TTBR0.

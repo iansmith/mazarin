@@ -328,13 +328,3 @@ func GetPoolStats() PoolStats {
 		KernelSoftLimit: globalPool.kernelSoftLimit,
 	}
 }
-
-// SetKernelSoftLimit sets the soft limit for kernel allocations (in pages).
-// Default is 16384 pages (64MB).
-//
-//go:nosplit
-func SetKernelSoftLimit(pages uint64) {
-	globalPool.lock.Lock()
-	globalPool.kernelSoftLimit = pages
-	globalPool.lock.Unlock()
-}

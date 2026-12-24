@@ -460,7 +460,7 @@ func SyscallTransferDMAClump(arg0, arg1, arg2, _, _, _ uint64) int64 {
 // index i, indices [0..i-1] are rolled back: target mapping dropped, ownership
 // returned to caller, source mapping restored. If the rollback-side
 // MapPageInProcess fails (orphan-page edge case), the kernel panics — silently
-// leaking a page would let CleanupShepherdDMAClumps later BuddyFree an
+// leaking a page would let CleanupShepherdDMAClumps later free an
 // unowned page (the very UAF this rollback exists to prevent).
 //
 // Returns (errCode, failIdx). errCode is 0 on success or a negative errno;

@@ -203,17 +203,6 @@ func InitPaging() {
 	// L1 PA will be discovered by lazy init when needed (read from L0 entry)
 }
 
-// GetTTBR0L0PA returns the physical address of the TTBR0 L0 page table.
-// This is used for debugging page table issues.
-//
-//go:nosplit
-func GetTTBR0L0PA() uintptr {
-	if !pagingInitialized {
-		InitPaging()
-	}
-	return ttbr0L0PA
-}
-
 // GetKernelL0PA returns the kernel's root page table physical address.
 // On ARM64 this is the TTBR1 page table; on x86_64 this is the initial CR3
 // (diplomat's PML4); on RISC-V this is the initial SATP root.
@@ -237,28 +226,9 @@ func ReadCurrentL0PA() uint64 {
 	return uint64(readCurrentL0PA())
 }
 
-// TranslateUserVA uses hardware address translation (AT S1E0R) to translate
-// a userspace VA to PA as if accessed from EL0. This verifies the MMU configuration.
-// Returns (PA, success). If translation fails, PA contains fault info.
-//
-//go:nosplit
-func TranslateUserVA(va uintptr) (uint64, bool) {
-	par := atS1E0R(va)
-	if par&1 != 0 {
-		// Translation failed - bit 0 = 1
-		return par, false
-	}
-	// Success - extract PA from PAR
-	pa := (par & 0x0000FFFFFFFFF000) | (uint64(va) & 0xFFF)
-	return pa, true
-}
-
 // CreateProcessPageTable allocates a fresh L0 page table for a userspace process.
 // This creates a completely clean address space, separate from Cardinal's TTBR0.
 // Returns the physical address of the new L0 table.
-//
-// IMPORTANT: After creating the process page table, all subsequent calls to
-// mapUserPage will use this new L0 table until a new process is created.
 //
 //go:nosplit
 func CreateProcessPageTable() uintptr {
@@ -300,29 +270,8 @@ func CreateProcessPageTable() uintptr {
 
 // NOTE: GetProcessL0PA() and SwitchToProcessPageTable() were removed.
 // They used a global processL0PA which caused race conditions with multiple shepherds.
-// Use SwitchToProcessPageTableWithL0() or SwitchTTBR0WithASID() with explicit L0PA.
+// Use SwitchTTBR0WithASID() with an explicit L0PA.
 // For reading the current L0PA, use readCurrentL0PA().
-
-// SwitchToProcessPageTableWithL0 switches TTBR0 to the specified L0 page table.
-// This should be called before ERET to userspace.
-// Using an explicit l0PA parameter avoids race conditions with multiple processes.
-// Page fault handlers now read from TTBR0_EL1 directly instead of a global.
-//
-//go:nosplit
-func SwitchToProcessPageTableWithL0(l0PA uintptr) {
-	SwitchTTBR0WithASID(l0PA, 0)
-}
-
-// SwitchTTBR0ToPA switches TTBR0 to the specified physical address with ASID=0.
-// DEPRECATED: Use SwitchTTBR0WithASID for proper ASID handling.
-// This is used for context switching between threads with different page tables.
-// Performs full TLB invalidation to ensure new mappings take effect.
-// CRITICAL: Also updates processL0PA so page fault handlers use the correct page table.
-//
-//go:nosplit
-func SwitchTTBR0ToPA(l0PA uintptr) {
-	SwitchTTBR0WithASID(l0PA, 0)
-}
 
 // SwitchTTBR0WithASID switches the user-space page table register with ASID.
 // ASID (Address Space Identifier) allows TLB entries from different processes to
@@ -370,17 +319,6 @@ func paToVA(pa uintptr) uintptr {
 //go:nosplit
 func vaToPa(va uintptr) uintptr {
 	return va - constants.KernelVAOffset
-}
-
-// GetPTPoolStats returns the current PT pool allocation state.
-// Now uses the unified pool accounting for kernel PT pages.
-//
-//go:nosplit
-func GetPTPoolStats() (allocatedPages, totalPages uint64, nextVA, endVA uintptr) {
-	stats := GetPoolStats()
-	// Return kernel PT pages from unified pool accounting
-	// Total and remaining are from the entire pool
-	return stats.KernelPTPages, stats.TotalPages, 0, 0
 }
 
 // allocPTPage allocates a page from the unified pool for a new L2 or L3 table.
@@ -712,9 +650,6 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 	// MAP_FIXED slot (ELF/stacks/Go heap), bump-allocated mmap, or a
 	// registered span (hint-based mmaps).
 	if !inAllocatedUserRegion(uint64(faultAddr)) {
-		if uint64(faultAddr) < 0x10000 {
-			logLowFaultDebug(faultAddr)
-		}
 		serial.RawUART('!')
 		return false
 	}
@@ -819,15 +754,6 @@ func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 func logFileMmapWrite(faultAddr uintptr, fd int32) {
 	klog.Errf("[mmap] WRITE to read-only file-backed page VA=0x%x fd=%d\n",
 		uint64(faultAddr), fd)
-}
-
-// logLowFaultDebug logs debug info when a page fault occurs below minUserAddr.
-// Separated from HandleUserPageFault (nosplit) so we can use klog.
-//
-//go:noinline
-func logLowFaultDebug(faultAddr uintptr) {
-	// Quiet: per-fault diagnostic was the #2 noise source in serial logs.
-	// Left as no-op so the nosplit caller doesn't need changes.
 }
 
 // DemandMapUserPage ensures a userspace page is mapped, demand-faulting if needed.
@@ -1282,14 +1208,8 @@ func dcCVAUAsm(va uintptr)
 func icIVAUAsm(va uintptr)
 func icIALLUAsm()
 
-// readCurrentL0PA is arch-specific: reads the hardware page table base register
-// and returns the L0 page table physical address.
-// See paging_arm64.go, paging_riscv64.go, paging_amd64.go.
-func dcZVAAsm(addr uintptr)
 func bzero4KAsm(ptr uintptr)
-func bzeroNAsm(ptr uintptr, n uintptr)
 func writeTTBR0Asm(val uint64)
-func atS1E0R(va uintptr) uint64   // Hardware address translation EL0 read
 func tlbiASIDE1ISAsm(asid uint16) // Invalidate TLB by ASID (inner shareable)
 
 // Bzero4K zeros a 4KB page using DC ZVA for maximum performance.
@@ -1299,20 +1219,6 @@ func tlbiASIDE1ISAsm(asid uint16) // Invalidate TLB by ASID (inner shareable)
 //go:nosplit
 func Bzero4K(ptr uintptr) {
 	bzero4KAsm(ptr)
-}
-
-// BzeroN zeros n bytes at ptr using architecture-specific fast zeroing.
-// ptr must be 8-byte aligned. n must be a multiple of 8.
-// On ARM64, uses DC ZVA for 64-byte-aligned regions (≥64 bytes).
-// On x86_64, uses REP STOSQ.
-// On RISC-V, uses a ZERO-register store loop.
-//
-//go:nosplit
-func BzeroN(ptr uintptr, n uintptr) {
-	if n == 0 {
-		return
-	}
-	bzeroNAsm(ptr, n)
 }
 
 // TlbiVMALLE1 invalidates all TLB entries for EL1&0 translation regime.
@@ -1374,24 +1280,6 @@ func zeroPageSlow(ptr uintptr) {
 	}
 }
 
-// WriteTTBR0 writes a pre-constructed value to the page table register.
-// Callers should use constructTTBR0Value() to build the arch-specific value.
-// Prefer SwitchTTBR0WithASID() which handles barriers and TLB flush.
-//
-//go:nosplit
-func WriteTTBR0(val uint64) {
-	writeTTBR0Asm(val)
-	isbSY()
-}
-
-// ReadHWL0PA reads the current L0 page table PA from the hardware register.
-// This is useful for debugging to verify the page table root matches expected.
-//
-//go:nosplit
-func ReadHWL0PA() uintptr {
-	return readCurrentL0PA()
-}
-
 // MapDeviceMMIO maps a physical MMIO region to the corresponding high-memory
 // kernel virtual address with device memory attributes.
 //
@@ -1409,16 +1297,6 @@ func ReadHWL0PA() uintptr {
 // Returns nil on success, error on failure.
 // MapDeviceMMIO is arch-specific — see paging_arm64.go and paging_amd64.go
 
-// MappingError represents a page mapping failure
-type MappingError struct {
-	addr uintptr
-	msg  string
-}
-
-func (e *MappingError) Error() string {
-	return e.msg
-}
-
 // mapDevicePage is arch-specific: see paging_arm64.go, paging_amd64.go, paging_riscv64.go.
 
 // ELF permission flags (from ksyscall/launch.go)
@@ -1427,58 +1305,6 @@ const (
 	ELF_PF_W = 2 // Writable
 	ELF_PF_R = 4 // Readable
 )
-
-// MapUserPage allocates a physical frame and maps it to a virtual address
-// in userspace (TTBR0, low memory) with the specified ELF permissions.
-//
-// This is used for loading userspace programs (shepherds).
-// The permissions are derived from ELF program header flags.
-//
-// Returns nil on success, error on failure.
-func MapUserPage(va uintptr, elfFlags uint32) error {
-	_, err := MapUserPageWithPA(va, elfFlags)
-	return err
-}
-
-// MapUserPageWithPA allocates a physical frame from the USERSPACE frame pool
-// and maps it to a virtual address in userspace (TTBR0, low memory) with the
-// specified ELF permissions.
-// Returns the physical address of the allocated frame for kernel-space access.
-//
-// The caller can use MapPAToKernelScratch() to get a kernel-accessible VA
-// for copying data to the userspace page.
-//
-// IMPORTANT: Uses AllocUserFrame() which allocates from the userspace frame pool,
-// NOT the kernel frame pool. This keeps userspace memory completely separate.
-func MapUserPageWithPA(va uintptr, elfFlags uint32) (uintptr, error) {
-	// Lazy initialization
-	if !pagingInitialized {
-		InitPaging()
-	}
-
-	// Allocate a physical frame from userspace pool (NOT kernel pool!)
-	framePA := AllocUserFrame()
-	if framePA == 0 {
-		return 0, &MappingError{addr: va, msg: "failed to allocate frame for user page (userspace pool exhausted)"}
-	}
-
-	// Map the page with user-accessible permissions
-	if !mapUserPage(va, framePA, elfFlags) {
-		return 0, &MappingError{addr: va, msg: "failed to map user page"}
-	}
-
-	return framePA, nil
-}
-
-// mapUserPage maps a VA to PA with user-accessible permissions.
-// Reads the current process's page table from TTBR0_EL1, which is always
-// correct even when context switches occur.
-// Falls back to the inherited TTBR0 from Cardinal if TTBR0 is not set.
-//
-//go:nosplit
-func mapUserPage(va, pa uintptr, elfFlags uint32) bool {
-	return mapUserPageWithL0(va, pa, elfFlags, 0) // 0 = read from TTBR0_EL1
-}
 
 // mapUserPageWithL0 maps a VA to PA with user-accessible permissions,
 // using an explicit L0 page table PA. This is safe to use when context
@@ -1617,22 +1443,6 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 	isbSY()
 
 	return true
-}
-
-// MapUserDevicePage maps a physical address to a userspace VA with device memory attributes.
-// This is used for mapping MMIO regions (like framebuffer) into shepherd address space.
-// Unlike mapUserPage, this does NOT allocate a frame - it maps the given PA directly.
-//
-// The mapping is:
-// - RW accessible by both EL1 and EL0
-// - Device memory attributes (non-cacheable, strongly ordered)
-// - No execute (PXN + UXN)
-//
-// Returns true on success, false on failure.
-//
-//go:nosplit
-func MapUserDevicePage(va, pa uintptr) bool {
-	return MapUserDevicePageWithL0(va, pa, 0)
 }
 
 // MapUserDevicePageWithL0 maps a device page using an explicit L0 page table PA.
@@ -1778,14 +1588,6 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 	isbSY()
 
 	return true
-}
-
-// MapUserFramebuffer maps the framebuffer physical memory into userspace.
-// framebufferPA is the GPU's actual framebuffer physical address.
-// framebufferSize is the framebuffer size in bytes.
-// Returns true on success. Uses current TTBR0 to find the page table.
-func MapUserFramebuffer(framebufferPA uintptr, framebufferSize uintptr) bool {
-	return MapUserFramebufferWithL0(framebufferPA, framebufferSize, 0)
 }
 
 // MapUserFramebufferWithL0 maps the framebuffer using an explicit L0 page table PA.
@@ -2388,72 +2190,6 @@ func MapContiguousUserPages(shepherdID int16, l0PA, baseVA, basePA uintptr, numP
 	return true
 }
 
-// GetUserL3PTE returns the raw L3 PTE for a userspace VA.
-// Uses the process-specific page table if one exists.
-// Useful for debugging page table entries.
-func GetUserL3PTE(va uintptr) uint64 {
-	if !pagingInitialized {
-		InitPaging()
-	}
-	if (va>>63)&1 != 0 {
-		return 0
-	}
-	l0Idx := (va >> L0Shift) & 0x1FF
-	l1Idx := (va >> L1Shift) & 0x1FF
-	l2Idx := (va >> L2Shift) & 0x1FF
-	l3Idx := (va >> L3Shift) & 0x1FF
-
-	// CRITICAL: Get the current process's L0PA from the hardware page table register,
-	// NOT from the global processL0PA. The global can be stale if multiple processes
-	// are running. The hardware register always has the correct page table.
-	l0PA := readCurrentL0PA()
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		return 0
-	}
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	if !pteIsValid(l0Entry) {
-		return 0
-	}
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := paToVA(l1PA)
-	if l1VA == 0 {
-		return 0
-	}
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	if !pteIsValid(l1Entry) {
-		return 0
-	}
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := paToVA(l2PA)
-	if l2VA == 0 {
-		return 0
-	}
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	if !pteIsValid(l2Entry) {
-		return 0
-	}
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := paToVA(l3PA)
-	if l3VA == 0 {
-		return 0
-	}
-	return *(*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-}
-
-// ReadUserByteDirect attempts to read a byte directly from a userspace VA.
-// This bypasses scratch mapping and reads via TTBR0 translation directly.
-// Used for debugging to compare with scratch mapping results.
-// WARNING: This may fault if PAN is enabled or userspace pages aren't accessible.
-//
-//go:nosplit
-func ReadUserByteDirect(va uintptr) byte {
-	return *(*byte)(unsafe.Pointer(va))
-}
-
 // ReadUserByte reads a single byte from a virtual address.
 // For kernel addresses, reads directly. For user addresses, walks page tables
 // and reads through the kernel linear map.
@@ -2973,27 +2709,6 @@ func CopyToUserWithL0(userVA uintptr, l0PA uintptr, src []byte, n int) int {
 	return copied
 }
 
-// AllocAndMapUserPage allocates, maps, and zeros a userspace page in one operation.
-// This is the SINGLE unified mechanism for issuing pages to userspace.
-// Reads the current process's page table from TTBR0_EL1, which is always
-// correct even when context switches occur.
-//
-// The function:
-//  1. Allocates a physical frame from the USERSPACE frame pool
-//  2. Maps the frame to the specified userspace VA with ELF permissions
-//  3. Maps the frame to the kernel scratch VA for kernel access
-//  4. Zeros the page using DC ZVA (fast cache-line zeroing)
-//
-// Returns:
-//   - framePA: the physical address of the allocated frame (for later scratch remapping)
-//   - scratchVA: the kernel scratch VA for immediate data copying (may be remapped later)
-//
-// CRITICAL: This ensures all userspace pages are zeroed before use.
-// This prevents information leakage and ensures the Go runtime sees clean memory.
-func AllocAndMapUserPage(userVA uintptr, elfFlags uint32) (framePA uintptr, scratchVA uintptr) {
-	return AllocAndMapUserPageWithL0(userVA, elfFlags, 0) // 0 = read from TTBR0_EL1
-}
-
 // AllocAndMapUserPageWithL0 allocates, maps, and zeros a userspace page using
 // an explicit L0 page table PA. This is safe to use when context switches may
 // occur, as it doesn't rely on the global processL0PA.
@@ -3012,20 +2727,20 @@ func AllocAndMapUserPageWithL0(userVA uintptr, elfFlags uint32, l0PA uintptr) (f
 	// Step 1: Allocate a physical frame from userspace pool
 	framePA = AllocUserFrame()
 	if framePA == 0 {
-		serial.RawUARTPuts("[kmem] AllocAndMapUserPage: frame alloc failed\r\n")
+		serial.RawUARTPuts("[kmem] AllocAndMapUserPageWithL0: frame alloc failed\r\n")
 		return 0, 0
 	}
 
 	// Step 2: Map the frame to userspace VA using explicit page table
 	if !mapUserPageWithL0(userVA, framePA, elfFlags, l0PA) {
-		serial.RawUARTPuts("[kmem] AllocAndMapUserPage: user map failed\r\n")
+		serial.RawUARTPuts("[kmem] AllocAndMapUserPageWithL0: user map failed\r\n")
 		return 0, 0
 	}
 
 	// Step 3: Map the frame to kernel scratch VA
 	scratchVA = MapPAToKernelScratch(framePA)
 	if scratchVA == 0 {
-		serial.RawUARTPuts("[kmem] AllocAndMapUserPage: scratch map failed\r\n")
+		serial.RawUARTPuts("[kmem] AllocAndMapUserPageWithL0: scratch map failed\r\n")
 		return 0, 0
 	}
 
@@ -3070,149 +2785,6 @@ func MapExistingUserPageWithL0(userVA, pa uintptr, elfFlags uint32, l0PA uintptr
 	if desc := GetPageDescriptor(pa); desc != nil {
 		RefSharedPage(desc, PD_SHARED)
 	}
-	return true
-}
-
-// AllocAndMapUserPageNoZero is like AllocAndMapUserPage but skips zeroing.
-// Only use this for pages that will be entirely overwritten (e.g., code pages
-// where every byte will be copied from the ELF file).
-//
-// For data pages, BSS, or stack - ALWAYS use AllocAndMapUserPage with zeroing.
-func AllocAndMapUserPageNoZero(userVA uintptr, elfFlags uint32) (framePA uintptr, scratchVA uintptr) {
-	if !pagingInitialized {
-		InitPaging()
-	}
-
-	framePA = AllocUserFrame()
-	if framePA == 0 {
-		return 0, 0
-	}
-
-	if !mapUserPage(userVA, framePA, elfFlags) {
-		return 0, 0
-	}
-
-	scratchVA = MapPAToKernelScratch(framePA)
-	if scratchVA == 0 {
-		return 0, 0
-	}
-
-	return framePA, scratchVA
-}
-
-// mapKernelScratchPage maps a PA to the kernel scratch VA in TTBR1.
-// This is similar to mapPage but specifically for the scratch region.
-//
-//go:nosplit
-func mapKernelScratchPage(va, pa uintptr) bool {
-	// Extract indices
-	l0Idx := (va >> L0Shift) & 0x1FF
-	l1Idx := (va >> L1Shift) & 0x1FF
-	l2Idx := (va >> L2Shift) & 0x1FF
-	l3Idx := (va >> L3Shift) & 0x1FF
-
-	// Use TTBR1 for kernel space (bit 63 = 1)
-	if (va>>63)&1 == 0 {
-		return false // Scratch must be in kernel high memory
-	}
-	l0PA := ttbr1L0PA
-
-	// Get L0 table VA
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		return false
-	}
-
-	// Read L0 entry
-	l0Entry := (*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-
-	var l1VA uintptr
-	if !pteIsValid(*l0Entry) {
-		// Need to allocate L1 table
-		l1VA = allocPTPage()
-		if l1VA == 0 {
-			return false
-		}
-		l1PA := walkPageTable(l1VA)
-		if l1PA == 0 {
-			return false
-		}
-		*l0Entry = makeTablePTE(l1PA)
-		dcCIVAC(uintptr(unsafe.Pointer(l0Entry)))
-		dsbSY()
-		tlbiVAE1IS(0)
-		dsbSY()
-		isbSY()
-	} else {
-		l1PA := pteExtractPA(*l0Entry)
-		l1VA = paToVA(l1PA)
-	}
-	if l1VA == 0 {
-		return false
-	}
-
-	// Read L1 entry
-	l1Entry := (*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-
-	var l2VA uintptr
-	if !pteIsValid(*l1Entry) {
-		l2VA = allocPTPage()
-		if l2VA == 0 {
-			return false
-		}
-		l2PA := walkPageTable(l2VA)
-		if l2PA == 0 {
-			return false
-		}
-		*l1Entry = makeTablePTE(l2PA)
-		dcCIVAC(uintptr(unsafe.Pointer(l1Entry)))
-		dsbSY()
-	} else {
-		l2PA := pteExtractPA(*l1Entry)
-		l2VA = paToVA(l2PA)
-		if l2VA == 0 {
-			return false
-		}
-	}
-
-	// Read L2 entry
-	l2Entry := (*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-
-	var l3VA uintptr
-	if !pteIsValid(*l2Entry) {
-		l3VA = allocPTPage()
-		if l3VA == 0 {
-			return false
-		}
-		l3PA := walkPageTable(l3VA)
-		if l3PA == 0 {
-			return false
-		}
-		*l2Entry = makeTablePTE(l3PA)
-		dcCIVAC(uintptr(unsafe.Pointer(l2Entry)))
-		dsbSY()
-	} else {
-		l3PA := pteExtractPA(*l2Entry)
-		l3VA = paToVA(l3PA)
-		if l3VA == 0 {
-			return false
-		}
-	}
-
-	// Write L3 entry with kernel scratch permissions (arch-specific)
-	l3Entry := (*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-
-	pteValue := makeKernelScratchPTE(pa)
-
-	*l3Entry = pteValue
-
-	// Clean cache and invalidate TLB
-	dcCIVAC(uintptr(unsafe.Pointer(l3Entry)))
-	dsbSY()
-	tlbiVAE1IS(va)
-	dsbSY()
-	isbSY()
-
 	return true
 }
 

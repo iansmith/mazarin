@@ -126,8 +126,8 @@ func releasePageByPA(pa uintptr) bool {
 	}
 
 	// RefCount reached zero — capture type/order, clear the descriptor inline
-	// (NOT via ClearPageDescriptor, which takes pageDescLock itself — the
-	// spinlock is not reentrant), then release the lock before the buddy free.
+	// while pageDescLock is still held, then release the lock before the buddy
+	// free.
 	pageType := desc.Type
 	order := int(desc.Order)
 	desc.PA = 0

@@ -106,16 +106,6 @@ func GetFrameStats() (allocated, remaining uint64) {
 // Userspace pages are now allocated from the unified pool (unified_pool.go).
 // The accounting tracks user vs kernel allocations separately.
 
-// InitUserFrameAllocator initializes the userspace frame allocator.
-// This is a no-op now since the unified pool handles all allocations.
-// Kept for backwards compatibility with existing initialization code.
-//
-//go:nosplit
-func InitUserFrameAllocator() {
-	// Unified pool is initialized by InitFrameAllocator or lazily
-	InitUnifiedPool()
-}
-
 // AllocUserFrame allocates a single physical frame from the unified pool.
 // Returns the physical address of the frame, or 0 if the pool is exhausted.
 // The frame is NOT zeroed - caller should zero it if needed.
@@ -135,16 +125,6 @@ func AllocUserFrame() uintptr {
 //go:nosplit
 func FreeUserFrame(pa uintptr) {
 	BuddyFreeTyped(pa, 0, PageUserHeap)
-}
-
-// GetUserFrameStats returns the current userspace frame allocator statistics.
-//
-//go:nosplit
-func GetUserFrameStats() (allocated, remaining uint64) {
-	stats := GetPoolStats()
-	allocated = stats.UserPages
-	remaining = stats.RemainingPages
-	return
 }
 
 // runtimeConfigStruct is a local copy of RuntimeConfig to avoid circular imports.
@@ -214,4 +194,3 @@ func getRuntimeConfigTyped() *runtimeConfigStruct {
 	ifacePtr := (*iface)(unsafe.Pointer(&cfgInterface))
 	return (*runtimeConfigStruct)(ifacePtr.data)
 }
-

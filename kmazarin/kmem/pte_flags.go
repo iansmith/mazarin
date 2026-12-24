@@ -11,7 +11,7 @@ package kmem
 
 // PTEFlags is an architecture-neutral representation of page table entry attributes.
 // Each platform's paging_*.go translates to/from native PTE format via
-// platformPTEToFlags / platformFlagsToUserPTE / platformFlagsToKernelPTE.
+// platformPTEToFlags.
 type PTEFlags uint64
 
 const (
