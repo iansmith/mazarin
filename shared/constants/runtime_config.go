@@ -30,7 +30,6 @@ type RuntimeConfig struct {
 	KernelGicBase     uint64 // High-memory GIC VA
 	TTBR1L0Phys       uint64 // Physical address of TTBR1 L0
 	TTBR0L0Phys       uint64 // Physical address of TTBR0 L0 (for user-space/heap)
-	StartupParamsAddr uint64 // Address of StartupParams buffer itself
 
 	// Derived values (computed by Cardinal)
 	KernelVAOffset    uint64 // Kernel VA offset - add to physical to get kernel VA
@@ -50,9 +49,6 @@ type RuntimeConfig struct {
 	ExceptionStackBottom uint64 // Bottom of exception stack (SP_EL1) - high memory
 	ExceptionStackTop    uint64 // Top of exception stack (SP_EL1) - high memory
 	ExceptionStackSize   uint64 // Exception stack size
-
-	// Goroutine struct copy (for unmapping Cardinal's low memory)
-	G0StructAddr uint64 // High-memory address where g0 struct should be copied
 
 	// Preemption support
 	AsyncPreemptAddr     uint64 // High-memory address of runtime.asyncPreempt function

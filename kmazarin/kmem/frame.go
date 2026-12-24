@@ -127,8 +127,9 @@ func FreeUserFrame(pa uintptr) {
 	BuddyFreeTyped(pa, 0, PageUserHeap)
 }
 
-// runtimeConfigStruct is a local copy of RuntimeConfig to avoid circular imports.
-// Must match the layout in shared/constants/runtime_config.go exactly.
+// runtimeConfigStruct is the view ZeroFrame casts getRuntimeConfig's result to.
+// Its layout does NOT match main.fullConfig, the struct actually returned, so
+// the KernelVAOffset field below reads a different fullConfig field.
 type runtimeConfigStruct struct {
 	Magic                        uint32
 	Version                      uint32
@@ -143,7 +144,7 @@ type runtimeConfigStruct struct {
 	KernelGicBase                uint64
 	TTBR1L0Phys                  uint64
 	TTBR0L0Phys                  uint64
-	StartupParamsAddr            uint64
+	_reservedStartupParamsAddr   uint64 // unused; keeps KernelVAOffset at its offset
 	KernelVAOffset               uint64
 	KernelPTPoolStart            uint64
 	KernelPTPoolEnd              uint64
@@ -157,7 +158,6 @@ type runtimeConfigStruct struct {
 	ExceptionStackBottom         uint64 // Bottom of exception stack
 	ExceptionStackTop            uint64
 	ExceptionStackSize           uint64
-	G0StructAddr                 uint64
 	_reservedAsyncPreempt1       uint64 // Padding (was AsyncPreemptAddr — now unused)
 	_reservedAsyncPreempt2       uint64 // Padding (was ReadyForAsyncPreempt — now unused)
 	_reservedFramebufferPhysAddr uint64 // dead padding; see main.fullConfig
