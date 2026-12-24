@@ -279,7 +279,7 @@ func DecodeMailResp(msg *ipc.UringIPCMsg) any {
 // --- Helper functions ---
 
 // PackCreateCollection builds a CreateCollectionReq.
-// filterArg is the search query for FilterFrom/FilterSubject; ignored for FilterAll/FilterUnread.
+// filterArg is the search query for FilterFrom/FilterSubject; ignored for FilterAll.
 func PackCreateCollection(reqId [16]byte, filterType, sortOrder uint32, filterArg string) CreateCollectionReq {
 	var r CreateCollectionReq
 	r.RequestId = reqId
