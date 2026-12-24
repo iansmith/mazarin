@@ -616,9 +616,8 @@ func (h *syscallHandler) handleProcessNotification(ev ipc.ProcessNotification) {
 	case ipc.NotifyTypeChildExit:
 		h.reaper.AddZombie(int32(ev.ParentPid), int32(ev.Pid), int(ev.ExitStatus))
 		h.wakeWait4OnChildExit(int32(ev.ParentPid))
-		// A read(0) the child had waiting must not take a typed line. It gets
-		// no Reply: the kernel has torn down the caller's delegate state.
-		for range removeStdinReads(int16(ev.Pid)) {
+		// A read(0) the child had waiting must not take a typed line.
+		for range dropStdinReads(int16(ev.Pid)) {
 			sidDecRef(int16(ev.Pid))
 		}
 		// Prompt EOF (MAZ-149): the exited child's FD state — including any

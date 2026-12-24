@@ -81,8 +81,8 @@ func (h *syscallHandler) openFile(sid int16, path string, flags int32, mode uint
 }
 
 // closeEntry gives back what an fd holds: its pipe end, or its pending writes
-// and its fs handle. Every path that drops an entry comes through here. The
-// errno is that of the pending writes; the entry is closed all the same.
+// and its fs handle. Every path that drops an entry comes through here, except
+// the sweep of an exec (closeSwept). The errno is that of the pending writes; the entry is closed all the same.
 func (h *syscallHandler) closeEntry(sid int16, e *fdtable.Entry) int64 {
 	if e.Pipe != nil {
 		e.Pipe.Close()
@@ -108,6 +108,18 @@ func (h *syscallHandler) closeEntry(sid int16, e *fdtable.Entry) int64 {
 		h.fs.Close(e.Handle)
 	}
 	return int64(errToErrno(err))
+}
+
+// closeSwept gives back an entry that exec closes in a child's copy of the
+// parent's table. The parent wrote what is pending, through the same handle. It
+// is sent, but an error stays for the parent.
+func (h *syscallHandler) closeSwept(sid int16, e *fdtable.Entry) {
+	if e.Handle == 0 {
+		h.closeEntry(sid, e)
+		return
+	}
+	h.pending.Flush(e.Inum)
+	h.fs.Close(e.Handle)
 }
 
 // readFile reads from offset off of a regular file.
@@ -227,7 +239,11 @@ func (h *syscallHandler) syncFile(sid int16, e *fdtable.Entry) int64 {
 // have to be sent first, because they may make it longer.
 func (h *syscallHandler) writeBack(sid int16, inum uint32) error {
 	size := int64(-1)
+	readOnly := false // a file of the read-only mount, so nothing has changed
 	_, err := h.cache.FlushAllPagesForInum(sid, inum, func(handle uint32, off int64, page []byte) (int, error) {
+		if readOnly {
+			return 0, nil
+		}
 		if size < 0 {
 			var st [statBufSize]byte
 			if errno, err := h.fs.Fstat(handle, st[:]); err != nil {
@@ -241,6 +257,10 @@ func (h *syscallHandler) writeBack(sid int16, inum uint32) error {
 		done := 0
 		for done < len(page) {
 			n, err := h.fs.Write(handle, off+int64(done), page[done:])
+			if int64(errToErrno(err)) == EROFS {
+				readOnly = true
+				return 0, nil
+			}
 			if err != nil {
 				return done, err
 			}
@@ -251,10 +271,6 @@ func (h *syscallHandler) writeBack(sid int16, inum uint32) error {
 		}
 		return done, nil
 	})
-	if int64(errToErrno(err)) == EROFS {
-		// A file of the read-only mount. Its pages cannot have changed.
-		return nil
-	}
 	return err
 }
 

@@ -105,7 +105,7 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 		// child cannot have run yet.
 		h.evictStaleChildShepherd(reservedPID)
 		maskFDT = h.getOrCreatePendingChildFDT(reservedPID, fdt.Copy)
-		maskFDT.CloseCloexecFDs(func(e *fdtable.Entry) { h.closeEntry(reservedPID, e) })
+		maskFDT.CloseCloexecFDs(func(e *fdtable.Entry) { h.closeSwept(reservedPID, e) })
 	}
 
 	// Compute the child's stdio redirect mask (MAZ-149) pre-SVC: the kernel
@@ -181,7 +181,7 @@ func (h *syscallHandler) sysExecve(req sys.SyscallRequest) {
 			}
 			h.evictStaleChildShepherd(int16(ret))
 			childFDT := h.getOrCreatePendingChildFDT(int16(ret), fdt.Copy)
-			childFDT.CloseCloexecFDs(func(e *fdtable.Entry) { h.closeEntry(int16(ret), e) })
+			childFDT.CloseCloexecFDs(func(e *fdtable.Entry) { h.closeSwept(int16(ret), e) })
 		}
 		// vfork with ret == reservedPID (the normal case): the child's table
 		// was finalized pre-SVC at step 3c — nothing to evict, nothing to

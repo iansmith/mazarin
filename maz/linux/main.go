@@ -136,11 +136,17 @@ func sidDecRef(sid int16) {
 	}
 }
 
-// removeStdinReads takes the waiting read(0) requests of sid out of the queue.
-func removeStdinReads(sid int16) []*readDataResponse {
-	return reqQueue.RemoveWhere(func(rdr *readDataResponse) bool {
+// dropStdinReads answers the waiting read(0) requests of a dead sid with 0 and
+// returns how many there were. The answer reaches nobody, but the kernel keeps
+// the data page of a request until it comes.
+func dropStdinReads(sid int16) int {
+	stale := reqQueue.RemoveWhere(func(rdr *readDataResponse) bool {
 		return rdr.callerSID == sid
 	})
+	for _, rdr := range stale {
+		rdr.req.Reply(0)
+	}
+	return len(stale)
 }
 
 // handleDeathNotification processes a death notification for a shepherd.
@@ -153,15 +159,11 @@ func handleDeathNotification(deadSID int16) {
 	sidStatesMu.Unlock()
 
 	// Drain queued stdin reads for the dead SID. These will never be
-	// fulfilled since the shepherd is gone. Reply with 0 (EOF) and
-	// decrement the refcount for each.
-	staleReads := removeStdinReads(deadSID)
-	for _, rdr := range staleReads {
-		rdr.req.Reply(0) // SyscallReply no-ops the wake for dead threads
-	}
+	// fulfilled since the shepherd is gone. Decrement the refcount for each.
+	staleReads := dropStdinReads(deadSID)
 
 	sidStatesMu.Lock()
-	st.refcount -= int32(len(staleReads)) // paired with sidIncRef in sysRead stdin branch
+	st.refcount -= int32(staleReads) // paired with sidIncRef in sysRead stdin branch
 	refcount := st.refcount
 	drained := refcount <= 1
 	if drained {
@@ -169,8 +171,8 @@ func handleDeathNotification(deadSID int16) {
 	}
 	sidStatesMu.Unlock()
 
-	if len(staleReads) > 0 {
-		fmt.Printf("[linux] drained %d stale stdin reads for SID %d\n", len(staleReads), deadSID)
+	if staleReads > 0 {
+		fmt.Printf("[linux] drained %d stale stdin reads for SID %d\n", staleReads, deadSID)
 	}
 
 	fmt.Printf("[linux] death notification for SID %d, refcount=%d\n", deadSID, refcount)

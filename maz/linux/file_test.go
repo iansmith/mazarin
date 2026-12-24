@@ -280,7 +280,7 @@ func TestDisplacedFilesKeepWrittenData(t *testing.T) {
 	v.write(a, "a")
 	v.write(b, "b")
 	tbl.Dup3(0, 4, 0, func(e *fdtable.Entry) { v.h.closeEntry(testSID, e) })
-	tbl.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeEntry(testSID, e) })
+	tbl.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeSwept(testSID, e) })
 	v.holds("/tmp/a", "a")
 	v.holds("/tmp/b", "b")
 }
@@ -594,7 +594,7 @@ func TestAChildDoesNotTakeTheErrorOfItsParent(t *testing.T) {
 	v, writer, _ := unsent(t)
 	child := v.h.getShepherd(testSID).FDT.Copy()
 	child.Get(3).Cloexec = true
-	child.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeEntry(testSID+2, e) })
+	child.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeSwept(testSID+2, e) })
 	if errno := v.h.syncFile(testSID, writer); errno == EOK {
 		t.Fatal("fsync reports success, and the byte is not in the file")
 	}

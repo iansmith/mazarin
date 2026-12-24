@@ -315,16 +315,19 @@ func (pc *pageCache) FlushAllPagesForInum(sid int16, inum uint32, write func(han
 	// Load-acquire barrier before reading cached pages.
 	_ = atomic.LoadUint32(&pageCacheBarrier)
 
+	// A page that fails does not stop the others: the caller may be about to
+	// drop them all. The first error is returned.
 	var totalFlushed int64
+	var firstErr error
 	for _, e := range snap {
 		pageData := unsafe.Slice((*byte)(unsafe.Pointer(e.VA)), 4096)
 		written, err := write(e.Handle, e.Offset, pageData)
-		if err != nil {
-			return totalFlushed, err
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 		totalFlushed += int64(written)
 	}
-	return totalFlushed, nil
+	return totalFlushed, firstErr
 }
 
 // readFromCachedPages reads data from cached pages into buf, covering

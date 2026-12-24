@@ -190,13 +190,14 @@ func (b *Buffer) Flush(inum uint32) {
 }
 
 // Sync sends the pending bytes of inum, whoever wrote them, for an fsync of
-// handle. The error is about those bytes or about bytes of handle that were
-// dropped earlier.
+// handle. The error is about bytes written through handle: pending ones, which
+// stay for another try, or ones that were dropped earlier.
 func (b *Buffer) Sync(inum, handle uint32) error {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
 	err := s.takeLost(inum, handle)
-	if sendErr := b.send(s, inum); sendErr != nil {
+	r := s.runs[inum]
+	if sendErr := b.send(s, inum); sendErr != nil && r.handle == handle {
 		err = sendErr
 	}
 	return err
