@@ -364,12 +364,6 @@ func testDeviceDiscovery() {
 				serial.SetQueueByteTryFunc(pl011.WriteByteTry)
 				serial.SetTxKickFunc(pl011.TxKick)
 				StoreUartTxDriver(pl011)
-			} else if ns16550, ok := bs.(*uart.NS16550); ok {
-				SetupUartSoftIRQ(ns16550.IRQ())
-				serial.SetQueueByteFunc(ns16550.WriteByte)
-				serial.SetQueueByteTryFunc(ns16550.WriteByteTry)
-				serial.SetTxKickFunc(ns16550.TxKick)
-				StoreUartTxDriver(ns16550)
 			}
 		}
 		// AMD64: register COM1 as UART if no DTB-based UART was found.
