@@ -27,7 +27,7 @@ import (
 	"unsafe"
 )
 
-// SyscallDispatch is defined in abi_stubs_arm64.s as an ABI0 entry point
+// SyscallDispatch is defined in abi_stubs_<arch>.s as an ABI0 entry point
 // that tail-calls syscallDispatchInternal. This is the actual implementation.
 //
 // Called from exception handler - nosplit required because SP may be on a foreign
@@ -39,11 +39,10 @@ func syscallDispatchInternal(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5 uint
 	return ksyscall.DispatchSyscall(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
-// IRQDispatch is defined in abi_stubs_arm64.s as an ABI0 entry point
+// IRQDispatch is defined in abi_stubs_<arch>.s as an ABI0 entry point
 // that tail-calls irqDispatchInternal. This is the actual implementation.
 //
-// Called from exception handler - nosplit required because SP may be on a foreign
-// stack (e.g., clone child stack) where Go's stack check would fail.
+// No assembly calls IRQDispatch.
 //
 //go:nosplit
 //go:noinline
@@ -52,7 +51,8 @@ func irqDispatchInternal(irqNum uint64, framePtr uintptr, elr, spEl0 uint64) (ne
 	return info.NewELR, info.NewSP, info.NewLR, info.DoPreempt
 }
 
-// timerIRQHandlerInternal is called directly from exception handler for timer IRQs
+// timerIRQHandlerInternal is reached through the TimerIRQHandler stub, which only
+// x86_64 assembly calls. ARM64 uses kirq.TimerIRQHandlerAsm.
 //
 //go:nosplit
 //go:noinline
@@ -75,7 +75,8 @@ func timerIRQHandlerInternal(irqNum uint64, framePtr uintptr, elr, spEl0 uint64)
 }
 
 // dumpInstructionPageFaultInternal is the Go wrapper for DumpInstructionPageFaultAsm.
-// Called from the instruction page fault handler to walk and dump the PTE chain.
+// No assembly calls it, and kmem.DumpInstructionPageFault is a no-op on both
+// architectures.
 //
 //go:nosplit
 //go:noinline
@@ -83,7 +84,7 @@ func dumpInstructionPageFaultInternal(faultAddr uint64) {
 	kmem.DumpInstructionPageFault(uintptr(faultAddr))
 }
 
-// HandlePageFaultAsm is defined in abi_stubs_arm64.s as an ABI0 entry point
+// HandlePageFaultAsm is defined in abi_stubs_<arch>.s as an ABI0 entry point
 // that tail-calls handlePageFaultInternal. This is the actual implementation.
 // Returns 1 if the fault was handled successfully, 0 otherwise.
 //
@@ -110,23 +111,16 @@ func handleUserPageFaultInternal(faultAddr, isPermFault uint64) uint64 {
 }
 
 // init runs before main - called after Go runtime is fully initialized
-// Set up exception handlers and enable interrupts
+// Initializes threads, early devices and timer state. Interrupts stay masked.
 func init() {
-	// NOTE: GC percentage will be set in simpleMain() where runtime is fully ready.
-	// Setting here is too early and causes hangs.
-
 	// NOTE: Runtime config is already initialized in runtime_config.go:init()
 	// which runs at package load time, before the Go runtime initializes.
 
 	// NOTE: Syscall table is initialized at package level, before runtime init
-	// NOTE: We set VBAR_EL1 below to point to kmazarin's exception vectors.
-	// This must happen before any interrupts are enabled, but after the runtime
-	// initializes (since syscalls during runtime init don't use kmazarin's handlers yet).
 
-	// CRITICAL: Call GetExceptionVectorBase() to force linker to include exception vector table
-	// Without this, the linker removes ExceptionVectorTable as dead code!
+	// The result is unused; simpleMain calls this again for SetVBAR.
 	vectorAddr := GetExceptionVectorBase()
-	_ = vectorAddr // Will be used later in simpleMain()
+	_ = vectorAddr
 
 	// Initialize thread table - M0 is thread 0
 	// MUST happen before any clone syscalls!
@@ -141,12 +135,12 @@ func init() {
 	ksyscall.RingPushParkCountFn = GetKernelRingPushParkCount
 	ksyscall.HandlerCtxDropsFn = GetSoftIRQHandlerCtxDrops
 
-	// Initialize critical early devices (UART, GIC, Timer, RNG)
+	// Early console, thread table and driver registration
 	EarlyInit()
 
 	// Initialize timer hardware and IRQ handlers.
-	// Timer frequency and tick thresholds are set later during DTB processing
-	// in initTimerFrequency(), which is called before EnableTimerIRQ().
+	// Timer frequency and tick thresholds are set later by initTimerFrequency()
+	// in simpleMain, before EnableTimerIRQ().
 	kirq.InitTimer()
 	kirq.RegisterHandlers()
 	kirq.InitPreemption()
@@ -154,17 +148,10 @@ func init() {
 	// Initialize signal delivery infrastructure (sigreturn trampoline address)
 	InitSignals()
 
-	// NOTE: OLD UART initialization disabled - now using PL011 device driver
-	// kirq.InitUART()
-
-	// Start bottom-half processors for interrupt dispatch
-	// The event poller will check IRQ pending flags and call handlers in safe Go context
+	// Start the status-dump and page-audit goroutines
 	StartBottomHalfProcessors()
 
-	// NOTE: IRQs are NOT enabled yet - GIC must be initialized first (in main)
-	// NOTE: Buddy allocator is now initialized eagerly in InitUnifiedPool()
-	// (Stage 2 of memory overhaul).
-
+	// IRQs stay masked until simpleMain has set up the interrupt controller.
 }
 
 // safeDTBVirtAddr holds the VA of a copy of the FDT, made before the large
@@ -208,7 +195,8 @@ func copyFDTToSafeLocation() {
 	safeDTBVirtAddr = buf.VA
 }
 
-// testRuntimeReadiness runs a comprehensive test suite to verify Go runtime is ready
+// testRuntimeReadiness makes a few allocations and runtime calls to check that
+// the Go runtime works.
 // Returns true if all tests pass, false otherwise
 func testRuntimeReadiness() bool {
 	// Test 1: Memory allocation with make()
@@ -332,7 +320,7 @@ func discoverDevices() {
 	}
 
 	// Initialize kernel time subsystem (reads RTC once, caches for tick-based derivation).
-	// On platforms without an RTC (e.g. AMD64), falls back to uptime mode (base=0).
+	// On platforms without an RTC, falls back to uptime mode (base=0).
 	ktime.Init()
 
 	// Wire up interrupts now that interrupt controller is discovered
@@ -360,7 +348,7 @@ func discoverDevices() {
 // initTimerFrequency discovers the platform timer frequency and sets
 // kirq.SystemTimerFrequency, then computes the kernel tick count
 // (kirq.TimerRearmTicks from TickIntervalMs) and thread preemption
-// quantum (kirq.ThreadPreemptTicks from ThreadPreemptMs).
+// quantum (kirq.ThreadPreemptTicks from PreemptIntervalMs).
 //
 // The frequency comes from ktimer, which ktimer.Init() sets during early boot
 // (CNTFRQ_EL0 on ARM64, PIT calibration on x86_64).
@@ -485,12 +473,13 @@ func simpleMain() {
 
 	kernelBootTick = kirq.ReadCounterValue()
 
-	// Test runtime readiness FIRST (before unmapping Cardinal)
+	// Test runtime readiness FIRST
 	if testRuntimeReadiness() {
 		// NOTE: GOGC is NOT set here — kernel uses Go default (100%).
 		// Userspace programs also get GOGC=100 via their envp in launch.go.
-		// GOMEMLIMIT is set via diplomat envp (64MiB).
-		debug.SetMemoryLimit(64 * 1024 * 1024) // 64MB soft heap cap (matches diplomat envp)
+		// diplomat passes GOMEMLIMIT from kernel_mem_limit (default 24MiB);
+		// this raises the limit.
+		debug.SetMemoryLimit(64 * 1024 * 1024) // 64MB soft heap cap
 	} else {
 		klog.Fatalf("RT NOT READY\n", "[Main] Runtime not ready\n")
 	}
@@ -512,14 +501,12 @@ func simpleMain() {
 	}
 	gpu.SetFramebufferMaxBytes(uint32(kernelCfg.FramebufferMaxMB) * 1024 * 1024)
 
-	// Initialize VirtIO GPU before switching exception vectors. It polls, so it
-	// needs no IRQs; its page faults go to diplomat's handler until SetVBAR.
+	// Initialize VirtIO GPU. It polls, so it needs no IRQs.
 	initVirtIOGPU()
 
-	// CRITICAL: Set VBAR_EL1 to point to kmazarin's exception vector table
-	// Cardinal's VBAR_EL1 points to its own vectors at low memory (0x401xxxxx).
-	// We must update VBAR_EL1 to use kmazarin's vectors at high memory.
-	// This must happen BEFORE any device initialization that might enable interrupts!
+	// Install kmazarin's exception vectors. On ARM64 diplomat already pointed
+	// VBAR_EL1 at this table as it jumped here; on x86_64 the IDT is diplomat's
+	// until this call. It must precede anything that might enable interrupts.
 	vectorAddr := GetExceptionVectorBase()
 	SetVBAR(vectorAddr)
 
@@ -530,8 +517,6 @@ func simpleMain() {
 	// Configure SYSCALL MSRs for userspace (x86_64 only; no-op on ARM64)
 	SetupSyscallMSRs()
 
-	// Discover DTB devices BEFORE unmapping Cardinal
-	// (DTB is at 0x40000000 in Cardinal's memory region)
 	discoverDevices()
 
 	// Discover platform timer frequency and compute tick thresholds.
@@ -554,7 +539,7 @@ func simpleMain() {
 	}
 
 	// Initialize VirtIO network device: PCI discovery + handshake (MAZ-19),
-	// RX pre-posting (MAZ-22), TX buffer (MAZ-20), MSI-X config (MAZ-26).
+	// MSI-X config (MAZ-26). net.elf owns the buffers and arms RX (MAZ-28).
 	// IRQs are enabled below alongside the block wire-up.
 	if !net.Init() {
 		klog.Errf("[Main] VirtIO Net init failed (no device found?)\n")
@@ -575,30 +560,26 @@ func simpleMain() {
 		enableMSIXDeviceIRQ(irq)
 	}
 
-	// Wire up net device IRQ (MAZ-28 step 2 — replaces MAZ-26 deferred-drain
-	// path). The bottom_half's net branch inlines the RX drain (PopUsedNoFree
-	// + CQE push) so SetNetIRQ now caches ISR base, RX engine, and device
-	// pointers in addition to the IRQ number.
+	// Wire up net device IRQ (MAZ-28). The top half drains RX itself, so
+	// SetNetIRQ also takes the ISR base, the engines and the device.
 	if irq := net.GetIRQNum(); irq != 0 {
 		SetNetIRQ(irq, net.GetISRBase(), net.GetRxEnginePtr(), net.GetTxEnginePtr(), net.GetDevicePtr())
 		enableMSIXDeviceIRQ(irq)
 		klog.Logf("[Main] VirtIO Net IRQ wired: IRQ=%d\n", uint64(irq))
 	}
 
-	// CRITICAL: Enable IRQs at CPU AFTER GIC is initialized (matches Cardinal's order)
+	// CRITICAL: Enable IRQs at CPU AFTER GIC is initialized
 	// This unmasks IRQs at the CPU (clears DAIF.I bit)
 	EnableIRQs()
-	// Fix clone threads created during Go runtime init — they have IF=0 in
-	// their saved RFLAGS because they were cloned before EnableIRQs(). Without
-	// this, those threads run without timer interrupts when scheduled, causing
+	// Fix clone threads created during Go runtime init — on x86_64 they have
+	// IF=0 in their saved RFLAGS because they were cloned before EnableIRQs().
+	// Without this, those threads run without timer interrupts when scheduled, causing
 	// the system to freeze if they pick up a non-blocking goroutine.
 	FixCloneThreadIFFlags()
 	EnableTimerIRQ()
 
 	unmapCardinal()
 	DisableTimerIRQ()
-
-	// DEBUG: ReadMemStats disabled - hangs in bare-metal (triggers STW GC)
 
 	// kernelCfg was parsed earlier (before initVirtIOGPU) so the framebuffer cap
 	// is known before the GPU allocates; reuse it here.
@@ -622,19 +603,13 @@ func simpleMain() {
 		ksyscall.SetShepherdMemLimitMB(kernelCfg.GoMemLimitMB)
 	}
 
-	// MAZ-135 context-marshal value-flow self-test (amd64; no-op arm64). Gated by
-	// config; OFF by default. Drives the real savers with synthetic inputs on a
+	// MAZ-135 context-marshal value-flow self-test, gated by config
+	// (ctx_marshal_test). Drives the real savers with synthetic inputs on a
 	// scratch thread and asserts every ThreadContext field is populated. Self-masks
 	// IRQs around the global swaps; only thread 0 runs here.
 	if kernelCfg.CtxMarshalTest {
 		runContextMarshalSelfTest()
 	}
-
-	// MAZ-139: the temporary XMM-nest RED self-test + D2-canary negative test (which
-	// drove the per-exception-frame fix RED→GREEN via timer-handler hooks) are
-	// removed post-GREEN (sign-off (a)). The kept guards are the always-on D2 canary
-	// (exceptions_amd64.s, surfaced by dumpCanaryStats) and the gated context-marshal
-	// value-flow self-test above (TLSG + per-frame vector sourcing).
 
 	// MAZ-108 kmem teardown leak-soak self-test. Gated by config; OFF by
 	// default. Runs before launchEmbeddedFS, so no shepherd threads exist yet
@@ -661,11 +636,6 @@ func simpleMain() {
 		RestoreIRQs(savedDAIF)
 	}
 
-	// NOTE: launchEmbeddedFS() used to run HERE — it was moved below
-	// kernelNetpollEagerInit() (MAZ-136). Do not move it back above the
-	// canary: shepherd syscall traffic must not exist while kernel main
-	// parks in the canary's time.Sleep (see the ORDERING comment there).
-
 	// Reconfigure timer policy from kernel config.
 	// Must happen before EnableTimerIRQ so the first tick uses correct values.
 	// Policy arrives in wall-clock units (ms/Hz); tick counts are derived
@@ -680,8 +650,6 @@ func simpleMain() {
 	// Re-enable IRQs and timer for ongoing scheduling
 	EnableIRQs()
 	EnableTimerIRQ()
-
-	// Timer and IRQs verified working at this point
 
 	// Secondary CPUs: see smpBringUpEnabled in smp.go.
 	if smpBringUpEnabled {
@@ -700,7 +668,8 @@ func simpleMain() {
 		kmem.SetKernelBudgetMB(kernelCfg.KernelBudgetMB)
 	}
 
-	// Suppress serial echo of userspace stdout/stderr if configured.
+	// Silence the kernel runtime's own serial writes (runtime.suppressSerial)
+	// under the same setting that stops the userspace stdio copy.
 	if kernelCfg.SuppressSerialStdioCopy {
 		atomic.StoreUint32(&suppressSerial, 1)
 	}
@@ -718,39 +687,16 @@ func simpleMain() {
 	ksyscall.StartKernelAttrUpdaters()
 	SetupTopHalfTimeUpdate()
 
-	// Eagerly initialize the KERNEL runtime's netpoll (mirrors the userspace
-	// overlay's netpoll_maz_init.go, which does the same for shepherds).
-	// Without this, netpollGenericInit runs at the first kernel timer-heap
-	// insertion — typically bgscavenge's timed sleep under the app-launch
-	// demand-paging burst — so a failure in the kernel's epoll syscall path
-	// kills the boot at an arbitrary later moment (the MAZ-136 "netpoll
-	// family" KERNEL EXIT GROUP, intermittent because the trigger is
-	// memory-pressure timing). Eager init turns kernel netpoll into a
-	// deterministic boot-time canary: if the kernel's magic-fd epoll path
-	// regresses, the boot dies HERE, loudly, every time.
-	//
-	// ORDERING (MAZ-136, the eager-netpoll × shepherd-launch race): the
-	// canary MUST complete before the first shepherd launches. Its
-	// time.Sleep is the one deliberate boot-time park of kernel main —
-	// m0 releases its P for the whole sleep. User-syscall dispatch
-	// (vector 129) borrows the g0/m0 identity for every handler, so an
-	// allocating handler (e.g. SyscallQueryInputDevices' escaping array)
-	// arriving in that window does mallocgc with m0.p == 0 and mcache0
-	// already cleared by procresize → nil-deref inside the allocator ON
-	// the exception stack (!F:0 @mallocgcSmallNoscan, 5/5 KVM, TCG-proven
-	// by stretching this sleep — run 60). TCG never saw it because the
-	// 1 ms sleep finished before fs's first syscalls; KVM (~100×)
-	// interleaved them. Launching shepherds only AFTER the canary returns
-	// closes the window by construction. The general invariant question —
-	// Go malloc in a g0-borrowed dispatch chain whenever m0 is without a
-	// P (GC STW, assist parks) — is tracked separately; do NOT "fix" it
-	// here by reordering back.
+	// Initialize the KERNEL runtime's netpoll now rather than at the first
+	// kernel timer-heap insertion, so a broken kernel epoll path fails at boot
+	// every time (MAZ-136). netpoll_init.go says why it is a direct call: kernel
+	// main must never gopark. Keep it before launchEmbeddedFS, so the canary
+	// passes before any shepherd runs.
 	kernelNetpollEagerInit()
 
 	// Launch the embedded fs shepherd from memory — no disk I/O needed.
 	// fs reads /startup.toml from disk and launches all [[shepherd]]
-	// entries. Must stay AFTER kernelNetpollEagerInit() — see the
-	// ORDERING comment above.
+	// entries. Must stay after kernelNetpollEagerInit().
 	launchEmbeddedFS()
 
 	// Enter the kernel idle loop. Thread 0 (m0/g0) stays alive as a normal
@@ -770,7 +716,7 @@ func main() {
 }
 
 // parseKernelConfig parses the embedded kernel.toml (compiled into the binary).
-// Always succeeds — returns a zero-value config if parsing fails.
+// A parse error is logged, and what was decoded is returned.
 func parseKernelConfig() constants.KernelConfig {
 	var cfg constants.KernelConfig
 	err := toml.Unmarshal(EmbeddedKernelConfig, &cfg)
