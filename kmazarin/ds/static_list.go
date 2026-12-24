@@ -99,10 +99,11 @@ func (l *StaticList[P, E]) ReservedEmpty(index int) bool {
 // slot once more on the way out.
 //
 // The loops store plain integers. `*p = zero` would be shorter, but for an
-// element with a pointer in it the compiler adds garbage collector write
-// barriers, and the kernel calls this on the exception stack, where the
-// current g and P may be another program's. Leaving the barrier out is safe
-// as long as nobody still uses a pointer read out of the old element.
+// element with a pointer in it the compiler adds a garbage collector write
+// barrier. The barrier needs the buffer of the current P, and the kernel also
+// calls this from system call handlers, which run on a borrowed g0: its P can
+// be nil or in the middle of something else. Leaving the barrier out is safe as
+// long as nobody still uses a pointer read out of the old element.
 //
 //go:nosplit
 func (l *StaticList[P, E]) take(i int) P {

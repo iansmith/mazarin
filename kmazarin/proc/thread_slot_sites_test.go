@@ -84,32 +84,27 @@ func TestThreadSlotsAreTakenOnlyFromTheList(t *testing.T) {
 	}
 
 	// ReservedSet clears the slot, and ReservedGet returns the element
-	// before that. A field set in between is lost.
+	// before that. A field set in between is lost, also one that a function
+	// sets through a pointer, so any use of a field counts.
 	for _, name := range takers {
 		var set, firstField ast.Node
 		ast.Inspect(k.funcs[name].Body, func(n ast.Node) bool {
 			if set == nil && n != nil && threadListCall(n, "ReservedSet") {
 				set = n
 			}
-			as, ok := n.(*ast.AssignStmt)
-			if !ok || firstField != nil {
-				return true
-			}
-			for _, l := range as.Lhs {
-				if sel, ok := l.(*ast.SelectorExpr); ok {
-					if x, ok := sel.X.(*ast.Ident); ok && (x.Name == "t" || x.Name == "t0") {
-						firstField = as
-					}
+			if sel, ok := n.(*ast.SelectorExpr); ok && firstField == nil {
+				if x, ok := sel.X.(*ast.Ident); ok && (x.Name == "t" || x.Name == "t0") {
+					firstField = sel
 				}
 			}
 			return true
 		})
 		if firstField == nil {
-			t.Errorf("%s takes a thread slot, but no assignment to a field of t or t0 was found; the check no longer matches the code", name)
+			t.Errorf("%s takes a thread slot, but no use of a field of t or t0 was found; the check no longer matches the code", name)
 			continue
 		}
 		if set != nil && set.Pos() > firstField.Pos() {
-			t.Errorf("%s sets a field of the thread (%s) before ReservedSet clears the slot (%s)",
+			t.Errorf("%s uses a field of the thread (%s) before ReservedSet clears the slot (%s)",
 				name, k.fset.Position(firstField.Pos()), k.fset.Position(set.Pos()))
 		}
 	}
@@ -119,9 +114,9 @@ func TestThreadSlotsAreTakenOnlyFromTheList(t *testing.T) {
 		k.callersOf("SetupForUserspace"), "createCloneExecThreadImpl")
 }
 
-// The clear runs on the exception stack, with interrupts off and with another
-// program's g possibly current. A garbage collector write barrier or a stack
-// growth check there is a crash. The source looks harmless (`*p = zero` is
+// The clear also runs in system call handlers: on the exception stack, with
+// interrupts off and on a borrowed g0. A stack growth check there is a crash,
+// and so can a garbage collector write barrier be. The source looks harmless (`*p = zero` is
 // enough to get a call of runtime.wbZero), so this reads the built ARM64
 // kernel, like the ERET guard test in this package. It looks at the code that
 // comes from static_list.go, in the functions that take a slot as well,
@@ -143,12 +138,17 @@ func TestThreadSlotClearNeedsNoRuntimeHelp(t *testing.T) {
 			t.Errorf("no function %s in %s; the check no longer matches the code", fn, elfPath)
 		}
 	}
-	seen := false
+	// The getters of static_list.go are inlined in the creators, so lines from
+	// that file alone do not show that the clear was looked at.
+	for _, fn := range []string{"Allocate", "ReservedSet"} {
+		if !strings.Contains(text, "])."+fn+"(SB) ") {
+			t.Errorf("no function %s of threadList's type in %s; the check no longer matches the code", fn, elfPath)
+		}
+	}
 	for _, line := range strings.Split(text, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "static_list.go:") {
 			continue
 		}
-		seen = true
 		_, callee, isCall := strings.Cut(line, "CALL ")
 		if !isCall {
 			continue
@@ -161,8 +161,5 @@ func TestThreadSlotClearNeedsNoRuntimeHelp(t *testing.T) {
 		default:
 			t.Errorf("handing out a thread slot calls %s:\n%s", callee, line)
 		}
-	}
-	if !seen {
-		t.Error("no code from static_list.go found; the check no longer matches the code")
 	}
 }

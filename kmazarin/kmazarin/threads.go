@@ -968,12 +968,6 @@ func InitThreads() {
 	excStackBottom = excBottom
 	excStackTop = excTop
 
-	// Initialize all thread DATA to free state (direct access OK during init)
-	for i := 0; i < MaxThreads; i++ {
-		threadListData[i].State = ThreadFree
-		threadListData[i].TID = 0
-	}
-
 	// Acquire thread ID 0 for the kernel's entry thread
 	firstThreadId := AcquireKernelThreadId()
 
