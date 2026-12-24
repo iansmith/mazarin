@@ -237,11 +237,6 @@ func mailImport(mailPath string, tracker *ftiTracker,
 	mlogInfo("[maildb] mailImport: import complete, %d messages stored", state.count)
 	mlogInfo("Storage done: %d items stored", storedCount)
 
-	// Initialise persistent counters. All newly imported messages are unread.
-	if err := initCounters(db, state.count, state.count); err != nil {
-		mlogErrorf("[maildb] WARNING: initCounters failed: %v", err)
-	}
-
 	// Signal that no more fti requests will be enqueued.
 	tracker.close()
 

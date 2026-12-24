@@ -117,8 +117,6 @@ func (c *MailCache) HandleResponse(v any) {
 		c.handleKeyHeaders(&resp)
 	case mailproto.CollectionAdd:
 		c.handleCollectionAdd(&resp)
-	case mailproto.CollectionRemove:
-		c.handleCollectionRemove(&resp)
 	}
 }
 
@@ -168,24 +166,6 @@ func (c *MailCache) handleCollectionAdd(notif *mailproto.CollectionAdd) {
 	}
 	c.collSize++
 	// Entries at or after the insertion point have shifted — evict them.
-	for k := range c.entries {
-		if k >= notif.MsgNum {
-			delete(c.entries, k)
-		}
-	}
-	if c.OnUpdated != nil {
-		c.OnUpdated()
-	}
-}
-
-func (c *MailCache) handleCollectionRemove(notif *mailproto.CollectionRemove) {
-	if notif.CollId != c.collId {
-		return
-	}
-	if c.collSize > 0 {
-		c.collSize--
-	}
-	// Entries at or after the removed position have shifted — evict them.
 	for k := range c.entries {
 		if k >= notif.MsgNum {
 			delete(c.entries, k)

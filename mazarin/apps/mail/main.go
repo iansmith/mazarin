@@ -471,10 +471,6 @@ func handleMailResponse(v any) {
 		handleCreateCollectionResp(&resp)
 	case mailproto.RespBody:
 		handleBodyResp(&resp)
-	case mailproto.RespMarkRead:
-		fmt.Printf("[mail] MarkRead ack: errCode=%d\n", resp.ErrCode)
-	case mailproto.RespMarkDeleted:
-		fmt.Printf("[mail] MarkDeleted ack: errCode=%d newSize=%d\n", resp.ErrCode, resp.NewSize)
 	default:
 		if cache != nil {
 			cache.HandleResponse(v)
