@@ -789,13 +789,10 @@ func MazarinMain() {
 	sys.SetReady(true)
 	sys.StartMemStatsLogger("linux", 0) // default 30s
 
-	// 9. Launch helloworld.maz.
-	mazhost.LaunchMaz(fsClient, "helloworld")
-
-	// 10. Line accumulator goroutine — serial + delegates -> WriteCh.
+	// 9. Line accumulator goroutine — serial + delegates -> WriteCh.
 	go lineAccumulator(serialCh, delegateDataCh, writeCh, notifyCh)
 
-	// 11. ReadChannel watcher — moves input lines from channel to queue.
+	// 10. ReadChannel watcher — moves input lines from channel to queue.
 	lineQueue := queue.New[[]byte]()
 	go func() {
 		for line := range readCh {
@@ -803,7 +800,7 @@ func MazarinMain() {
 		}
 	}()
 
-	// 12. Main goroutine becomes the stdin drainer.
+	// 11. Main goroutine becomes the stdin drainer.
 	// Pairs input lines with outstanding read(0) requests.
 	//
 	// No wakeup is lost: Enqueue adds the item before it signals the queue's
