@@ -27,7 +27,7 @@ import (
 //     kernel, the other processes' threads and this process's runtime threads,
 //     not another worker in the probe.
 //   - A worker that never comes back from a system call made inside the probe
-//     keeps the processor, and then the goroutine that enforces fpDeadline
+//     keeps the processor, and then the goroutine that enforces fpStallLimit
 //     cannot run either: no FAIL line is printed and the boot is red by its
 //     missing [fpregs] and [xfertest] markers. Seen once in a soak of 20
 //     boots: the signal case, a nanosleep that did not return, in a boot
@@ -58,9 +58,28 @@ const (
 	fpSignalBatch   = 10
 	fpSignalSleepNs = 200_000
 	fpSignalFor     = 8 * time.Second
-	// fpDeadline bounds the whole stage.
-	fpDeadline = 30 * time.Second
+	// fpStallLimit is how long the stage waits without any worker finishing a
+	// probe call before it gives up. It is a limit on NO PROGRESS, not on the
+	// whole stage, as in the [bwstress] stage: the syscall case gives up the
+	// processor 2000 times, and each time every other ready thread of the
+	// machine runs first, so its length is set by what else is starting. In
+	// 13 emulated boots with the other programs still loading it took 5 to
+	// 29 s, and a 30 s limit on the stage failed 7 of them, all of which went
+	// on to pass every case. The longest single probe call is one worker's
+	// 500 yields, about a quarter of that.
+	fpStallLimit = 30 * time.Second
 )
+
+// fpProgress counts finished probe calls. testFPRegs watches it.
+var fpProgress atomic.Int64
+
+// fpHold is fpregs.Hold, counted as progress. Every case calls the probe
+// through it.
+func fpHold(want *fpregs.Regs, mode fpregs.Mode, n, arg uintptr) fpregs.Result {
+	r := fpregs.Hold(want, mode, n, arg)
+	fpProgress.Add(1)
+	return r
+}
 
 // fpRaiseArgs holds each signal worker's RaiseArgs, so that they are heap
 // objects (see fpCaseSignal).
@@ -77,13 +96,26 @@ type fpResult struct {
 func testFPRegs() bool {
 	done := make(chan bool, 1)
 	go func() { done <- runFPRegs() }()
-	select {
-	case ok := <-done:
-		return ok
-	case <-time.After(fpDeadline):
-		sys.UartWriteString(fpTag + "FAIL deadline: stage did not finish in " +
-			sys.Itoa(int64(fpDeadline/time.Second)) + " s\n")
-		return false
+
+	last, lastMove := fpProgress.Load(), time.Now()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case ok := <-done:
+			return ok
+		case <-tick.C:
+			if n := fpProgress.Load(); n != last {
+				last, lastMove = n, time.Now()
+				continue
+			}
+			if time.Since(lastMove) < fpStallLimit {
+				continue
+			}
+			sys.UartWriteString(fpTag + "FAIL stall: no probe call finished in " +
+				sys.Itoa(int64(fpStallLimit/time.Second)) + " s (" + sys.Itoa(last) + " finished before)\n")
+			return false
+		}
 	}
 }
 
@@ -140,7 +172,7 @@ func fpSpin(want *fpregs.Regs, d time.Duration) fpResult {
 	var res fpResult
 	start := time.Now()
 	for time.Since(start) < d {
-		r := fpregs.Hold(want, fpregs.Spin, fpSpinSteps, fpSpinTurns)
+		r := fpHold(want, fpregs.Spin, fpSpinSteps, fpSpinTurns)
 		res.calls++
 		res.gaps += uint64(r.Gaps)
 		if r.BadStep != 0 {
@@ -213,12 +245,12 @@ func fpCaseFault() bool {
 		}
 		defer mem.Munmap(base, size)
 		t0 := time.Now()
-		r := fpregs.Hold(want, fpregs.Fault, fpFaultPages, base)
+		r := fpHold(want, fpregs.Fault, fpFaultPages, base)
 		t1 := time.Now()
 		if r.BadStep != 0 {
 			return fpResult{fail: fpDescribe("first touch", want, &r)}
 		}
-		r = fpregs.Hold(want, fpregs.Fault, fpFaultPages, base)
+		r = fpHold(want, fpregs.Fault, fpFaultPages, base)
 		t2 := time.Now()
 		if r.BadStep != 0 {
 			return fpResult{fail: fpDescribe("second touch", want, &r)}
@@ -243,11 +275,11 @@ func fpCaseFault() bool {
 // process, not another worker in the probe (see the limits above).
 func fpCaseSyscall() bool {
 	_, ok := fpRun("syscall", fpWorkers, 0x30, func(_ int, want *fpregs.Regs) fpResult {
-		r := fpregs.Hold(want, fpregs.Syscall, fpGetpidCalls, syscall.SYS_GETPID)
+		r := fpHold(want, fpregs.Syscall, fpGetpidCalls, syscall.SYS_GETPID)
 		if r.BadStep != 0 {
 			return fpResult{fail: fpDescribe("getpid", want, &r)}
 		}
-		r = fpregs.Hold(want, fpregs.Syscall, fpYieldCalls, syscall.SYS_SCHED_YIELD)
+		r = fpHold(want, fpregs.Syscall, fpYieldCalls, syscall.SYS_SCHED_YIELD)
 		if r.BadStep != 0 {
 			return fpResult{fail: fpDescribe("sched_yield", want, &r)}
 		}
@@ -300,7 +332,7 @@ func fpCaseSignal() bool {
 		var res fpResult
 		start := time.Now()
 		for time.Since(start) < fpSignalFor && fpregs.SignalsHandled()-before < fpSignalWant {
-			r := fpregs.Hold(want, fpregs.Raise, fpSignalBatch, uintptr(unsafe.Pointer(args)))
+			r := fpHold(want, fpregs.Raise, fpSignalBatch, uintptr(unsafe.Pointer(args)))
 			res.calls += fpSignalBatch
 			if r.BadStep != 0 {
 				res.fail = fpDescribe("raise", want, &r)
