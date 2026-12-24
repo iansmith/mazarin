@@ -146,10 +146,8 @@ TEXT ·HandleUnhandledExceptionAsm(SB), $0-32
 // TestFrameauditCoversFPStateAtEverySite audits this file.
 //
 TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
-	// Check CurrentThread using R0 (caller-saved) to preserve R20 (callee-saved).
-	// This matters when called directly (JMP from kmazarinYieldImpl) rather than
-	// via SVC exception handler — we must preserve callee-saved regs for the
-	// no-switch return path (yield_restore_return).
+	// Check CurrentThread using R0, so R20 is still untouched on the
+		// no-switch return path (yield_restore_return).
 	MOVD	·CurrentThread(SB), R0
 	CBZ	R0, yield_no_thread
 
@@ -176,9 +174,9 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	// Now use R20 as context pointer
 	MOVD	R0, R20
 
-	// Save callee-saved registers and key registers into ThreadContext.
-	// R0 and R1 are already clobbered (context ptr, offset) — they're caller-saved
-	// so wrong values don't affect the return path. The ERET path loads from the
+	// Save registers into ThreadContext.
+	// R0 and R1 are already clobbered (context ptr, offset); the caller does
+	// not expect them to survive the call. The ERET path loads from the
 	// NEW thread's context, so stale R0/R1 in THIS thread's context is harmless.
 
 	// Save X0-X27 (offsets 0-216)

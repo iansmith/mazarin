@@ -383,9 +383,9 @@ type Thread struct {
 	DelegateBlockSinceTick uint64 // kirq counter when blocking started (0 = not blocked)
 	DelegateBlockSysID     uint16 // sysid.ID being delegated
 
-	// Saved callee-saved registers for clone on AMD64.
-	// The standard Go runtime's clone keeps mp/gp/fn in R13/R9/R12 (callee-saved)
-	// rather than storing them on the child stack (which ARM64 does).
+	// Registers saved for clone on AMD64. The standard Go runtime's clone
+	// keeps mp/gp/fn in R13/R9/R12 across its SYSCALL instruction rather than
+	// storing them on the child stack (which ARM64 does).
 	// These are saved from the exception frame by the syscall handler.
 	SyscallR12 uint64 // fn (entry function pointer)
 	SyscallR13 uint64 // mp (m pointer)
@@ -768,7 +768,7 @@ func GetSyscallSPSR() uint64 {
 }
 
 // setSyscallCloneRegsInternal saves R12/R13/R9 from the exception frame.
-// On AMD64, the standard Go runtime's clone keeps mp/gp/fn in callee-saved
+// On AMD64, the standard Go runtime's clone keeps mp/gp/fn in
 // registers instead of storing them on the child stack (like ARM64 does).
 //
 //go:nosplit
@@ -3864,7 +3864,7 @@ func doContextSwitchImpl(sf *SchedulerFunc, framePtr uintptr, targetIdx int32) *
 	// clone child, preserving only the clone-specific overrides (X0=0, X28=new g,
 	// SP=new stack, SPSR with IRQs enabled). Without this, the child starts with
 	// all registers zeroed except those 5 fields, causing crashes when clone.abi0
-	// child code uses inherited callee-saved registers (e.g., X20 for memclr).
+	// child code uses inherited registers (e.g., X20 for memclr).
 	if newThread != nil && newThread.CloneNeedsParentRegs != 0 && oldThread != nil {
 		// Save the clone-specific overrides that SetupForCloneChild already set
 		childRetVal := newThread.Context.GetReturnValue()    // 0 (child TID)

@@ -660,13 +660,13 @@ syscall_mpok:
 
 syscall_skip_g_setup:
 	// Save ELR (RIP) and SPSR (RFLAGS) for clone
-	MOVQ	128(BP), R13		// RIP from frame (callee-saved scratch)
+	MOVQ	128(BP), R13		// RIP from frame
 	GO_CALL_1_0(·SetSyscallELR, R13)
 
 	MOVQ	144(BP), R13		// RFLAGS from frame
 	GO_CALL_1_0(·SetSyscallSPSR, R13)
 
-	// Save callee-saved registers for clone on AMD64.
+	// Save the registers clone needs on AMD64.
 	// Standard Go runtime's clone keeps mp(R13), gp(R9), fn(R12) in registers
 	// instead of storing on child stack (like ARM64 does).
 	MOVQ	88(BP), R13		// R12 (fn) from frame
@@ -726,7 +726,7 @@ syscall_fsbase_unchanged:
 	CMPQ	AX, $0
 	JLE	syscall_no_switch
 
-	MOVQ	AX, R12			// save target in callee-saved R12
+	MOVQ	AX, R12			// save target in R12
 
 	// Context switch: DoContextSwitch(framePtr, targetPtr) uintptr
 	MOVQ	BP, DI			// frame pointer = GPR frame base (anchored)
@@ -774,7 +774,7 @@ handle_page_fault:
 pf_skip_fsbase_setup:
 
 	// Read CR2 for fault address
-	MOVQ	CR2, R13		// save in callee-saved R13
+	MOVQ	CR2, R13		// save in R13
 
 	GO_CALL_1_1(·HandlePageFaultAsm, R13)
 
@@ -839,7 +839,7 @@ pf_skip_fsbase_setup:
 	MOVB	$'T', AX; OUTB
 	MOVB	$'K', AX; OUTB
 	MOVB	$'=', AX; OUTB
-	MOVQ	152(BP), R12		// faulting RSP (callee-saved)
+	MOVQ	152(BP), R12		// faulting RSP
 	MOVQ	0(R12), R15; CALL pf_print_hex16(SB)
 	MOVW	$0x3F8, DX; MOVB $' ', AX; OUTB
 	MOVQ	8(R12), R15; CALL pf_print_hex16(SB)
@@ -886,7 +886,8 @@ pf_restore_xmm_return:
 
 try_user_pf_handler:
 	// Not handled by kernel — try userspace handler
-	// R13 still has fault address (callee-saved, preserved across GO_CALL)
+	// R13 is still taken to hold the fault address. Go does not promise to
+	// preserve it across HandlePageFaultAsm; this relies on the compiled code.
 	// Compute isPermFault from page fault error code: bit 0 (P) set → protection fault
 	// (page present but wrong permissions), not a missing-page translation fault.
 	MOVQ	120(BP), R12   // error code from exception frame
@@ -901,7 +902,7 @@ try_user_pf_handler:
 	CMPQ	AX, $0
 	JLE	pf_restore_xmm_return	// no switch needed, return normally
 
-	MOVQ	AX, R12			// save target in callee-saved R12
+	MOVQ	AX, R12			// save target in R12
 
 	// Context switch: DoContextSwitch(framePtr, targetPtr) uintptr
 	MOVQ	BP, DI			// frame pointer = GPR frame base (anchored)
@@ -1107,7 +1108,7 @@ pf_cs2:	OUTB
 	MOVB	$'T', AX; OUTB
 	MOVB	$'K', AX; OUTB
 	MOVB	$'=', AX; OUTB
-	MOVQ	152(BP), R12		// R12 = faulting RSP (callee-saved)
+	MOVQ	152(BP), R12		// R12 = faulting RSP
 	MOVQ	0(R12), R15
 	CALL	pf_print_hex16(SB)
 	MOVW	$0x3F8, DX
@@ -1326,7 +1327,7 @@ pf_user_fault:
 	MOVQ	DX, -8(AX)
 	MOVQ	DX, R14
 
-	// Save exception frame pointer and extract fault info into callee-saved regs.
+	// Extract fault info into R13, R12 and BX.
 	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
 	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
 	MOVQ	$14, R13		// excInfo = vector 14 (page fault)
@@ -1337,6 +1338,8 @@ pf_user_fault:
 	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
 	// SP/LR/register values from ThreadContext, causing the Go runtime's
 	// stack traceback to read garbage and throw "unknown caller pc".
+	// Go preserves none of R13, R12 or BX across this call. As compiled it
+	// overwrites BX, so the handler receives a wrong faultPC.
 	GO_CALL_1_0(·SaveContextFromFrame, BP)
 
 	// Call HandleUnhandledExceptionAsm(vector=14, CR2, RIP)
@@ -1771,14 +1774,13 @@ fripF:	OUTB
 	MOVQ	DX, -8(AX)
 	MOVQ	DX, R14
 
-	// Save exception frame pointer and extract fault info into callee-saved regs.
+	// Extract fault info into R13, R12 and BX.
 	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
 	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
 	// MAZ-139 DoD#2: source the vector from THIS level's per-frame slot (not the
 	// global currentVector, which a nested exception in the handler clobbers before
 	// this read). vectorFromFrame reads the slot stashed at dispatch; g0 is set up
-	// above, so the GO_CALL is safe. R13/R12/RBX are callee-saved across the
-	// SaveContextFromFrame call below.
+	// above, so the GO_CALL is safe.
 	GO_CALL_1_1(·vectorFromFrame, BP)	// AX = this level's vector (per-frame)
 	MOVQ	AX, R13			// excInfo = vector number
 	MOVQ	$0, R12			// faultAddr = 0 (no CR2 relevant for non-PF)
@@ -1787,6 +1789,8 @@ fripF:	OUTB
 	// CRITICAL: Save the full exception context to ThreadContext BEFORE calling
 	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
 	// register values from ThreadContext.
+	// Go preserves none of R13, R12 or BX across this call. As compiled it
+	// overwrites BX, so the handler receives a wrong faultPC.
 	GO_CALL_1_0(·SaveContextFromFrame, BP)
 
 	// Call HandleUnhandledExceptionAsm(vector, 0, RIP)

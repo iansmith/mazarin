@@ -12,8 +12,9 @@
 //   arg_regs = registers containing the arguments
 //   Return value (if M=1) is in R0 after the macro completes.
 //
-// IMPORTANT: These macros clobber R0-R17 (caller-saved registers per Go ABI).
-// Preserve any needed values in callee-saved registers (R19-R28) before calling.
+// IMPORTANT: the called Go function may overwrite R0-R17.
+// Go has no callee-saved registers: a value left in R19-R27 across a call
+// survives only if the callee's compiled code happens not to use it.
 // The macros also temporarily modify RSP (restored before return).
 
 // GO_CALL_0_1(fn) - 0 args, 1 return in R0

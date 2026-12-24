@@ -2385,7 +2385,8 @@ el0_not_svc:
 	WORD	$0xaa0a03fc  // mov x28, x10
 skip_g_switch_el0_nsc:
 
-	// Save exception frame pointer and extract fault info into callee-saved regs.
+	// Extract fault info into R19-R22. Go does not promise to preserve them
+	// across SaveContextFromFrame below; this relies on the compiled code.
 	MOVD	RSP, R22                        // R22 = exception frame base
 	MOVD	EXC_FRAME_FAR_ESR+8(RSP), R19  // R19 = ESR (excInfo)
 	MOVD	EXC_FRAME_FAR_ESR(RSP), R20    // R20 = FAR (faultAddr)

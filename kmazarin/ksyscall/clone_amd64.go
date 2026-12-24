@@ -10,7 +10,7 @@ import "mazzy/shared/linuxabi"
 const cloneSETTLS = 0x80000
 
 // SyscallClone implements the clone(2) syscall for AMD64.
-// On AMD64, the standard Go runtime's clone keeps mp/gp/fn in callee-saved
+// On AMD64, the standard Go runtime's clone keeps mp/gp/fn in
 // registers (R13, R9, R12) instead of storing them on the child stack
 // (which ARM64 does). The exception handler saves these registers
 // from the exception frame via SetSyscallCloneRegs.
@@ -28,7 +28,7 @@ func SyscallClone(flags, stack, ptid, ctid, tls, _ uint64) int64 {
 		return -38 // ENOSYS
 	}
 
-	// Get mp/gp/fn from saved callee-saved registers (set by exception handler).
+	// Get mp/gp/fn from the saved registers (set by exception handler).
 	// R12 = fn (entry function pointer)
 	// R13 = mp (m pointer)
 	// R9  = gp (g pointer)
