@@ -169,6 +169,18 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD	·ThreadContextOffset(SB), R1
 	ADD	R1, R0
 
+	// Interrupts off from before the first store until the ERET (which takes
+	// them from the new thread's SPSR) or the no-switch return below. A timer
+	// interrupt that preempts this thread stores the registers it finds in
+	// this same ThreadContext. Taken after the save and before
+	// SaveThread0AndYield masks interrupts itself, it replaced the caller's
+	// resume point with one inside SaveThread0AndYield: the thread then woke
+	// with its deadline already used up and yielded again on every resume,
+	// until nothing else was ready (MAZ-279). R2 is caller-saved and holds the
+	// caller's DAIF until it goes into the saved SPSR.
+	MRS	DAIF, R2
+	MSR	$2, DAIFSet
+
 	// FRAME-SAVE-BEGIN yield-to-ready
 	// Save original R20 BEFORE clobbering it
 	MOVD	R20, ThreadContext_X+160(R0)  // ThreadContext offset 160 = X20
@@ -245,11 +257,11 @@ yield_sp_saved:
 	// Save ELR = LR (return address — where to resume when scheduled back)
 	MOVD	R30, ThreadContext_ELR(R20)
 
-	// SPSR = real DAIF (bits 9:6 — identical layout in DAIF and SPSR_EL1)
-	// OR the real mode M[3:0]: 4 = EL1t, 5 = EL1h. R1 still holds SPSel.
-	MRS	DAIF, R0
+	// SPSR = the caller's DAIF (bits 9:6 — identical layout in DAIF and
+	// SPSR_EL1), read into R2 before interrupts were masked, OR the real mode
+	// M[3:0]: 4 = EL1t, 5 = EL1h. R1 still holds SPSel.
 	ADD	$4, R1, R1
-	ORR	R1, R0, R0
+	ORR	R1, R2, R0
 	MOVD	R0, ThreadContext_SPSR(R20)
 
 	// V0-V31, FPSR, FPCR. R0 is free again.
@@ -463,6 +475,11 @@ yield_restore_return:
 	ADD	R1, R0
 	MOVD	ThreadContext_X+152(R0), R19  // restore original R19
 	MOVD	ThreadContext_X+160(R0), R20  // restore original R20
+	// The caller's interrupt state last: once interrupts are on, a
+	// preemption may overwrite the ThreadContext read above.
+	MOVD	ThreadContext_SPSR(R0), R0
+	AND	$0x3C0, R0
+	MSR	R0, DAIF
 	RET
 
 yield_no_thread:

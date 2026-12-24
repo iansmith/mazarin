@@ -54,8 +54,23 @@ func parseKernelDir(t *testing.T, rel string) *schedSource {
 			if !ok || fd.Body == nil {
 				continue
 			}
-			s.funcs[fd.Name.Name] = fd
-			s.file[fd.Name.Name] = name
+			key := fd.Name.Name
+			if fd.Recv != nil && len(fd.Recv.List) == 1 {
+				typ := fd.Recv.List[0].Type
+				if star, ok := typ.(*ast.StarExpr); ok {
+					typ = star.X
+				}
+				if id, ok := typ.(*ast.Ident); ok {
+					key = id.Name + "." + key
+				}
+			}
+			// The same function in two files is an _arm64/_amd64 pair.
+			// Keep both, so that a rule broken on one architecture shows.
+			if _, dup := s.funcs[key]; dup {
+				key += " (" + name + ")"
+			}
+			s.funcs[key] = fd
+			s.file[key] = name
 		}
 	}
 	if len(s.funcs) == 0 {
@@ -167,19 +182,110 @@ func TestWakeHandshakeHasOneImplementation(t *testing.T) {
 	k := parseKernelDir(t, "kmazarin")
 	requireOnly(t, "store to Thread.PendingWakeKind",
 		keys(k.fieldAccessors("StoreUint32", "PendingWakeKind")),
-		"wakeOrPark", "wakeOrParkHead", "applyParkedWake", "takeOwnWakeSchedLockHeld", "SaveThread0AndYield")
+		"wakeOrParkAt", "applyParkedWake", "takeOwnWakeSchedLockHeld", "SaveThread0AndYield")
 	requireOnly(t, "load of Thread.ContextSaved",
 		keys(k.fieldAccessors("LoadUint32", "ContextSaved")),
-		"wakeOrPark", "wakeOrParkHead")
+		"wakeOrParkAt")
 	requireOnly(t, "call of enqueueReadyPrioritySchedLockHeld",
 		k.callersOf("enqueueReadyPrioritySchedLockHeld"), "readyThreadWithKind")
 	requireOnly(t, "call of RewindToSyscall (a wake's context change)",
 		k.callersOf("RewindToSyscall"), "readyThreadWithKind")
-	// A blocked thread is made Ready by the handshake or not at all. These
-	// three used to set ThreadReady themselves.
-	for _, fn := range []string{"ThreadWakeSleeper", "topHalfGCWakeImpl", "BlockForUringRecv"} {
-		if contains(k.callersOf("enqueueReadySchedLockHeld"), fn) {
-			t.Errorf("%s readies a blocked thread itself (enqueueReadySchedLockHeld); it must go through wakeOrPark", fn)
+	// A blocked thread is made Ready by the handshake or not at all. The
+	// other functions here ready a thread that is new, or that is running and
+	// is being preempted or yields: no wake is involved.
+	requireOnly(t, "assignment of ThreadReady to a thread's State",
+		k.assignersOfState("ThreadReady"),
+		"readyThreadWithKind",       // the handshake
+		"createCloneExecThreadImpl", // a new thread
+		"testRuntimeReadiness",      // a boot check on a Thread of its own
+		// The running thread, preempted or yielding.
+		"SaveThread0AndYield", "checkThreadPreemptionImpl", "boostThread0ForPendingWork", "doContextSwitchImpl")
+}
+
+// assignersOfState returns the functions with an assignment x.State = value.
+func (s *schedSource) assignersOfState(value string) []string {
+	var out []string
+	for name, fd := range s.funcs {
+		found := false
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != len(as.Rhs) {
+				return true
+			}
+			for i, l := range as.Lhs {
+				sel, isSel := l.(*ast.SelectorExpr)
+				id, isID := as.Rhs[i].(*ast.Ident)
+				if isSel && isID && sel.Sel.Name == "State" && id.Name == value {
+					found = true
+				}
+			}
+			return true
+		})
+		if found {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// YieldToReadyThread stores the running thread's registers in its
+// ThreadContext and then blocks it. A timer interrupt that preempts the thread
+// in between stores ITS registers in the same place (checkThreadPreemptionImpl
+// saves before it decides anything), and the thread later resumes inside
+// SaveThread0AndYield with its deadline already used up, where it yields again
+// and again instead of returning to its caller. So interrupts are off from
+// before the first store until the thread has left, or, when there is no
+// thread to switch to, until its registers have been read back.
+func TestYieldSavesItsContextWithInterruptsOff(t *testing.T) {
+	for _, c := range []struct{ file, mask, restore string }{
+		{"abi_stubs_arm64.s", "MSR\t$2, DAIFSet", "MSR\tR0, DAIF"},
+		{"abi_stubs_amd64.s", "CLI", "STI"},
+	} {
+		src, err := os.ReadFile(filepath.Join("..", "kmazarin", c.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, ok := strings.Cut(string(src), "TEXT ·YieldToReadyThread(SB)")
+		if !ok {
+			t.Fatalf("%s: YieldToReadyThread not found", c.file)
+		}
+		if next := strings.Index(body, "\nTEXT "); next >= 0 {
+			body = body[:next]
+		}
+		// The code alone: a comment may name an instruction.
+		var lines []string
+		for _, l := range strings.Split(body, "\n") {
+			l, _, _ = strings.Cut(l, "//")
+			lines = append(lines, strings.TrimSpace(l))
+		}
+		index := func(from int, match func(string) bool) int {
+			for i := from; i < len(lines); i++ {
+				if match(lines[i]) {
+					return i
+				}
+			}
+			return -1
+		}
+		is := func(want string) func(string) bool { return func(l string) bool { return l == want } }
+		uses := func(l string) bool {
+			return strings.Contains(l, "ThreadContext_") || strings.HasPrefix(l, "CTX_GPRS(") || strings.HasPrefix(l, "FP_RESTORE(")
+		}
+		mask, first := index(0, is(c.mask)), index(0, uses)
+		if mask < 0 || first < 0 || mask > first {
+			t.Errorf("%s: YieldToReadyThread uses the ThreadContext (code line %d) before it masks interrupts (%q at %d)", c.file, first, c.mask, mask)
+		}
+		ret := index(0, is("yield_restore_return:"))
+		if ret < 0 {
+			t.Fatalf("%s: no yield_restore_return label", c.file)
+		}
+		restore := index(ret, is(c.restore))
+		if restore < 0 {
+			t.Errorf("%s: the no-switch return does not put the caller's interrupt state back (%q)", c.file, c.restore)
+			continue
+		}
+		if late := index(restore, uses); late >= 0 {
+			t.Errorf("%s: the no-switch return reads the ThreadContext (code line %d) after interrupts are back on (%d)", c.file, late, restore)
 		}
 	}
 }
@@ -271,7 +377,7 @@ func TestBlockPathsShareNextThreadSelection(t *testing.T) {
 		"findNextThreadForBlockSchedLockHeld", "KernelIdleLoop", "ProcessDeadlinesTopHalf")
 	requireOnly(t, "call of WaitForInterrupt from a block path",
 		intersect(k.callersOf("WaitForInterrupt"), []string{
-			"ThreadBlockSleep", "threadBlockFutexImpl", "idleWaitForReadyThread",
+			"ThreadBlockSleep", "threadBlockFutexImpl",
 		}))
 	for _, fn := range []string{"ThreadBlockSleep", "threadBlockFutexImpl"} {
 		if !contains(k.callersOf("waitForNextOrOwnWakeSchedLockHeld"), fn) {

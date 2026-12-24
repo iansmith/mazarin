@@ -198,9 +198,22 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ	·ThreadContextOffset(SB), AX
 	ADDQ	AX, R12			// R12 = &Thread.Context
 
+	// Interrupts off from before the first store until the IRETQ (which
+	// takes IF from the new thread's RFLAGS) or the no-switch return below:
+	// a preemption in between would overwrite this ThreadContext. See the
+	// ARM64 version (MAZ-279).
+	PUSHFQ
+	POPQ	AX
+	CLI
+
 	// FRAME-SAVE-BEGIN yield-to-ready
+	// The caller's RFLAGS, IF as it was before the CLI.
+	// During early boot (before EnableIRQs), IF=0 — forcing IF=1 here would
+	// enable interrupts prematurely after IRETQ, causing spurious interrupt
+	// crashes. After EnableIRQs, IF=1 naturally, so timer preemption works.
+	FST(R12, ThreadContext_RFLAGS, AX)
 	// Save all GPRs to ThreadContext via the shared CTX_GPRS list. AX currently
-	// holds ThreadContextOffset (not the interrupted RAX); storing it to the RAX
+	// holds RFLAGS (not the interrupted RAX); storing it to the RAX
 	// slot is the pre-existing behavior — a voluntary yield does not preserve the
 	// caller's scratch RAX.
 	CTX_GPRS(FST, R12)
@@ -219,14 +232,6 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	// Save RIP = return address (pushed by CALL to us)
 	MOVQ	0(SP), AX
 	FST(R12, ThreadContext_RIP, AX)
-
-	// Save RFLAGS as-is (preserve current IF state).
-	// During early boot (before EnableIRQs), IF=0 — forcing IF=1 here would
-	// enable interrupts prematurely after IRETQ, causing spurious interrupt
-	// crashes. After EnableIRQs, IF=1 naturally, so timer preemption works.
-	PUSHFQ
-	POPQ	AX
-	FST(R12, ThreadContext_RFLAGS, AX)
 
 	// Save RSP (caller's RSP = our SP + 8 for the return address)
 	LEAQ	8(SP), AX
@@ -407,6 +412,13 @@ yield_restore_return:
 	MOVOU	ThreadContext_XMM+208(R12), X13
 	MOVOU	ThreadContext_XMM+224(R12), X14
 	MOVOU	ThreadContext_XMM+240(R12), X15
+	// The caller's interrupt state last: once interrupts are on, a
+	// preemption may overwrite the ThreadContext read above.
+	FLD(R12, ThreadContext_RFLAGS, AX)
+	TESTQ	$0x200, AX		// IF
+	JZ	yield_irqs_stay_off
+	STI
+yield_irqs_stay_off:
 	RET
 
 yield_no_thread:

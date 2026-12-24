@@ -483,16 +483,8 @@ func UringSendKernel(senderSID, targetSID int16, ringIdx uint8, msgKVA uintptr) 
 	var wokenCtx uintptr
 	schedulerLock.Lock()
 
-	if slot.BlockedTID >= 0 {
-		t := (*Thread)(unsafe.Pointer(slot.BlockedPtr))
-		if t != nil && t.State == ThreadBlockedUringRecv {
-			slot.BlockedTID = -1
-			slot.BlockedPtr = 0
-			if wakeOrParkPriority(t, WakeKindRewind) { // MAZ-204
-				wokenCtx = uintptr(unsafe.Pointer(&t.Context))
-			}
-			asm.Dsb()
-		}
+	if t := wakeBlockedReceiverSchedLockHeld(slot); t != nil {
+		wokenCtx = uintptr(unsafe.Pointer(&t.Context))
 	}
 
 	// If the calling thread had previously been blocked and is now succeeding
@@ -506,6 +498,30 @@ func UringSendKernel(senderSID, targetSID int16, ringIdx uint8, msgKVA uintptr) 
 	RestoreIRQs(savedDAIF)
 
 	return 0, wokenCtx
+}
+
+// wakeBlockedReceiverSchedLockHeld wakes the thread that waits for a message
+// on slot, if there is one: its receive call runs again and finds the message.
+// REQUIRES schedulerLock held. Returns the thread if it is Ready now, nil if
+// no thread waited or its wake was parked.
+//
+//go:nosplit
+func wakeBlockedReceiverSchedLockHeld(slot *UringIPCSlot) *Thread {
+	if slot.BlockedTID < 0 {
+		return nil
+	}
+	t := (*Thread)(unsafe.Pointer(slot.BlockedPtr))
+	if t == nil || t.State != ThreadBlockedUringRecv {
+		return nil
+	}
+	slot.BlockedTID = -1
+	slot.BlockedPtr = 0
+	readied := wakeOrParkPriority(t, WakeKindRewind) // MAZ-204
+	asm.Dsb()
+	if !readied {
+		return nil
+	}
+	return t
 }
 
 // wakeBlockedSenderSchedLockHeld wakes a sender parked on slot's blocked-
@@ -634,18 +650,10 @@ func KernelWriteToRingFromIRQ(targetSID int16, msg *ipc.UringIPCMsg) {
 	// Wake blocked receiver if any
 	schedulerLock.Lock()
 
-	if slot.BlockedTID >= 0 {
-		t := (*Thread)(unsafe.Pointer(slot.BlockedPtr))
-		if t != nil && t.State == ThreadBlockedUringRecv {
-			slot.BlockedTID = -1
-			slot.BlockedPtr = 0
-			if wakeOrParkPriority(t, WakeKindRewind) { // MAZ-204
-				// MAZ-135: RecvWithRing is always P-released (entersyscallblock).
-				if fastWakeAllowedForWaiter(t.PReleasedWaiter) {
-					atomic.StoreUint32(&priorityWakePending, 1)
-				}
-			}
-			asm.Dsb()
+	if t := wakeBlockedReceiverSchedLockHeld(slot); t != nil {
+		// MAZ-135: RecvWithRing is always P-released (entersyscallblock).
+		if fastWakeAllowedForWaiter(t.PReleasedWaiter) {
+			atomic.StoreUint32(&priorityWakePending, 1)
 		}
 	}
 

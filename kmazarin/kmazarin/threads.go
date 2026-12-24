@@ -1113,21 +1113,6 @@ func InitDeadlineQueue() {
 	}
 }
 
-// AddDeadline adds a deadline to the queue.
-// Returns false if the queue is not initialized.
-//
-//go:nosplit
-//go:noinline
-func AddDeadline(deadline uint64, tid int16) bool {
-	if deadlineQueue == nil {
-		return false
-	}
-	action := NewWakeThreadAction(ThreadId(tid))
-	td := util.NewTimerDeadline(deadline, action)
-	deadlineQueue.Insert(td)
-	return true
-}
-
 // ProcessDeadlines processes all deadlines that have passed.
 // Wakes up sleeping threads whose deadlines have been reached.
 // Uses the hardware timer counter (CNTVCT_EL0) for accurate timing.
@@ -1544,9 +1529,10 @@ func printEpochStatus() {
 	parkedWakes := atomic.LoadUint64(&parkedWakeApplied)
 	readerDead := atomic.LoadUint64(&readerDeadCount)
 	malformedReq := ksyscall.DelegateMalformedRequests.Load()
-	if readerDead+malformedReq+parkedWakes > 0 {
-		extra += fmt.Sprintf("  maz204: parked=%d reader_dead=%d malformed_req=%d\n",
-			parkedWakes, readerDead, malformedReq)
+	ownWakes := atomic.LoadUint64(&ownWakeTaken)
+	if readerDead+malformedReq+parkedWakes+ownWakes > 0 {
+		extra += fmt.Sprintf("  maz204: parked=%d reader_dead=%d malformed_req=%d own=%d\n",
+			parkedWakes, readerDead, malformedReq, ownWakes)
 	}
 
 	// MAZ-141: priority-wake counters (written from the IRQ-return path).
@@ -1793,6 +1779,15 @@ func SaveThread0AndYield() uint64 {
 		serial.RawUARTPuts("[SCHEDLK-VIOLATION] yield under schedulerLock\r\n")
 	}
 
+	// The caller's request: a deadline to sleep until (KernelBlockSleep) and
+	// the state to block in. Taken here, before any return: left behind by the
+	// m.locks return below, they would be applied to the next plain yield of
+	// whichever kernel thread came first. The assembly has masked interrupts.
+	deadline := thread0PendingDeadline
+	thread0PendingDeadline = 0
+	blockState := pendingYieldBlockState
+	pendingYieldBlockState = 0
+
 	// Check m.locks — do not yield if the Go runtime is in a critical section
 	// (e.g., lock2, mallocgc). Yielding with locks held causes expensive
 	// context switches that prevent forward progress during early boot.
@@ -1824,12 +1819,6 @@ func SaveThread0AndYield() uint64 {
 		return 0
 	}
 
-	// Check if caller requested a deadline-based sleep (KernelBlockSleep).
-	deadline := thread0PendingDeadline
-	thread0PendingDeadline = 0
-	blockState := pendingYieldBlockState
-	pendingYieldBlockState = 0
-
 	if deadline != 0 {
 		// Sleep mode: add deadline and put thread 0 to sleep.
 		// The timer ISR will wake us when the deadline fires.
@@ -1839,7 +1828,9 @@ func SaveThread0AndYield() uint64 {
 		pluckFromAllQueues(t0.TID)
 		// MAZ-204 handshake, MAZ-279: this thread's context IS saved.
 		// YieldToReadyThread stored every register into the ThreadContext
-		// before it called this function, and no other save follows: the
+		// before it called this function, with interrupts masked since before
+		// the first store so that no preemption overwrites them, and no other
+		// save follows: the
 		// assembly ERETs to the next thread without going through
 		// doContextSwitchImpl, the only other place that stores 1. So this
 		// path stores 1 itself. It used to store 0, like the SVC block
@@ -3633,10 +3624,11 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 	t.FutexAddr = futexAddr
 	atomic.StoreUint32(&t.ContextSaved, 0) // MAZ-204
 	blockedQueue.PushNoDuplicate(t.TID)
+	// Remove first, with or without a new deadline: a thread woken by
+	// futex_wake before an earlier timed wait expired still has that entry,
+	// and it would end this wait early.
+	staticDeadlineQueue.Remove(int16(t.TID))
 	if deadline != 0 {
-		// Remove first: a thread woken by futex_wake before an earlier
-		// timed wait expired still has that entry.
-		staticDeadlineQueue.Remove(int16(t.TID))
 		staticDeadlineQueue.Insert(int16(t.TID), deadline)
 	}
 
@@ -3808,11 +3800,9 @@ func ThreadBlockSleep(sf *SchedulerFunc, deadline uint64) uintptr {
 	t.State = ThreadSleeping
 	atomic.StoreUint32(&t.ContextSaved, 0) // MAZ-204
 	sleepingQueue.PushNoDuplicate(t.TID)
+	// Remove any entry an earlier wait left (see threadBlockFutexImpl).
+	staticDeadlineQueue.Remove(int16(t.TID))
 	if deadline != 0 {
-		// Remove any existing deadline for this thread to prevent duplicates.
-		// A thread can accumulate multiple entries if woken by futex before its
-		// previous deadline fires, then calls nanosleep/futex_wait again.
-		staticDeadlineQueue.Remove(int16(t.TID))
 		staticDeadlineQueue.Insert(int16(t.TID), deadline)
 	}
 
@@ -3842,8 +3832,8 @@ func ThreadBlockSleep(sf *SchedulerFunc, deadline uint64) uintptr {
 // NOTE: The only live caller is ksyscall's WakeNetpollThread (via the
 // wakeNetpollThreadForKsyscall linkname shim), reached from syscall context
 // with no scheduler protection held — the DAIF mask + schedulerLock acquired
-// below are required, not defensive. (Deadline wakes no longer route here:
-// WakeThreadAction.Run does its own wake inline.)
+// below are required, not defensive. (Deadline wakes do not come here:
+// processStaticDeadlinesSchedLockHeld wakes the thread itself.)
 //
 //go:nosplit
 func ThreadWakeSleeper(sf *SchedulerFunc, tidParam uintptr) {
@@ -4501,7 +4491,7 @@ func applyParkedWake(t *Thread, kind uint32) {
 //
 // It reports whether t is Ready now (false: the wake is parked).
 //
-// This function and its two variants below are the ONLY code that may decide
+// This function and its variants below are the ONLY code that may decide
 // between applying and parking a wake (MAZ-279). The decision used to be
 // written out by hand at seven wake sites, and two more readied a thread
 // without it; kmazarin/proc's TestWakeHandshakeHasOneImplementation keeps it
@@ -4509,12 +4499,7 @@ func applyParkedWake(t *Thread, kind uint32) {
 //
 //go:nosplit
 func wakeOrPark(t *Thread, kind uint32) bool {
-	if atomic.LoadUint32(&t.ContextSaved) == 0 {
-		atomic.StoreUint32(&t.PendingWakeKind, kind)
-		return false
-	}
-	readyThreadWithKind(t, kind, false)
-	return true
+	return wakeOrParkAt(t, kind, false)
 }
 
 // wakeOrParkHead is wakeOrPark for a thread that should run before the ones
@@ -4522,11 +4507,19 @@ func wakeOrPark(t *Thread, kind uint32) bool {
 //
 //go:nosplit
 func wakeOrParkHead(t *Thread, kind uint32) bool {
+	return wakeOrParkAt(t, kind, true)
+}
+
+// wakeOrParkAt makes the decision for wakeOrPark and its variants, which are
+// the names to call.
+//
+//go:nosplit
+func wakeOrParkAt(t *Thread, kind uint32, head bool) bool {
 	if atomic.LoadUint32(&t.ContextSaved) == 0 {
 		atomic.StoreUint32(&t.PendingWakeKind, kind)
 		return false
 	}
-	readyThreadWithKind(t, kind, true)
+	readyThreadWithKind(t, kind, head)
 	return true
 }
 
