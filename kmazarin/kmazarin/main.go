@@ -150,9 +150,6 @@ func init() {
 	ksyscall.RingPushParkCountFn = GetKernelRingPushParkCount
 	ksyscall.HandlerCtxDropsFn = GetSoftIRQHandlerCtxDrops
 
-	// Initialize soft IRQ subsystem (static allocation, no heap needed)
-	InitSoftIRQ()
-
 	// Initialize channel subsystem for kernel-to-shepherd async messaging
 	InitChannels()
 
@@ -573,7 +570,6 @@ func simpleMain() {
 		// GOMEMLIMIT is set via diplomat envp (64MiB).
 		debug.SetMemoryLimit(64 * 1024 * 1024) // 64MB soft heap cap (matches diplomat envp)
 		InitDeadlineQueue()
-		InitSoftIRQDispatcher()
 	} else {
 		klog.Fatalf("RT NOT READY\n", "[Main] Runtime not ready\n")
 	}

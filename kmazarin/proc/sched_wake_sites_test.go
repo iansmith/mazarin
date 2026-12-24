@@ -356,7 +356,7 @@ func TestThread0YieldMarksItsContextSaved(t *testing.T) {
 	// doContextSwitchImpl. A new name here needs the same argument.
 	blockPaths := []string{
 		"BlockForDelegatedSyscall", "BlockForWaitingIO", "BlockForUringRecv", "UringSendKernel",
-		"BlockForIOUring", "blockAndSwitch", "BlockForDirtyNotify", "ThreadBlockSoftIRQ",
+		"BlockForIOUring", "blockAndSwitch", "BlockForDirtyNotify",
 		"BlockOnSlot", "CloneVforkThread", "threadBlockFutexImpl", "ThreadBlockSleep",
 	}
 	allowed := map[string]bool{"SaveThread0AndYield": true, "doContextSwitchImpl": true, "takeOwnWakeSchedLockHeld": true}
