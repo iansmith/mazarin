@@ -13,7 +13,7 @@ const (
 	SysFreePages       = MazzySyscallBase + 2  // 0x1002 - Free previously allocated pages
 	SysAllocPages      = MazzySyscallBase + 3  // 0x1003 - Allocate pages for userspace
 	SysExit            = MazzySyscallBase + 4  // 0x1004 - Exit program
-	SysReap            = MazzySyscallBase + 5  // 0x1005 - Reap terminated program
+	// slot 5 freed (was SysReap — never implemented)
 	SysDebugPrint      = MazzySyscallBase + 6  // 0x1006 - Debug print arguments
 	SysGetFramebuffer  = MazzySyscallBase + 7  // 0x1007 - Get framebuffer info
 	// slot 8 freed (was SysWaitKernelAsync)
@@ -32,7 +32,7 @@ const (
 	SysUringRecv         = MazzySyscallBase + 21 // 0x1015 - Block until message arrives on own ring
 	SysUringRelease      = MazzySyscallBase + 22 // 0x1016 - Release connection (decrement refcount)
 	SysRegisterSyscallHandler = MazzySyscallBase + 23 // 0x1017 - Register shepherd as handler for a SysID
-	SysDelegatedRecv          = MazzySyscallBase + 24 // 0x1018 - Receive a delegated syscall request
+	// slot 24 freed (was SysDelegatedRecv — handlers now use SysUringRecv)
 	SysSyscallReply           = MazzySyscallBase + 25 // 0x1019 - Reply to a delegated syscall
 	SysUartWrite              = MazzySyscallBase + 26 // 0x101A - Write to UART (non-blocking)
 	// slot 27 freed (was SysUartWriteDirect)

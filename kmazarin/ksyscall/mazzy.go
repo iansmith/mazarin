@@ -17,9 +17,9 @@ var mazzySyscallTable = [74]SyscallHandler{
 	2: SyscallFreePages,       // FreePages = 0x1002
 	3: SyscallAllocPages,      // AllocPages = 0x1003
 	4: SyscallMazzyExit,       // Exit = 0x1004
-	5: nil,                    // Reap = 0x1005 (not yet implemented)
-	6: SyscallDebugPrint,      // DebugPrint = 0x1006
-	7: SyscallGetFramebuffer,  // GetFramebuffer = 0x1007
+	// slot 5 freed (was Reap = 0x1005 — never implemented)
+	6: SyscallDebugPrint,     // DebugPrint = 0x1006
+	7: SyscallGetFramebuffer, // GetFramebuffer = 0x1007
 	// slot 8 freed (was SyscallWaitKernelAsync)
 	9:  SyscallUringSetup,        // UringSetup = 0x1009
 	10: SyscallWaitSoftIRQ,       // WaitSoftIRQ = 0x100A
