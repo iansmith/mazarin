@@ -179,6 +179,10 @@ func runSmokeTests() bool {
 	// Prints its own [chdirtest] PASS/FAIL marker.
 	ok = chdirStages.Run("chdir", limitDelegated, testChdir) && ok
 
+	// --- MAZ-260 stage: what the file system calls answer. Prints one
+	// [filetest] PASS/FAIL line per case.
+	ok = testFiles() && ok
+
 	// --- MAZ-226 stage: FP/SIMD registers survive preemption, page faults,
 	// system calls and signals. Prints its own [fpregs] PASS/FAIL lines. It
 	// runs early so that a hang in a later stage cannot hide it.

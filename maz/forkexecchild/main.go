@@ -1,6 +1,6 @@
 // forkexecchild is the trivial child binary for the MAZ-114 fork+exec+wait4
 // acceptance smoke. It is fork+exec'd by /forkexectest.elf (the parent) and
-// exercised in four scenarios; its only job is to behave like a real Linux
+// exercised in four scenarios, and by xfertest; its only job is to behave like a real Linux
 // child so the parent can observe the round trip via wait4.
 //
 // Built as a FULL ELF (the net.elf / fs.elf shape), NOT a .maz plugin: the
@@ -21,6 +21,11 @@
 //	    child's cwd between clone and execve, so the printed cwd + the fact the
 //	    parent reads it back over the pipe proves the in-child intent took
 //	    effect (DoD item 2).
+//	forkexecchild --write-exit <path> <text>
+//	    write text to a new file and exit 0 without closing it. For
+//	    xfertest's [filetest] stage (MAZ-260), as is the next one.
+//	forkexecchild --wait-size <path>
+//	    wait for a byte on stdin, then exit with the size stat reports.
 //
 // argv parsing is deliberately hand-rolled (no flag package) to keep the child
 // minimal and its syscall surface tiny — every syscall it makes is one the
@@ -61,6 +66,27 @@ func main() {
 			code = parsed
 		}
 		os.Exit(code)
+	}
+
+	if args[1] == "--write-exit" && len(args) == 4 {
+		f, err := os.Create(args[2])
+		if err != nil {
+			os.Exit(68)
+		}
+		if _, err := f.WriteString(args[3]); err != nil {
+			os.Exit(69)
+		}
+		os.Exit(0)
+	}
+	if args[1] == "--wait-size" && len(args) == 3 {
+		if _, err := os.Stdin.Read(make([]byte, 1)); err != nil {
+			os.Exit(70)
+		}
+		fi, err := os.Stat(args[2])
+		if err != nil {
+			os.Exit(71)
+		}
+		os.Exit(int(fi.Size()))
 	}
 
 	// Default stage: exit with the requested status.
