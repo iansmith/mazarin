@@ -5,10 +5,6 @@ import (
 	"mazzy/kmazarin/pci"
 )
 
-// platformInitInterrupts is a no-op on ARM64.
-// PCI INTx interrupts are routed through the GIC; no MSI-X setup needed.
-func platformInitInterrupts() {}
-
 // platformConfigureDeviceIRQ computes the GIC IRQ number for a PCI device's
 // INTx interrupt, and ensures MSI-X is disabled at the PCI capability level
 // so INTx delivery works. UEFI may have enabled MSI-X during boot.

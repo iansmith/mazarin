@@ -18,7 +18,6 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/pci"
 	"mazzy/shared/hid"
-	"sync/atomic"
 	"unsafe"
 )
 
@@ -70,8 +69,6 @@ type VirtIOInputDevice struct {
 	// Pre-allocated event buffers that descriptors point to (DMA-allocated)
 	EventBuffers     *[NumEventBuffers]VirtIOInputEvent
 	EventBuffersPA   uintptr // Physical address of EventBuffers for DMA
-	// Track how many events have been signaled but not yet drained
-	PendingEvents    uint32 // Atomic: incremented by IRQ handler
 }
 
 // Discovered devices (nil if not found)
@@ -117,130 +114,6 @@ func (dev *VirtIOInputDevice) populateEventQueue() {
 //go:nosplit
 func (dev *VirtIOInputDevice) notifyEventQueue() {
 	dev.Notify(dev.EventQueueNotifyOff, 0)
-}
-
-// DrainEvents reads completed events from the used ring into buf.
-// Returns the number of events drained (0 to max).
-// Must be called from Go context (not IRQ context).
-func (dev *VirtIOInputDevice) DrainEvents(buf []hid.HIDEvent, max int) int {
-	vq := &dev.EventQueue
-	count := 0
-
-	// Targeted TLB invalidation for Used ring page + event buffer page.
-	// These have been split into 4KB entries by RemapDMAPageNonCacheable,
-	// so targeted TLBI works (unlike 2MB blocks in QEMU TCG).
-	usedVAPage := virtio.PointerToUintptr(unsafe.Pointer(vq.Used)) &^ 0xFFF
-	kmem.TlbiAndBarrier(usedVAPage)
-	evtVA := virtio.PointerToUintptr(unsafe.Pointer(&dev.EventBuffers[0])) &^ 0xFFF
-	kmem.TlbiAndBarrier(evtVA)
-
-	// Also invalidate D-cache for real hardware
-	usedVA := virtio.PointerToUintptr(unsafe.Pointer(vq.Used))
-	usedSize := uintptr(4) + uintptr(vq.QueueSize)*8 + 2
-	asm.InvalidateDCacheRange(usedVA, usedSize)
-	asm.Dsb()
-	asm.DmaRmb()
-
-	// PA is known from DMA page allocation — no page table walk needed.
-
-	for count < max && virtio.VirtqueueHasUsed(vq) {
-		descIdx, _ := virtio.VirtqueueGetUsed(vq)
-		if descIdx == 0xFFFF {
-			break
-		}
-
-		// Invalidate event buffer cache line before reading DMA data
-		if descIdx < uint32(NumEventBuffers) {
-			evtVA := virtio.PointerToUintptr(unsafe.Pointer(&dev.EventBuffers[descIdx]))
-			asm.InvalidateDCacheRange(evtVA, unsafe.Sizeof(VirtIOInputEvent{}))
-		}
-		asm.DmaRmb()
-
-		// The descriptor index maps to our event buffer
-		// (we submitted buffers 0..N-1 as descriptors 0..N-1)
-		if descIdx < uint32(NumEventBuffers) {
-			evt := &dev.EventBuffers[descIdx]
-			buf[count] = hid.HIDEvent{
-				Type:  evt.Type,
-				Code:  evt.Code,
-				Value: evt.Value,
-			}
-			count++
-		}
-
-		// Re-post this buffer for the device to reuse (PA known from DMA page)
-		eventSize := uint32(unsafe.Sizeof(VirtIOInputEvent{}))
-		bufPhys := uint64(dev.EventBuffersPA) + uint64(descIdx)*uint64(eventSize)
-		newDescIdx := virtio.VirtqueueAddDesc(vq, bufPhys, eventSize, virtio.VIRTQ_DESC_F_WRITE, 0xFFFF)
-		if newDescIdx != 0xFFFF {
-			virtio.VirtqueueAddToAvailable(vq, newDescIdx)
-		}
-	}
-
-	if count > 0 {
-		// Flush available ring changes and notify device
-		availSize := uintptr(4 + vq.QueueSize*2 + 2)
-		asm.CleanDCacheRange(virtio.PointerToUintptr(unsafe.Pointer(vq.Available)), availSize)
-		asm.DmaWmb()
-		dev.notifyEventQueue()
-		atomic.StoreUint32(&dev.PendingEvents, 0)
-	}
-
-	return count
-}
-
-// irqCounter tracks total input IRQs received (for debug/test).
-var irqCounter uint32
-
-// HandleIRQ acknowledges the device interrupt via ISR read.
-// Event draining and console printing are intentionally removed:
-// the nosplit top-half (NonTimerIRQTopHalf) now handles
-// event delivery through per-device softIRQ ring buffers.
-// DrainEvents here would race with the top-half and steal events.
-func (dev *VirtIOInputDevice) HandleIRQ() {
-	if dev.ISRBase != 0 {
-		_ = asm.MmioRead8(dev.ISRBase)
-	}
-	atomic.AddUint32(&irqCounter, 1)
-}
-
-// HasPendingEvents returns true if there are events waiting to be drained.
-//
-//go:nosplit
-func (dev *VirtIOInputDevice) HasPendingEvents() bool {
-	return atomic.LoadUint32(&dev.PendingEvents) > 0 || virtio.VirtqueueHasUsed(&dev.EventQueue)
-}
-
-// irqDeviceTable maps GIC IRQ numbers to devices. No closures needed.
-// Must be large enough for MSI-X SPIs (typically 112+).
-var irqDeviceTable [256]*VirtIOInputDevice
-
-// RegisterIRQDevice associates a GIC IRQ number with a device for dispatch.
-func RegisterIRQDevice(irqNum uint32, dev *VirtIOInputDevice) {
-	if irqNum < 256 {
-		irqDeviceTable[irqNum] = dev
-	}
-}
-
-// DispatchIRQ is the nosplit handler called from the IRQ dispatch table.
-// It looks up the device by IRQ number and calls HandleIRQ (ISR ack only).
-//
-// NOTE: This is NOT the event delivery path. The actual VirtQ drain and
-// CQE writes happen in NonTimerIRQTopHalf (kmazarin/kmazarin/bottom_half.go)
-// which runs on the same IRQ. GICv2.DispatchIRQ / RegisterHandler are not
-// invoked for input IRQs — the assembly handler calls NonTimerIRQTopHalf
-// directly. DrainEvents is intentionally bypassed to prevent races.
-//
-//go:nosplit
-func DispatchIRQ(irqNum uint64) {
-	if irqNum >= 256 {
-		return
-	}
-	dev := irqDeviceTable[irqNum]
-	if dev == nil {
-		return
-	}
-	dev.HandleIRQ()
 }
 
 // readDeviceName reads the device name from device config space.
@@ -375,17 +248,9 @@ func initDevice(dev *VirtIOInputDevice) bool {
 	return true
 }
 
-// PlatformInitInterrupts exports the platform-specific interrupt initialization
-// so other drivers (block, GPU) can ensure the SPI allocator is ready before
-// configuring their own MSI-X. Idempotent — safe to call multiple times.
-func PlatformInitInterrupts() {
-	platformInitInterrupts()
-}
-
 // InitVirtIOInput discovers and initializes all VirtIO Input PCI devices.
 // Should be called during kernel init after PCI ECAM is available.
 func InitVirtIOInput() {
-	platformInitInterrupts()
 	klog.Logf("[VirtIO Input] PCI scan starting\n")
 
 	for bus := uint8(0); bus < 1; bus++ {
@@ -414,7 +279,7 @@ func InitVirtIOInput() {
 				cmd &^= (1 << 10) // Clear Interrupt Disable
 				pci.ConfigWrite32(bus, slot, funcNum, pci.PCI_COMMAND, cmd)
 
-				// Configure interrupts (platform-specific: MSI-X on x86_64, INTx on ARM64/RISC-V)
+				// Configure interrupts (platform-specific: MSI-X on x86_64, INTx on ARM64)
 				irqNum := platformConfigureDeviceIRQ(bus, slot, funcNum)
 
 				dev := &VirtIOInputDevice{

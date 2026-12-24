@@ -18,7 +18,6 @@ const (
 
 // Assembly-implemented I/O port access
 func cmosRead(index uint8) uint8
-func cmosWrite(index uint8, val uint8)
 
 // CMOSRTCDriver implements deviceapi.Discoverable for x86 CMOS RTC
 type CMOSRTCDriver struct{}

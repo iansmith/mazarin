@@ -60,11 +60,6 @@ func submitEpoll(req EpollWorkRequest) uintptr
 //go:linkname setBlockAsyncSlot main.SetBlockAsyncSlot
 func setBlockAsyncSlot(tag uint16, sidecarStatusVA uintptr, sidecarIdx uint8, dataKernelVA uintptr, dataLen uint32, clumpAddr uintptr, userData uint64)
 
-// enableBlockAsyncMode switches the block device top-half to async completion delivery.
-//
-//go:linkname enableBlockAsyncMode main.EnableBlockAsyncMode
-func enableBlockAsyncMode()
-
 // Block IRQ instrumentation counters (read from SVC path, written by top-half).
 
 //go:linkname getBlockIRQCount main.GetBlockIRQCount

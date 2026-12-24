@@ -1862,7 +1862,7 @@ func MapUserFramebufferWithL0(framebufferPA uintptr, framebufferSize uintptr, l0
 	const framebufferVA = 0x00007FFE00000000
 
 	pageSize := uintptr(0x1000)
-	numPages := framebufferSize / pageSize
+	numPages := (framebufferSize + pageSize - 1) / pageSize
 
 	for i := uintptr(0); i < numPages; i++ {
 		va := uintptr(framebufferVA) + i*pageSize

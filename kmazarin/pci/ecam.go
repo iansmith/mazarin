@@ -1,7 +1,5 @@
 package pci
 
-import "mazzy/kmazarin/asm"
-
 // PCI ECAM config-space access and VirtIO capability discovery for the QEMU q35
 // (x86_64) and virt (ARM64) machines. The arch-specific config read/write live in
 // ecam_amd64.go / ecam_arm64.go.
@@ -34,30 +32,12 @@ const (
 	VIRTIO_PCI_CAP_PCI_CFG    = 5 // PCI configuration access
 )
 
-// pciEcamBase is the PCI ECAM base address (arch-specific, see ecam_arm64.go / ecam_amd64.go)
-
 // pciFirstAccess tracks if this is the first PCI config space access (for debugging)
 var pciFirstAccess bool = true
-
-// GetEcamBase returns the PCI ECAM base address for debugging
-func GetEcamBase() uintptr { return pciEcamBase }
 
 // ConfigRead32 and ConfigWrite32 are arch-specific:
 // - ARM64: ECAM MMIO access (ecam_arm64.go)
 // - x86_64: I/O port CF8/CFC access (ecam_amd64.go)
-
-// ConfigRead32Lowmem reads using lowmem ECAM address (for testing)
-//
-//go:nosplit
-func ConfigRead32Lowmem(bus, slot, funcNum, offset uint8) uint32 {
-	pciEcamBaseLow := uintptr(0x3F000000)
-	configAddr := pciEcamBaseLow +
-		uintptr(bus)<<20 +
-		uintptr(slot)<<15 +
-		uintptr(funcNum)<<12 +
-		uintptr(offset&0xFC)
-	return asm.MmioRead(configAddr)
-}
 
 // ReadBAR64 reads a PCI BAR, handling both 32-bit and 64-bit BARs.
 // For 64-bit BARs (type indicator bits [2:1] == 0b10), reads both the low
@@ -110,65 +90,6 @@ func ConfigRead8(bus, slot, funcNum, offset uint8) uint8 {
 	byteOffset := offset & 0x03 // Byte within word
 	word := ConfigRead32(bus, slot, funcNum, wordOffset)
 	return uint8((word >> (byteOffset * 8)) & 0xFF)
-}
-
-// pciFindCapability finds a PCI capability by type
-// Returns the offset of the capability, or 0 if not found
-//
-//go:nosplit
-func pciFindCapability(bus, slot, funcNum uint8, capType uint8) uint8 {
-	// Read capabilities pointer from offset 0x34
-	capPtr := ConfigRead8(bus, slot, funcNum, PCI_CAPABILITIES)
-
-	// If capabilities pointer is 0 or 0xFF, no capabilities
-	if capPtr == 0 || capPtr == 0xFF {
-		return 0
-	}
-
-	// Traverse capability list
-	// Each capability is at least 2 bytes: [type:8][next:8]
-	maxIterations := 32 // Safety limit
-	iterations := 0
-	current := capPtr
-
-	for current != 0 && iterations < maxIterations {
-		// Read capability type (first byte)
-		capTypeRead := ConfigRead8(bus, slot, funcNum, current)
-
-		if capTypeRead == capType {
-			// Found it!
-			return current
-		}
-
-		// Read next pointer (second byte)
-		nextPtr := ConfigRead8(bus, slot, funcNum, current+1)
-
-		// If next is 0, we've reached the end
-		if nextPtr == 0 {
-			break
-		}
-
-		current = nextPtr
-		iterations++
-	}
-
-	return 0 // Not found
-}
-
-// pciReadCapability reads a capability structure
-// Returns the capability type and data
-//
-//go:nosplit
-func pciReadCapability(bus, slot, funcNum, capOffset uint8) (capType uint8, data uint32) {
-	// Read capability type
-	capType = ConfigRead8(bus, slot, funcNum, capOffset)
-
-	// For VirtIO capabilities, read the full 32-bit capability structure
-	// Format: [type:8][next:8][length:8][cfg_type:8]
-	// Then device-specific data follows
-	capData := ConfigRead32(bus, slot, funcNum, capOffset)
-
-	return capType, capData
 }
 
 // VirtIOCapabilityInfo holds information about a VirtIO PCI capability

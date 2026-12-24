@@ -12,9 +12,8 @@ import (
 // - I/O APIC for external interrupt routing
 // - CMOS RTC for wall-clock time (I/O ports 0x70-0x71)
 //
-// Note: x86_64 QEMU uses ACPI (not DTB) for device discovery.
-// The APIC driver uses hardcoded QEMU virt addresses and Probe
-// always returns true.
+// Drivers are matched against the small DTB diplomat builds on x86_64. It has
+// memory and x86,cmos-rtc nodes only, so nothing matches APICDriver.
 var ArchSpecificDrivers = []Discoverable{
 	&apic.APICDriver{},
 	&rtc.CMOSRTCDriver{},

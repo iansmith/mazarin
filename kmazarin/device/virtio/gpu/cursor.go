@@ -21,10 +21,6 @@ const (
 // cursorResourceID is the resource ID used for the initial hardware cursor.
 const cursorResourceID = 2
 
-// cursorImageBGRA holds the 64x64 BGRA cursor image (16384 bytes).
-// Generated from cursorBitmap at init time.
-var cursorImageBGRA [CursorWidth * CursorHeight * 4]byte
-
 // ---- Cursor Registry ----
 // Supports up to MaxCursors registered cursor images. Each has its own
 // GPU resource ID and backing pixel data. The initial built-in cursor
@@ -91,27 +87,27 @@ var cursorBitmap = [CursorHeight][CursorWidth]byte{
 	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 }
 
-// generateCursorImage converts cursorBitmap to BGRA pixel data.
-func generateCursorImage() {
+// generateCursorImage converts cursorBitmap to BGRA pixel data in dst.
+func generateCursorImage(dst *[CursorWidth * CursorHeight * 4]byte) {
 	for y := 0; y < CursorHeight; y++ {
 		for x := 0; x < CursorWidth; x++ {
 			off := (y*CursorWidth + x) * 4
 			switch cursorBitmap[y][x] {
 			case 0: // transparent
-				cursorImageBGRA[off+0] = 0 // B
-				cursorImageBGRA[off+1] = 0 // G
-				cursorImageBGRA[off+2] = 0 // R
-				cursorImageBGRA[off+3] = 0 // A
+				dst[off+0] = 0 // B
+				dst[off+1] = 0 // G
+				dst[off+2] = 0 // R
+				dst[off+3] = 0 // A
 			case 1: // white outline
-				cursorImageBGRA[off+0] = 255 // B
-				cursorImageBGRA[off+1] = 255 // G
-				cursorImageBGRA[off+2] = 255 // R
-				cursorImageBGRA[off+3] = 255 // A
+				dst[off+0] = 255 // B
+				dst[off+1] = 255 // G
+				dst[off+2] = 255 // R
+				dst[off+3] = 255 // A
 			case 2: // black fill
-				cursorImageBGRA[off+0] = 0   // B
-				cursorImageBGRA[off+1] = 0   // G
-				cursorImageBGRA[off+2] = 0   // R
-				cursorImageBGRA[off+3] = 255 // A
+				dst[off+0] = 0   // B
+				dst[off+1] = 0   // G
+				dst[off+2] = 0   // R
+				dst[off+3] = 255 // A
 			}
 		}
 	}
@@ -120,71 +116,21 @@ func generateCursorImage() {
 // Static backing store command buffer for cursor resource.
 var cursorAttachCmdBuf [unsafe.Sizeof(VirtIOGPUResourceAttachBacking{}) + unsafe.Sizeof(VirtIOGPUMemEntry{})]byte
 
-// InitCursor creates the cursor resource, uploads the cursor image, and
-// sends the initial UPDATE_CURSOR command. Must be called after GPU init.
+// InitCursor creates the built-in cursor resource (cursor ID 0), uploads its
+// image, and sends the initial UPDATE_CURSOR command. Must be called after GPU
+// init.
 func InitCursor() bool {
-	generateCursorImage()
+	generateCursorImage(&cursorPixelBufs[0])
 
-	// Step 1: Create 2D resource for cursor (32x32 BGRA with alpha)
-	var createCmd VirtIOGPUResourceCreate2D
-	createCmd.Hdr.Type = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D
-	createCmd.ResourceID = cursorResourceID
-	createCmd.Format = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM
-	createCmd.Width = CursorWidth
-	createCmd.Height = CursorHeight
-
-	var createResp VirtIOGPUCtrlHdr
-	respType := virtioGPUSendCommand(
-		unsafe.Pointer(&createCmd), uint32(unsafe.Sizeof(createCmd)),
-		unsafe.Pointer(&createResp), uint32(unsafe.Sizeof(createResp)))
-	if respType != VIRTIO_GPU_RESP_OK_NODATA {
-		klog.Errf("[VirtIO GPU] ERROR: cursor CREATE_2D failed (0x%04x)\n", respType)
+	lockGPU()
+	ok := registerCursorGPU(0, cursorResourceID, CursorHotX, CursorHotY)
+	unlockGPU()
+	if !ok {
 		return false
 	}
 
-	// Step 2: Attach backing store (the cursorImageBGRA array)
-	// Need physical address of cursor image — use page table walk.
-	cursorImagePA := virtio.VirtqueueGetPhysicalAddr(unsafe.Pointer(&cursorImageBGRA[0]))
-
-	attachCmdSize := uint32(unsafe.Sizeof(VirtIOGPUResourceAttachBacking{}) + unsafe.Sizeof(VirtIOGPUMemEntry{}))
-	attachBuf := unsafe.Pointer(&cursorAttachCmdBuf[0])
-
-	cmdPtr := virtio.CastToPointer[VirtIOGPUResourceAttachBacking](virtio.PointerToUintptr(attachBuf))
-	cmdPtr.Hdr.Type = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING
-	cmdPtr.ResourceID = cursorResourceID
-	cmdPtr.NrEntries = 1
-
-	memEntryPtr := virtio.CastToPointer[VirtIOGPUMemEntry](
-		virtio.PointerToUintptr(attachBuf) + unsafe.Sizeof(VirtIOGPUResourceAttachBacking{}))
-	memEntryPtr.Addr = cursorImagePA
-	memEntryPtr.Len = CursorWidth * CursorHeight * 4
-
-	var attachResp VirtIOGPUCtrlHdr
-	respType = virtioGPUSendCommand(attachBuf, attachCmdSize,
-		unsafe.Pointer(&attachResp), uint32(unsafe.Sizeof(attachResp)))
-	if respType != VIRTIO_GPU_RESP_OK_NODATA {
-		klog.Errf("[VirtIO GPU] ERROR: cursor ATTACH_BACKING failed (0x%04x)\n", respType)
-		return false
-	}
-
-	// Step 3: Transfer cursor image to host
-	var transferCmd VirtIOGPUTransferToHost2D
-	transferCmd.Hdr.Type = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D
-	transferCmd.Rect.Width = CursorWidth
-	transferCmd.Rect.Height = CursorHeight
-	transferCmd.ResourceID = cursorResourceID
-
-	var transferResp VirtIOGPUCtrlHdr
-	respType = virtioGPUSendCommand(
-		unsafe.Pointer(&transferCmd), uint32(unsafe.Sizeof(transferCmd)),
-		unsafe.Pointer(&transferResp), uint32(unsafe.Sizeof(transferResp)))
-	if respType != VIRTIO_GPU_RESP_OK_NODATA {
-		klog.Errf("[VirtIO GPU] ERROR: cursor TRANSFER failed (0x%04x)\n", respType)
-		return false
-	}
-
-	// Step 4: Send UPDATE_CURSOR via cursorq (NOT controlq — QEMU only
-	// processes cursor commands on the dedicated cursor queue).
+	// Send UPDATE_CURSOR via cursorq (NOT controlq — QEMU only processes
+	// cursor commands on the dedicated cursor queue).
 	var updateCmd VirtIOGPUUpdateCursor
 	updateCmd.Hdr.Type = VIRTIO_GPU_CMD_UPDATE_CURSOR
 	updateCmd.Pos.ScanoutID = 0
@@ -205,10 +151,6 @@ func InitCursor() bool {
 		resourceID: cursorResourceID,
 		hotX:       CursorHotX,
 		hotY:       CursorHotY,
-	}
-	// Copy built-in image to slot 0 pixel buffer (for consistency).
-	for i := range cursorImageBGRA {
-		cursorPixelBufs[0][i] = cursorImageBGRA[i]
 	}
 	cursorRegistryCount = 1
 	activeCursorID = 0
@@ -368,11 +310,8 @@ func SetActiveCursor(cursorID int32) bool {
 	// keeping it from submitting through this state mid-rewrite. The masked
 	// poll below is bounded and runs only on the rare cursor-shape change.
 	//
-	// ORDERING: the lock is acquired BEFORE masking. Other gpuLock holders
-	// now hold it preemptible (IRQs on), so spinning on the lock with IRQs
-	// masked would hang forever if the holder was preempted — the MAZ-146
-	// hazard class. Lock first (preemptible spin), mask after; restore
-	// before release (LIFO).
+	// ORDERING: lock first, then mask; restore before release (LIFO). The
+	// syscall that calls this already runs with IRQs masked (see lockGPU).
 	//
 	// SMP CAVEAT (MAZ-142): masking DAIF silences only THIS core. The sync
 	// holds today because the machine runs one CPU and the tablet SPI is

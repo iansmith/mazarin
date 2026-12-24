@@ -48,7 +48,7 @@ TEXT ·EnableIRQsAndWait(SB), NOSPLIT|NOFRAME, $0-0
 	// after the interrupt handler returns via ERET. ERET is a context sync
 	// event (ISB-like) but does NOT imply a data barrier. This DMB ensures
 	// the device's DMA writes are ordered before any subsequent loads
-	// (e.g., reading the used ring in DoBlockIOComplete).
+	// (e.g., reading a used ring).
 	// On TCG this is harmless (single-threaded, trivially consistent).
 	DMB	$3
 	MSR	$2, DAIFSet	// re-disable IRQs

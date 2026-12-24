@@ -8,8 +8,6 @@
 // PCI transport operations to these methods, keeping only device-specific
 // logic (e.g., block request types, GPU command encoding) in their own package.
 //
-// Per-arch interrupt configuration is in pci_device_{arm64,amd64,riscv64}.go.
-//
 // Reference: VirtIO Specification 1.2, sections 2 and 4.1.
 
 package virtio
@@ -19,7 +17,6 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/pci"
 	"mazzy/shared/constants"
-	"unsafe"
 )
 
 // PCIDevice holds the shared PCI transport state for any VirtIO device.
@@ -42,7 +39,7 @@ type PCIDevice struct {
 
 	// Interrupt state
 	LogicalIRQ  uint32 // Platform-independent (e.g., BlockVirtualIRQ=201)
-	HardwareIRQ uint32 // Platform-specific (GIC SPI, LAPIC vector, PLIC source)
+	HardwareIRQ uint32 // Platform-specific (GIC SPI, LAPIC vector)
 }
 
 // FindAndMapBARs discovers VirtIO capabilities and maps the relevant BARs.
@@ -155,9 +152,8 @@ func (d *PCIDevice) Handshake(acceptedFeaturesLow, acceptedFeaturesHigh uint32) 
 }
 
 // EnableQueue writes an already-initialized VirtQueue's addresses to the device
-// and enables it. Works with both heap-allocated queues (VirtqueueInit, where
-// PAs are computed via VirtqueueGetPhysicalAddr) and DMA-page queues
-// (VirtqueueInitOnDMAPage, where PAs are stored in DescPA/AvailPA/UsedPA).
+// and enables it. The queue must have been set up by VirtqueueInitOnDMAPage,
+// which stores its physical addresses in DescPA/AvailPA/UsedPA.
 //
 // Returns the queue's notify offset and true on success, or (0, false) on failure.
 //
@@ -177,24 +173,13 @@ func (d *PCIDevice) EnableQueue(qIdx uint16, vq *VirtQueue, msixVec uint16) (not
 	// Write our queue size
 	asm.MmioWrite16(base+CfgQueueSize, vq.QueueSize)
 
-	// Get physical addresses. DMA-page queues have DescPA set;
-	// heap-allocated queues have DescPA=0 and need VA→PA conversion.
-	descPA := vq.DescPA
-	availPA := vq.AvailPA
-	usedPA := vq.UsedPA
-	if descPA == 0 {
-		descPA = VirtqueueGetPhysicalAddr(vq.DescTable)
-		availPA = VirtqueueGetPhysicalAddr(unsafe.Pointer(vq.Available))
-		usedPA = VirtqueueGetPhysicalAddr(unsafe.Pointer(vq.Used))
-	}
-
 	// Write queue addresses
-	asm.MmioWrite32(base+CfgQueueDescLow, uint32(descPA))
-	asm.MmioWrite32(base+CfgQueueDescHigh, uint32(descPA>>32))
-	asm.MmioWrite32(base+CfgQueueAvailLow, uint32(availPA))
-	asm.MmioWrite32(base+CfgQueueAvailHigh, uint32(availPA>>32))
-	asm.MmioWrite32(base+CfgQueueUsedLow, uint32(usedPA))
-	asm.MmioWrite32(base+CfgQueueUsedHigh, uint32(usedPA>>32))
+	asm.MmioWrite32(base+CfgQueueDescLow, uint32(vq.DescPA))
+	asm.MmioWrite32(base+CfgQueueDescHigh, uint32(vq.DescPA>>32))
+	asm.MmioWrite32(base+CfgQueueAvailLow, uint32(vq.AvailPA))
+	asm.MmioWrite32(base+CfgQueueAvailHigh, uint32(vq.AvailPA>>32))
+	asm.MmioWrite32(base+CfgQueueUsedLow, uint32(vq.UsedPA))
+	asm.MmioWrite32(base+CfgQueueUsedHigh, uint32(vq.UsedPA>>32))
 
 	// Read queue_notify_off for this queue
 	notifyOff = asm.MmioRead16(base + CfgQueueNotifyOff)
@@ -326,19 +311,3 @@ func (d *PCIDevice) ReadDeviceConfig64(offset uintptr) uint64 {
 	high := asm.MmioRead32(d.DeviceConfigBase + offset + 4)
 	return uint64(low) | (uint64(high) << 32)
 }
-
-// ReadISRStatus reads and clears the ISR status register.
-// Used by INTx interrupt handlers to acknowledge the interrupt.
-//
-//go:nosplit
-func (d *PCIDevice) ReadISRStatus() uint8 {
-	if d.ISRBase == 0 {
-		return 0
-	}
-	return asm.MmioRead8(d.ISRBase)
-}
-
-// LogDevice is a no-op retained for API compatibility.
-func (d *PCIDevice) LogDevice(tag string) {
-}
-

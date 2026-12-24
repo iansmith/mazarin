@@ -34,13 +34,6 @@ type VirtIONetDevice struct {
 	RxEng virtio.Engine // virtqueue 0
 	TxEng virtio.Engine // virtqueue 1
 
-	// Sidecars is the pool of Device-nGnRnE slots for per-packet
-	// VirtIONetHdr headers. Kept for future use (a TX path that builds
-	// the header on the kernel side rather than in userspace would
-	// rent one of these per send); currently unused — net.elf prepends
-	// the virtio_net_hdr inline at the start of each TX frame.
-	Sidecars virtio.SidecarPool
-
 	// Device configuration (populated by virtioNetReadConfig).
 	HWAddr            [6]uint8
 	Status            uint16

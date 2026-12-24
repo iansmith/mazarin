@@ -6,9 +6,8 @@
 // and provides nosplit-safe methods for use in boot and IRQ contexts.
 //
 // Designed for composition: the caller builds a DescChain, calls Submit,
-// then Notify. Completion is via HasUsed + PopUsed (polling) or IOComplete
-// atomic flag (interrupt-driven). The Engine does NOT own the I/O wait loop
-// — that stays in device-specific code (e.g., WFI in ksyscall/blockio.go).
+// then Notify. Completion is via HasUsed + PopUsed. The Engine does NOT own
+// any I/O wait loop — that stays in device-specific code.
 
 package virtio
 
@@ -52,7 +51,6 @@ type Engine struct {
 	Dev        *PCIDevice // Back-pointer to PCI transport
 	QueueIndex uint16     // Queue index on the device
 	NotifyOff  uint16     // Per-queue notify offset
-	IOComplete uint32     // Atomic: set to 1 by IRQ top-half
 }
 
 // Init initializes the Engine: sets up the virtqueue on a DMA page, writes
@@ -179,11 +177,4 @@ func (e *Engine) PopUsedNoFree() CompletionInfo {
 		Tag:     IOTag(descIdx),
 		UsedLen: usedLen,
 	}
-}
-
-// InFlight returns the number of in-flight descriptor slots.
-//
-//go:nosplit
-func (e *Engine) InFlight() int {
-	return int(e.VQ.QueueSize - e.VQ.NumFree)
 }

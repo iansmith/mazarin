@@ -144,8 +144,7 @@ type VirtIOGPUDevice struct {
 	Framebuffer           unsafe.Pointer   // Framebuffer memory
 	FramebufferSize       uint32           // Framebuffer size in bytes
 	Width                 uint32           // Display width in pixels
-	Height                uint32           // Display height in pixels (visible area)
-	ResourceHeight        uint32           // Total resource height (may be > Height for scrolling)
+	Height                uint32           // Display height in pixels
 	Pitch                 uint32           // Bytes per row
 }
 
@@ -168,7 +167,7 @@ func SetFramebufferMaxBytes(n uint32) {
 	}
 }
 
-// Static buffer for attach backing command (small, avoids kmalloc)
+// Static buffer for attach backing command
 var virtioGPUAttachCmdBuf [unsafe.Sizeof(VirtIOGPUResourceAttachBacking{}) + unsafe.Sizeof(VirtIOGPUMemEntry{})]byte
 
 // findVirtIOGPU finds the VirtIO GPU PCI device.
@@ -236,15 +235,13 @@ func virtioGPUInit() bool {
 		return false
 	}
 
-	// Initialize control queue (heap-allocated, uses VirtqueueInit)
-	queueSize := uint16(64)
-	if !virtio.VirtqueueInit(&dev.ControlQueue, queueSize) {
-		klog.Errf("[VirtIO GPU] ERROR: Failed to init control queue\n")
+	// Control queue (queue 0) on its own DMA page.
+	controlDmaPA, controlDmaVA := kmem.AllocDMAPageMapped()
+	if controlDmaPA == 0 {
+		klog.Errf("[VirtIO GPU] ERROR: Failed to alloc control queue DMA page\n")
 		return false
 	}
-
-	// Enable control queue on the device (EnableQueue handles heap PAs)
-	notifyOff, ok := dev.EnableQueue(0, &dev.ControlQueue, virtio.MSIXNoVector)
+	notifyOff, ok := dev.SetupQueue(0, &dev.ControlQueue, 64, controlDmaPA, controlDmaVA, 0, virtio.MSIXNoVector)
 	if !ok {
 		klog.Errf("[VirtIO GPU] ERROR: Failed to setup control queue\n")
 		return false
@@ -296,7 +293,8 @@ var (
 
 // reclaimFlushCompletions frees control-queue used-ring entries left behind
 // by previous fire-and-forget flushes. Returns true when none remain.
-// REQUIRES gpuLock held. Runs with IRQs enabled — the whole point of MAZ-173.
+// REQUIRES gpuLock held. Does not mask IRQs itself (MAZ-173); in a syscall
+// they are already masked.
 //
 // It must run before anything reuses the static flush buffers above, and
 // before any response-checked command (virtioGPUSendCommand) pops the used
@@ -472,21 +470,19 @@ func virtioGPUGetDisplayInfo() (uint32, uint32, bool) {
 
 // virtioGPUSetupFramebuffer sets up the framebuffer using VirtIO GPU.
 // displayWidth/displayHeight: the visible display dimensions
-// resourceHeight: total height of the GPU resource (>= displayHeight for scrolling)
 // Returns true on success, false on failure
-func virtioGPUSetupFramebuffer(displayWidth, displayHeight, resourceHeight uint32) bool {
-	// Resource can be taller than display to enable hardware scrolling. Compute in
-	// 64-bit so a buggy hypervisor reporting absurd dimensions cannot wrap uint32
-	// and slip past the cap; framebufferMaxBytes is uint32, so once the value is
-	// within the cap it fits uint32.
-	fbSize64 := uint64(displayWidth) * uint64(resourceHeight) * 4 // 4 bytes per pixel (BGRA8888)
+func virtioGPUSetupFramebuffer(displayWidth, displayHeight uint32) bool {
+	// Compute in 64-bit so a buggy hypervisor reporting absurd dimensions cannot
+	// wrap uint32 and slip past the cap; framebufferMaxBytes is uint32, so once
+	// the value is within the cap it fits uint32.
+	fbSize64 := uint64(displayWidth) * uint64(displayHeight) * 4 // 4 bytes per pixel (BGRA8888)
 
 	if fbSize64 > uint64(framebufferMaxBytes) {
 		// Single source of truth for the cap is the kernel TOML framebuffer_max_mb
 		// (see SetFramebufferMaxBytes). Panic rather than silently over-allocate.
 		klog.Fatalf("FB too big",
-			"[VirtIO GPU] framebuffer %dx%d = %d bytes (incl. 2x scroll height) exceeds framebuffer_max_mb cap of %d bytes\n",
-			displayWidth, resourceHeight, fbSize64, framebufferMaxBytes)
+			"[VirtIO GPU] framebuffer %dx%d = %d bytes exceeds framebuffer_max_mb cap of %d bytes\n",
+			displayWidth, displayHeight, fbSize64, framebufferMaxBytes)
 	}
 	fbSize := uint32(fbSize64)
 
@@ -509,16 +505,15 @@ func virtioGPUSetupFramebuffer(displayWidth, displayHeight, resourceHeight uint3
 	virtioGPUDevice.FramebufferSize = fbSize
 	virtioGPUDevice.Width = displayWidth
 	virtioGPUDevice.Height = displayHeight
-	virtioGPUDevice.ResourceHeight = resourceHeight
 	virtioGPUDevice.Pitch = displayWidth * 4
 
-	// Step 1: Create 2D resource (may be taller than display for scrolling)
+	// Step 1: Create 2D resource
 	var createCmd VirtIOGPUResourceCreate2D
 	createCmd.Hdr.Type = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D
 	createCmd.ResourceID = virtioGPUDevice.ResourceID
 	createCmd.Format = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM
 	createCmd.Width = displayWidth
-	createCmd.Height = resourceHeight
+	createCmd.Height = displayHeight
 
 	var createResp VirtIOGPUCtrlHdr
 
@@ -550,7 +545,7 @@ func virtioGPUSetupFramebuffer(displayWidth, displayHeight, resourceHeight uint3
 		return false
 	}
 
-	// Step 3: Set scanout (display the top displayHeight pixels of the resource)
+	// Step 3: Set scanout
 	var scanoutCmd VirtIOGPUSetScanout
 	scanoutCmd.Hdr.Type = VIRTIO_GPU_CMD_SET_SCANOUT
 	scanoutCmd.Rect.Width = displayWidth
@@ -602,27 +597,6 @@ func virtioGPUTransferToHost(x, y, width, height uint32) {
 	}
 }
 
-// virtioGPUSetScanoutOffset changes the visible region of the framebuffer.
-// This enables hardware-accelerated scrolling by changing which portion of a
-// larger backing buffer is displayed, rather than copying pixels.
-// yOffset: vertical offset in pixels from the top of the resource
-//
-//go:nosplit
-func virtioGPUSetScanoutOffset(yOffset uint32) bool {
-	var scanoutCmd VirtIOGPUSetScanout
-	scanoutCmd.Hdr.Type = VIRTIO_GPU_CMD_SET_SCANOUT
-	scanoutCmd.Rect.X = 0
-	scanoutCmd.Rect.Y = yOffset
-	scanoutCmd.Rect.Width = virtioGPUDevice.Width
-	scanoutCmd.Rect.Height = virtioGPUDevice.Height
-	scanoutCmd.ScanoutID = 0
-	scanoutCmd.ResourceID = virtioGPUDevice.ResourceID
-
-	var scanoutResp VirtIOGPUCtrlHdr
-	respType := virtioGPUSendCommand(unsafe.Pointer(&scanoutCmd), uint32(unsafe.Sizeof(scanoutCmd)), unsafe.Pointer(&scanoutResp), uint32(unsafe.Sizeof(scanoutResp)))
-	return respType == VIRTIO_GPU_RESP_OK_NODATA
-}
-
 // virtioGPUFlush flushes a region of the framebuffer to the display
 // This must be called after virtioGPUTransferToHost to make changes visible
 //
@@ -650,9 +624,9 @@ func virtioGPUFlush(x, y, width, height uint32) {
 
 // virtioGPUTransferAndFlush batches TRANSFER_TO_HOST_2D + RESOURCE_FLUSH
 // into a single virtqueue submission. Both descriptor chains are added to the
-// available ring before notifying the device, and we poll once for both
-// completions. This eliminates one notify + poll round-trip compared to
-// calling virtioGPUTransferToHost + virtioGPUFlush separately.
+// available ring before one notify, and the function returns without waiting
+// (MAZ-173): the completions are reclaimed at the next control-queue
+// submission.
 //
 //go:nosplit
 func virtioGPUTransferAndFlush(x, y, width, height uint32) {
@@ -733,7 +707,7 @@ func virtioGPUTransferAndFlush(x, y, width, height uint32) {
 	fCmdPtr.Flags |= virtio.VIRTQ_DESC_F_NEXT
 	fCmdPtr.Next = fRespIdx
 
-	// --- Add both chains to available ring, one notify, poll for both ---
+	// --- Add both chains to available ring, one notify ---
 	virtio.VirtqueueAddToAvailable(vq, tCmdIdx)
 	virtio.VirtqueueAddToAvailable(vq, fCmdIdx)
 

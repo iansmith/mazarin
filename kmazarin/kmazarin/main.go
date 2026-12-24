@@ -313,11 +313,10 @@ func EnableTimerIRQ() {
 	enableTimerAtController()
 }
 
-// testDeviceDiscovery tests the DTB-based device discovery system
-// This is a temporary test function to verify DTB parsing and device matching
-func testDeviceDiscovery() {
-	// NOTE: Drivers are already registered in EarlyInit()
-
+// discoverDevices initializes the devices named in the DTB, starts kernel time
+// from the clock and wires the device interrupts. EarlyInit registered the
+// drivers.
+func discoverDevices() {
 	// Use safe FDT copy if available (protects against framebuffer overwrite),
 	// otherwise fall back to the original location.
 	var dtbAddr uintptr
@@ -330,13 +329,10 @@ func testDeviceDiscovery() {
 		}
 		dtbAddr = dtbVirtAddr(dtbPhysAddr)
 	}
-	// Register all device drivers BEFORE discovering devices
-	device.RegisterAllDrivers()
-
 	// Parse DTB and discover devices
 	err := device.InitFromDTB(dtbAddr)
 	if err != nil {
-		klog.Fatalf("DTB PARSE FAIL\n", "[DeviceTest] DTB parse error: %v\n", err)
+		klog.Fatalf("DTB PARSE FAIL\n", "[Devices] DTB parse error: %v\n", err)
 		return
 	}
 
@@ -346,7 +342,7 @@ func testDeviceDiscovery() {
 
 	// Wire up interrupts now that interrupt controller is discovered
 	if err := device.WireInterrupts(); err != nil {
-		klog.Fatalf("WIRE IRQ FAIL\n", "[DeviceTest] ERROR wiring interrupts: %v\n", err)
+		klog.Fatalf("WIRE IRQ FAIL\n", "[Devices] ERROR wiring interrupts: %v\n", err)
 	} else {
 		// Set up UART soft IRQ hook for userspace serial RX, and
 		// register the interrupt-driven TX path (QueueByte → txBuf → top-half drain).
@@ -444,10 +440,8 @@ func initVirtIOInputDevices() {
 		}
 
 		// Wire hardware interrupt controller for real IRQs.
-		// ARM64 uses PCI INTx (GIC SPIs 35-38),
-		// AMD64 uses MSI-X (LAPIC vectors). On AMD64, MSI-X bypasses the IOAPIC
-		// entirely — the device writes directly to the LAPIC, so we only need
-		// to register a no-op handler with kirq (in case DispatchIRQ is called).
+		// ARM64 uses PCI INTx (GIC SPIs 35-38). AMD64 uses MSI-X, which
+		// writes directly to the LAPIC, so enableDeviceIRQ does nothing there.
 		enableDeviceIRQ(irqNum, dev.ISRBase)
 	}
 
@@ -474,7 +468,7 @@ func initVirtIOInputDevices() {
 		evtBufPA := dev.EventBuffersPA
 		initAvailIdx := vq.Available.Idx
 		SetTopHalfDev(dev.IRQNum, usedVA, evtBufVA, availVA, descVA,
-			notifyAddr, evtBufPA, dev.ISRBase, vq.QueueSize, initAvailIdx, devType, &vq.LastUsedIdx)
+			notifyAddr, evtBufPA, dev.ISRBase, vq.QueueSize, initAvailIdx, devType)
 	}
 
 }
@@ -523,11 +517,8 @@ func simpleMain() {
 	}
 	gpu.SetFramebufferMaxBytes(uint32(kernelCfg.FramebufferMaxMB) * 1024 * 1024)
 
-	// Initialize VirtIO GPU BEFORE switching exception vectors.
-	// On x86_64, kmazarin's HandlePageFault uses ARM64 PTE format and can't
-	// handle demand paging. By doing GPU init here, heap allocations in
-	// VirtqueueInit trigger diplomat's page fault handler instead.
-	// On ARM64, this is also safe — GPU init uses polling (no IRQs needed).
+	// Initialize VirtIO GPU before switching exception vectors. It polls, so it
+	// needs no IRQs; its page faults go to diplomat's handler until SetVBAR.
 	initVirtIOGPU()
 
 	// CRITICAL: Set VBAR_EL1 to point to kmazarin's exception vector table
@@ -544,9 +535,9 @@ func simpleMain() {
 	// Configure SYSCALL MSRs for userspace (x86_64 only; no-op on ARM64)
 	SetupSyscallMSRs()
 
-	// Test DTB-based device discovery BEFORE unmapping Cardinal
+	// Discover DTB devices BEFORE unmapping Cardinal
 	// (DTB is at 0x40000000 in Cardinal's memory region)
-	testDeviceDiscovery()
+	discoverDevices()
 
 	// Discover platform timer frequency and compute tick thresholds.
 	// Uses the frequency from ktimer.Init().
@@ -557,22 +548,19 @@ func simpleMain() {
 	initInterruptController()
 
 	// Initialize VirtIO Input devices (keyboard, mouse).
-	// This also initializes the platform interrupt infrastructure (GICv2m SPI
-	// allocator on ARM64) needed for MSI-X configuration of any PCI device.
 	initVirtIOInputDevices()
 
-	// Initialize VirtIO block device. For PCI transport, Init() determines
-	// the INTx GIC IRQ from the PCI interrupt pin routing (no MSI-X).
-	if !block.Init() {
+	// Initialize VirtIO block device. Init() configures MSI-X for it.
+	blockReady := block.Init()
+	if !blockReady {
 		klog.Errf("[Main] VirtIO Block init failed (no device found?)\n")
 	} else {
 		klog.Logf("[Main] VirtIO Block init OK, IRQ=%d\n", uint64(block.GetIRQNum()))
 	}
 
 	// Initialize VirtIO network device: PCI discovery + handshake (MAZ-19),
-	// RX pre-posting (MAZ-22), TX buffer (MAZ-20), MSI-X config (MAZ-26),
-	// device-manager registration (MAZ-23). IRQs are enabled below alongside
-	// the block wire-up.
+	// RX pre-posting (MAZ-22), TX buffer (MAZ-20), MSI-X config (MAZ-26).
+	// IRQs are enabled below alongside the block wire-up.
 	if !net.Init() {
 		klog.Errf("[Main] VirtIO Net init failed (no device found?)\n")
 	} else {
@@ -587,19 +575,15 @@ func simpleMain() {
 
 	// Wire up block device IRQ: register with top-half dispatcher and
 	// enable at the interrupt controller so interrupts reach the CPU.
-	if irq := block.GetIRQNum(); irq != 0 {
-		SetBlockIRQ(irq, block.GetISRBase(), block.GetIOCompletePtr(), block.GetEnginePtr(), block.GetSidecarFreeBitsPtr())
+	if irq := block.GetIRQNum(); blockReady && irq != 0 {
+		SetBlockIRQ(irq, block.GetISRBase(), block.GetEnginePtr(), block.GetSidecarFreeBitsPtr())
 		enableMSIXDeviceIRQ(irq)
-		// Register async mode callback so doBlockIO (kernel polling path)
-		// can temporarily disable async mode during its polling loop.
-		block.GetDevice().SetAsyncMode = SetBlockAsyncMode
 	}
 
 	// Wire up net device IRQ (MAZ-28 step 2 — replaces MAZ-26 deferred-drain
 	// path). The bottom_half's net branch inlines the RX drain (PopUsedNoFree
 	// + CQE push) so SetNetIRQ now caches ISR base, RX engine, and device
-	// pointers in addition to the IRQ number. RxEng/TxEng remain disjoint
-	// so no SetAsyncMode callback is needed.
+	// pointers in addition to the IRQ number.
 	if irq := net.GetIRQNum(); irq != 0 {
 		SetNetIRQ(irq, net.GetISRBase(), net.GetRxEnginePtr(), net.GetTxEnginePtr(), net.GetDevicePtr())
 		enableMSIXDeviceIRQ(irq)

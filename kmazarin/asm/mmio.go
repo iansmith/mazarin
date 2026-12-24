@@ -93,25 +93,3 @@ func CleanDCacheRange(start uintptr, size uintptr)
 //
 //go:nosplit
 func InvalidateDCacheRange(start uintptr, size uintptr)
-
-// Wfi executes Wait For Interrupt (ARM64/RISC-V) or HLT (x86_64).
-// Halts the vCPU until an interrupt fires.
-//
-//go:nosplit
-func Wfi()
-
-// Hlt executes the HLT instruction (x86_64) or a no-op on ARM64/RISC-V.
-// Halts the vCPU until an interrupt fires.
-//
-//go:nosplit
-func Hlt()
-
-// StiHlt atomically enables interrupts and halts (x86_64 only).
-// STI has a 1-instruction shadow: HLT executes before any pending interrupt
-// is delivered. The CPU wakes on the first interrupt. After the interrupt
-// handler returns via IRETQ, execution continues at the instruction after HLT
-// with IF=1 (restored from the pre-interrupt RFLAGS).
-// On ARM64/RISC-V this is a no-op (use Wfi instead).
-//
-//go:nosplit
-func StiHlt()

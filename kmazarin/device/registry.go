@@ -21,5 +21,4 @@ var ArchIndependentDrivers = []Discoverable{
 
 	// RTC devices (pure MMIO)
 	&rtc.PL031Driver{},
-	&rtc.GoldfishDriver{},
 }

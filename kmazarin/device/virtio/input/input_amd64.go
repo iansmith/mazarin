@@ -4,9 +4,6 @@ import (
 	"mazzy/kmazarin/device/virtio/irq"
 )
 
-// platformInitInterrupts is a no-op on x86_64.
-func platformInitInterrupts() {}
-
 // platformConfigureDeviceIRQ configures MSI-X for a VirtIO device on x86_64.
 //
 // On x86, MSI-X writes directly to the LAPIC (0xFEE00000) with a vector number

@@ -47,9 +47,9 @@ func Init() bool {
 		dispH = DisplayHeight
 	}
 
-	// Cap to what fits under framebuffer_max_mb (with 2x height for scrolling):
-	// maxBytes / 4 bytes-per-pixel / 2 (resource height) pixels.
-	maxPixels := framebufferMaxBytes / 4 / 2
+	// Cap to what fits under framebuffer_max_mb:
+	// maxBytes / 4 bytes-per-pixel.
+	maxPixels := framebufferMaxBytes / 4
 	// 64-bit comparison: a hypervisor-reported dispW*dispH can itself overflow
 	// uint32 before the cap loop runs, so widen both sides.
 	for uint64(dispW)*uint64(dispH) > uint64(maxPixels) {
@@ -60,9 +60,7 @@ func Init() bool {
 	klog.Logf("[VirtIO GPU] Using display resolution: %dx%d\n", dispW, dispH)
 
 	// Setup framebuffer at detected resolution @ 32bpp.
-	// Resource is 2x display height to enable hardware scrolling via SET_SCANOUT offset.
-	resourceHeight := dispH * 2
-	if !virtioGPUSetupFramebuffer(dispW, dispH, resourceHeight) {
+	if !virtioGPUSetupFramebuffer(dispW, dispH) {
 		return false
 	}
 
@@ -84,18 +82,6 @@ func Init() bool {
 	return true
 }
 
-// TransferToHost transfers a region of the framebuffer to the host display
-// This is a public wrapper for external callers
-func TransferToHost(x, y, width, height uint32) {
-	virtioGPUTransferToHost(x, y, width, height)
-}
-
-// Flush flushes a region of the framebuffer to the display
-// This must be called after TransferToHost to make changes visible
-func Flush(x, y, width, height uint32) {
-	virtioGPUFlush(x, y, width, height)
-}
-
 // UpdateDisplay transfers and flushes a region of the framebuffer.
 // Uses batched submission: both TRANSFER_TO_HOST_2D and RESOURCE_FLUSH are
 // submitted to the virtqueue together with a single device notify, eliminating
@@ -107,29 +93,6 @@ func UpdateDisplay(x, y, width, height uint32) {
 	lockGPU()
 	virtioGPUTransferAndFlush(x, y, width, height)
 	unlockGPU()
-}
-
-// UpdateDisplayUnbatched transfers and flushes separately (original path).
-// Kept for comparison and fallback.
-//
-//go:nosplit
-func UpdateDisplayUnbatched(x, y, width, height uint32) {
-	lockGPU()
-	virtioGPUTransferToHost(x, y, width, height)
-	virtioGPUFlush(x, y, width, height)
-	unlockGPU()
-}
-
-// SetScanoutOffset changes the visible region's Y offset in the framebuffer.
-// This enables hardware-accelerated scrolling without copying pixels.
-// Safe to call concurrently — serialized by gpuLock.
-//
-//go:nosplit
-func SetScanoutOffset(yOffset uint32) bool {
-	lockGPU()
-	ok := virtioGPUSetScanoutOffset(yOffset)
-	unlockGPU()
-	return ok
 }
 
 // saveAndDisableIRQs / restoreIRQs are the canonical ksync primitives
@@ -152,20 +115,15 @@ func restoreIRQs(daif uint64) {
 //
 // MAZ-173: this lock is only ever taken from thread context — the tablet IRQ
 // top-half (TopHalfMoveCursor) drives the cursor queue through its own MMIO
-// state and never takes it — so IRQs stay enabled around it. A holder can be
-// preempted; waiters spin with IRQs on and are themselves preemptible, so
-// that costs latency, never progress. Cursor-queue state shared WITH the IRQ
-// top-half is synchronized by masking at its one call site (SetActiveCursor),
-// not by this lock.
+// state and never takes it. The lock does not mask IRQs. Its callers are
+// syscalls, which already run with IRQs masked and are not preempted, and boot
+// code. Cursor-queue state shared WITH the IRQ top-half is synchronized by
+// masking at its one call site (SetActiveCursor), not by this lock.
 //
-// INVARIANT: never spin on this lock with IRQs masked. Holders are now
-// preemptible, so a masked spinner waiting on a preempted holder hangs the
-// machine (the MAZ-146 class). A caller that needs a masked section must
-// acquire the lock FIRST, then mask (see SetActiveCursor). For MAZ-148's
-// bare-CAS spinlock audit: this stays a bare CompareAndSwap deliberately —
-// the dual-context analysis above shows no fault/IRQ-context acquirer, and
-// migrating it to the IRQ-atomic ksync.Spinlock would reintroduce the
-// masked-hold-on-every-flush this ticket removes.
+// INVARIANT: a holder must not be preemptible after boot. A syscall spins here
+// with IRQs masked, so it would hang waiting for a preempted holder (the
+// MAZ-146 class). For MAZ-148's bare-CAS spinlock audit: this stays a bare
+// CompareAndSwap deliberately — no fault or IRQ context takes it.
 //
 //go:nosplit
 func lockGPU() {
@@ -409,11 +367,6 @@ func GetFramebufferPA() uintptr {
 	return virtioGPUFramebufferAddr
 }
 
-// GetFramebuffer returns the framebuffer pointer
-func GetFramebuffer() unsafe.Pointer {
-	return virtioGPUDevice.Framebuffer
-}
-
 // GetFramebufferSize returns the framebuffer size in bytes
 func GetFramebufferSize() uint32 {
 	return virtioGPUDevice.FramebufferSize
@@ -433,10 +386,4 @@ func GetWidth() uint32 {
 //go:nosplit
 func GetHeight() uint32 {
 	return virtioGPUDevice.Height
-}
-
-// GetResourceHeight returns the total resource height in pixels.
-// This may be larger than the display height for scrolling support.
-func GetResourceHeight() uint32 {
-	return virtioGPUDevice.ResourceHeight
 }

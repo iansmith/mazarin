@@ -3,12 +3,11 @@
 // Mirrors the block driver's discovery/handshake path (block/block.go) — the
 // only structural difference is two Engine.Init calls (RX = virtqueue 0,
 // TX = virtqueue 1) instead of one. Init brings the device up (TX via MAZ-20,
-// RX via MAZ-22), configures MSI-X (MAZ-26), and registers with the device
-// manager (MAZ-23). Top-half + main.go wire-up complete the IRQ path.
+// RX via MAZ-22) and configures MSI-X (MAZ-26). Top-half + main.go wire-up
+// complete the IRQ path.
 package net
 
 import (
-	"mazzy/kmazarin/device"
 	"mazzy/kmazarin/device/virtio"
 	"mazzy/kmazarin/device/virtio/irq"
 	"mazzy/kmazarin/klog"
@@ -24,12 +23,6 @@ const (
 	// = 3340 bytes); RX and TX therefore get a page each. Mirrors the block driver.
 	netQueueSize = 128
 
-	// netSidecarSlotSize is the per-slot byte size of the VirtIONetHdr sidecar
-	// pool. VirtIONetHdr is 12 bytes; 16-byte slots keep each slot 4-byte
-	// aligned with modest headroom. The pool is initialized here but unused
-	// until the TX/RX paths land (MAZ-20/22).
-	netSidecarSlotSize = 16
-
 	// netMMIOBase is the fallback PCI MMIO window for BAR reprogramming, used
 	// by FindAndMapBARs only if QEMU left a BAR unassigned or above 4GB (rare
 	// on q35/virt). Offset 0x500000 keeps it clear of gpu (+0), input
@@ -41,10 +34,9 @@ const (
 var virtioNetDevice VirtIONetDevice
 
 // Init discovers the VirtIO network device on the PCI bus and brings it up:
-// PCI BAR mapping, feature handshake, RX + TX queue setup, sidecar pool, and
-// DRIVER_OK, then registers it with the device manager (MAZ-23). No interrupt
-// wiring yet (MAZ-26). Returns true on success, false if no device was found
-// or initialization failed.
+// PCI BAR mapping, feature handshake, RX + TX queue setup, and DRIVER_OK.
+// The caller wires the interrupt afterwards. Returns true on success, false
+// if no device was found or initialization failed.
 func Init() bool {
 	dev := &virtioNetDevice
 
@@ -59,9 +51,9 @@ func Init() bool {
 	// in irq.ConfigureMSIXForDevice. Must precede virtioNetInit so the MSI-X
 	// table is programmed before the handshake assigns config/queue vectors.
 	//
-	// MSI-X failure is fatal for net: there is no INTx fallback (RISC-V's
-	// legacy path is gone). A half-initialized NIC silently drops RX and hangs
-	// SendTx's WFI on TX, so treat IRQ-0 as a hard Init failure.
+	// MSI-X failure is fatal for net: there is no INTx fallback. A
+	// half-initialized NIC silently drops RX and never completes TX, so treat
+	// IRQ-0 as a hard Init failure.
 	dev.IRQNum = irq.ConfigureMSIXForDevice(dev.Bus, dev.Slot, dev.Func)
 	if dev.IRQNum == 0 {
 		klog.Errf("[VirtIO Net] ERROR: MSI-X configuration failed\n")
@@ -84,9 +76,6 @@ func Init() bool {
 	// device up; nothing is armed at boot. Inbound frames before
 	// net.elf is up are dropped by the device (the boot sequence
 	// doesn't need RX).
-
-	// Register with the device manager.
-	device.RegisterNetDevice(dev)
 
 	klog.Logf("[VirtIO Net] init OK: MAC=%02x:%02x:%02x:%02x:%02x:%02x status=%#x\n",
 		uint64(dev.HWAddr[0]), uint64(dev.HWAddr[1]), uint64(dev.HWAddr[2]),
@@ -185,12 +174,6 @@ func virtioNetInit(dev *VirtIONetDevice) bool {
 	txPageVA := txPagePA + constants.KernelVAOffset
 	if !dev.TxEng.Init(&dev.PCIDevice, 1, netQueueSize, txPagePA, txPageVA, 0, msixVec) {
 		klog.Errf("[VirtIO Net] ERROR: failed to init TX engine\n")
-		return false
-	}
-
-	// Sidecar pool for per-packet VirtIONetHdr slots (unused until MAZ-20/22).
-	if !dev.Sidecars.Init(netSidecarSlotSize) {
-		klog.Errf("[VirtIO Net] ERROR: failed to init sidecar pool\n")
 		return false
 	}
 
