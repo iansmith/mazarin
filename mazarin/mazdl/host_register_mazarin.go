@@ -15,8 +15,7 @@ import (
 // in the host Handle's exports.
 //
 // Shepherds are ET_EXEC at fixed addresses, so every address in the
-// returned table is already absolute — there is no load-base math
-// (unlike the PIE Linux variant that walks /proc/self/maps).
+// returned table is already absolute: there is no load-base math.
 //
 // Must be called before any mazdl.Open. Idempotent.
 func RegisterHost() (*Handle, error) {

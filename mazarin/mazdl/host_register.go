@@ -10,13 +10,10 @@ import (
 	"strings"
 )
 
-// hostLoadBase returns the runtime load base of the current executable
-// by parsing /proc/self/maps. Go dynamically-linked binaries are PIE,
-// so dynsym st_value is relative; we need to add this base to get the
-// live address. For PIE, the first PT_LOAD has p_vaddr==0, so the
-// start of the first segment mapping for exePath is the load base
-// (adjusted by the minimum phdr vaddr in case that assumption ever
-// breaks — today it's always zero).
+// hostLoadBase returns what to add to a dynsym st_value of the current
+// executable to get its live address: the start of the first mapping of
+// exePath in /proc/self/maps, less the lowest PT_LOAD p_vaddr. For a
+// fixed-address (ET_EXEC) host that is zero.
 func hostLoadBase(f *elf.File, exePath string) (uintptr, error) {
 	var minVaddr uint64 = ^uint64(0)
 	for _, p := range f.Progs {
@@ -56,12 +53,6 @@ func hostLoadBase(f *elf.File, exePath string) (uintptr, error) {
 //
 // Must be called before any mazdl.Open. Idempotent: a second call
 // returns the existing host Handle.
-//
-// Go's dynamically-linked executables are PIE (internal-linked + musl
-// interpreter), so dynsym st_value is a load-relative offset, not an
-// absolute VA. We compute the host's runtime load base by comparing
-// runtime.GC's live PC (reflect.ValueOf) to its dynsym offset; every
-// exported symbol's runtime address is then `loadBase + st_value`.
 func RegisterHost() (*Handle, error) {
 	modulesMu.Lock()
 	defer modulesMu.Unlock()
