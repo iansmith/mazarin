@@ -805,29 +805,29 @@ func MazarinMain() {
 
 	// 12. Main goroutine becomes the stdin drainer.
 	// Pairs input lines with outstanding read(0) requests.
+	//
+	// No wakeup is lost: Enqueue adds the item before it signals the queue's
+	// one-deep Wake channel, and a signal that finds the channel full is
+	// covered by the pending one, whose receive comes after the item was added.
+	// Items left in one queue are paired when the other queue signals.
+	drain := func() {
+		for lineQueue.Len() > 0 {
+			// Take the request first: death cleanup removes requests from
+			// reqQueue on another goroutine. Only this goroutine takes lines.
+			rdr, ok := reqQueue.Dequeue()
+			if !ok {
+				return
+			}
+			line, _ := lineQueue.Dequeue()
+			fulfillRead(rdr, line)
+		}
+	}
 	for {
 		select {
 		case <-lineQueue.Wake():
-			// Input line arrived — check for pending read(0) request.
-			for lineQueue.Len() > 0 && reqQueue.Len() > 0 {
-				line, _ := lineQueue.Dequeue()
-				rdr, _ := reqQueue.Dequeue()
-				fulfillRead(rdr, line)
-			}
+			drain()
 		case <-reqQueue.Wake():
-			// Read(0) request arrived — check for pending input line.
-			for lineQueue.Len() > 0 && reqQueue.Len() > 0 {
-				line, _ := lineQueue.Dequeue()
-				rdr, _ := reqQueue.Dequeue()
-				fulfillRead(rdr, line)
-			}
-		case <-time.After(500 * time.Millisecond):
-			// Periodic check — pair any accumulated items.
-			for lineQueue.Len() > 0 && reqQueue.Len() > 0 {
-				line, _ := lineQueue.Dequeue()
-				rdr, _ := reqQueue.Dequeue()
-				fulfillRead(rdr, line)
-			}
+			drain()
 		}
 	}
 }
