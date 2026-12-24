@@ -1002,10 +1002,10 @@ func tcpEchoRoundTrip(nc netclient.NetClient, connID uint32) bool {
 	return true
 }
 
-// testNetClientTCP exercises the Phase 6 step-3 TCP handshake surface:
-// BindTCP+Listen, TCPConnect to the in-stack echo server, and an
-// Accept against a self-bound listener (using a goroutine to drive the
-// inbound TCPConnect). No data flow yet — that lands in step 4-5.
+// testNetClientTCP exercises the TCP surface of NetIPC: BindTCP+Listen,
+// TCPConnect to the in-stack echo server with a full echo round trip and
+// half-close (tcpEchoRoundTrip), and an Accept against a self-bound listener
+// (using a goroutine to drive the inbound TCPConnect).
 func testNetClientTCP(nc netclient.NetClient) bool {
 	const echoPort uint16 = 7
 	const tcpBacklog uint16 = 4
@@ -1029,10 +1029,8 @@ func testNetClientTCP(nc netclient.NetClient) bool {
 	}
 	sys.UartWriteString(tag + "PASS NetIPCClose listener connID=" + sys.Itoa(int64(listenA)) + "\n")
 
-	// Stage B: TCPConnect to the in-stack echo server, send a payload,
-	// confirm the per-stream send page round-trip lands the bytes in
-	// gvisor's send queue (BytesWritten == len(payload)). RX side is
-	// not yet exercised here — see the StreamRx round-trip stage.
+	// Stage B: TCPConnect to the in-stack echo server, then send a payload,
+	// read the echo back and half-close (tcpEchoRoundTrip).
 	echoDst := netproto.Addr{IP4: loopbackV4, Port: echoPort}
 	streamB, localPortB, err := nc.TCPConnect([4]byte{}, 0, echoDst)
 	if err != nil {
@@ -1333,10 +1331,9 @@ func runHttpsExample() bool {
 		return false
 	}
 
-	// Build the client. v1 doesn't actually use WithRootCAs on the
-	// client side (protocol-http has its own pool) but we pass an empty
-	// pool to exercise the option-application path. The endpoint pin
-	// matches realTcpExample's example.com IP (Cloudflare anycast).
+	// Build the client. No root CAs are passed: protocol-http verifies with
+	// its own pool. The endpoint pin matches realTcpExample's example.com IP
+	// (Cloudflare anycast).
 	client, err := httpclient.New(
 		httpclient.WithEndpointIP("example.com", exampleComV4),
 	)
