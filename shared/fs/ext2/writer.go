@@ -826,26 +826,26 @@ func (fs *FileSystem) Rename(oldPath, newPath string) error {
 	return nil
 }
 
-// SetTimes updates the access and modification times on a file or directory.
-func (fs *FileSystem) SetTimes(path string, atime, mtime uint32) error {
+// SetTimes updates the access and modification times of an inode. A nil time
+// stays as it is.
+func (fs *FileSystem) SetTimes(inum uint32, atime, mtime *uint32) error {
 	if !fs.writable {
 		return ErrReadOnly
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 
-	inum, err := fs.resolveInodeLocked(path)
-	if err != nil {
-		return err
-	}
-
 	inode, err := fs.readInodeLocked(inum)
 	if err != nil {
 		return err
 	}
 
-	inode.ATime = atime
-	inode.MTime = mtime
+	if atime != nil {
+		inode.ATime = *atime
+	}
+	if mtime != nil {
+		inode.MTime = *mtime
+	}
 	return fs.writeInodeLocked(inum, inode)
 }
 

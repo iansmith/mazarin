@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"syscall"
 	"time"
 	"unsafe"
@@ -224,6 +225,8 @@ func (s *fsIPCServer) processRequest(raw fsIPCRequest, mt *mountTable) {
 		s.ipcSync(conn, req, &resp, mt)
 	case ipc.FSOpTruncate:
 		s.ipcTruncate(conn, req, &resp, mt)
+	case ipc.FSOpStatfs:
+		s.ipcStatfs(conn, req, &resp, mt)
 	default:
 		resp.Err = -38 // ENOSYS
 	}
@@ -391,6 +394,10 @@ func (s *fsIPCServer) ipcOpen(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 		resp.Err = -21 // EISDIR
 		return
 	}
+	if kind == mountRoot && flags&(oWRONLY|oRDWR) != 0 {
+		resp.Err = -30 // EROFS
+		return
+	}
 
 	h := &fsHandle{kind: kind, inum: inum, size: inode.Size, ftype: ext2.FTFile, isDir: inode.IsDir(), path: path}
 	if inode.IsDir() {
@@ -478,14 +485,24 @@ func (s *fsIPCServer) ipcWrite(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *
 		return
 	}
 	defer f.Close()
-	_ = f.Seek(uint64(offset))
+	if req.Flags&ipc.FSWriteAppend != 0 {
+		offset = uint64(f.Size())
+	}
+	if offset > math.MaxUint32-uint64(count) { // sizes are 32 bits
+		resp.Err = -27 // EFBIG
+		return
+	}
+	_ = f.Seek(offset)
 	n, err := f.Write(area[:count])
-	if err != nil {
+	h.size = f.Size()
+	if err != nil && n == 0 {
 		resp.Err = ext2ToErrno(err)
 		return
 	}
-	h.size = f.Size()
+	// After a partial write the caller gets the count, as from write(2). The
+	// write of the rest fails for the same reason and reports it.
 	resp.Result0 = uint64(n)
+	resp.Result1 = offset
 }
 
 func (s *fsIPCServer) ipcStat(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *ipc.FSIPCRespPayload, mt *mountTable) {
@@ -612,8 +629,25 @@ func (s *fsIPCServer) ipcAccess(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp 
 	path := pathFromReq(conn, req)
 	kind, relPath := mt.resolve(path)
 	fsys := mt.getFS(kind)
-	_, err := fsys.ResolveInode(relPath)
-	resp.Err = ext2ToErrno(err)
+	inum, err := fsys.ResolveInode(relPath)
+	if err != nil {
+		resp.Err = ext2ToErrno(err)
+		return
+	}
+	inode, err := fsys.ReadInode(inum)
+	if err != nil {
+		resp.Err = ext2ToErrno(err)
+		return
+	}
+	// Every program runs as root: it may read and write what the mount lets
+	// it, and run a file that somebody may run.
+	const xOK, wOK = 1, 2
+	switch {
+	case req.Mode&wOK != 0 && kind == mountRoot:
+		resp.Err = -30 // EROFS
+	case req.Mode&xOK != 0 && !inode.IsDir() && inode.Mode&0o111 == 0:
+		resp.Err = -13 // EACCES
+	}
 }
 
 func (s *fsIPCServer) ipcResolve(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *ipc.FSIPCRespPayload, mt *mountTable) {
@@ -659,10 +693,68 @@ func (s *fsIPCServer) ipcSetMode(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp
 }
 
 func (s *fsIPCServer) ipcSetTimes(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *ipc.FSIPCRespPayload, mt *mountTable) {
-	path := pathFromReq(conn, req)
-	kind, relPath := mt.resolve(path)
+	fsys, _, inum, errno := target(conn, req, mt)
+	if errno != 0 {
+		resp.Err = errno
+		return
+	}
+	seconds := func(arg uint64) *uint32 {
+		if arg == ipc.FSTimeKeep {
+			return nil
+		}
+		t := uint32(min(arg, math.MaxUint32))
+		return &t
+	}
+	resp.Err = ext2ToErrno(fsys.SetTimes(inum, seconds(req.Arg0), seconds(req.Arg1)))
+}
+
+// target finds the file a request names by path, or by handle when it has no
+// path.
+func target(conn *fsIPCConn, req *ipc.FSIPCReqPayload, mt *mountTable) (*ext2.FileSystem, mountKind, uint32, int32) {
+	if req.PathLen == 0 {
+		h := conn.getHandle(req.Handle)
+		if h == nil {
+			return nil, 0, 0, -9 // EBADF
+		}
+		return mt.getFS(h.kind), h.kind, h.inum, 0
+	}
+	kind, relPath := mt.resolve(pathFromReq(conn, req))
 	fsys := mt.getFS(kind)
-	resp.Err = ext2ToErrno(fsys.SetTimes(relPath, 0, 0))
+	inum, err := fsys.ResolveInode(relPath)
+	return fsys, kind, inum, ext2ToErrno(err)
+}
+
+// ipcStatfs writes a struct statfs, which is 15 64-bit words on both
+// architectures.
+func (s *fsIPCServer) ipcStatfs(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *ipc.FSIPCRespPayload, mt *mountTable) {
+	fsys, kind, _, errno := target(conn, req, mt)
+	if errno != 0 {
+		resp.Err = errno
+		return
+	}
+	sb := fsys.Superblock()
+	const stRDONLY, stVALID = 0x1, 0x20
+	flags := uint64(stVALID)
+	if kind == mountRoot {
+		flags |= stRDONLY
+	}
+	buf := conn.dataArea()[:0]
+	for _, v := range [15]uint64{
+		uint64(sb.Magic),              // f_type
+		uint64(fsys.BlockSizeBytes()), // f_bsize
+		uint64(sb.BlocksCount),        // f_blocks
+		uint64(sb.FreeBlocksCount),    // f_bfree
+		uint64(sb.FreeBlocksCount - min(sb.RBlocksCount, sb.FreeBlocksCount)), // f_bavail
+		uint64(sb.InodesCount),        // f_files
+		uint64(sb.FreeInodesCount),    // f_ffree
+		uint64(kind) + 1,              // f_fsid, one for each mount
+		255,                           // f_namelen
+		uint64(fsys.BlockSizeBytes()), // f_frsize
+		flags,                         // f_flags
+	} {
+		buf = binary.LittleEndian.AppendUint64(buf, v)
+	}
+	resp.DataLen = uint32(len(buf))
 }
 
 func (s *fsIPCServer) ipcSync(_ *fsIPCConn, _ *ipc.FSIPCReqPayload, resp *ipc.FSIPCRespPayload, mt *mountTable) {
@@ -678,6 +770,10 @@ func (s *fsIPCServer) ipcTruncate(conn *fsIPCConn, req *ipc.FSIPCReqPayload, res
 		return
 	}
 	fsys := mt.getFS(h.kind)
+	if req.Arg0 > math.MaxUint32 {
+		resp.Err = -27 // EFBIG
+		return
+	}
 	newSize := uint32(req.Arg0)
 	if err := fsys.Truncate(h.inum, newSize); err != nil {
 		resp.Err = ext2ToErrno(err)

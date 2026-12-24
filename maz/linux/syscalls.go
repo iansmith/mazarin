@@ -1591,7 +1591,7 @@ func (h *syscallHandler) sysFaccessat(req sys.SyscallRequest) {
 		req.Reply(e)
 		return
 	}
-	if err := h.fs.Access(absPath); err != nil {
+	if err := h.fs.Access(absPath, uint32(req.Args[2])); err != nil {
 		req.Reply(int64(errToErrno(err)))
 		return
 	}
@@ -1619,7 +1619,7 @@ func (h *syscallHandler) sysUtimensat(req sys.SyscallRequest) {
 		req.Reply(e)
 		return
 	}
-	if err := h.fs.SetTimes(absPath); err != nil {
+	if err := h.fs.SetTimes(absPath, 0, 0, 0); err != nil {
 		req.Reply(int64(errToErrno(err)))
 		return
 	}

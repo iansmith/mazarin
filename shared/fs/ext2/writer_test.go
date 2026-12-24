@@ -475,8 +475,16 @@ func TestSetTimes(t *testing.T) {
 
 	atime := uint32(1711000000)
 	mtime := uint32(1711000100)
-	if err := fs.SetTimes("/timed.txt", atime, mtime); err != nil {
-		t.Fatalf("SetTimes: %v", err)
+	inum, err := fs.ResolveInode("/timed.txt")
+	if err != nil {
+		t.Fatalf("ResolveInode: %v", err)
+	}
+	// One at a time: the other stays.
+	if err := fs.SetTimes(inum, &atime, nil); err != nil {
+		t.Fatalf("SetTimes(atime): %v", err)
+	}
+	if err := fs.SetTimes(inum, nil, &mtime); err != nil {
+		t.Fatalf("SetTimes(mtime): %v", err)
 	}
 
 	if err := fs.Sync(); err != nil {

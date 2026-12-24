@@ -127,7 +127,7 @@ func main() {
 		fmt.Printf("[fs] AllocContiguous for scratch failed: %v\n", scratchErr)
 		os.Exit(1)
 	}
-	fmt.Printf("[fs] DMA scratch allocated: %d pages at %p\n", scratchPages, scratch.Addr)
+	fmt.Printf("[fs] DMA scratch allocated: %d pages at %#x\n", scratchPages, scratch.Addr)
 	// 4. Create block device.
 	blkDev := newAsyncBlockDev(scratch.Addr, ioRing, ringID)
 	ipcSrv := newFsIPCServer()
