@@ -30,7 +30,7 @@ func fillPipe(t *testing.T, w *End) {
 // TestWriterParkHeldWhileFull — tokens parked on a full buffer stay parked
 // (TakeWriterWaiters returns nil) until a reader frees space.
 func TestWriterParkHeldWhileFull(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	fillPipe(t, w)
 
 	w.ParkWriter("tok1")
@@ -56,7 +56,7 @@ func TestWriterParkHeldWhileFull(t *testing.T) {
 // TestWriterParkFIFOOrder — multiple parked writers release in park order so
 // the shepherd retries the oldest writer first.
 func TestWriterParkFIFOOrder(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	fillPipe(t, w)
 	w.ParkWriter("first")
 	w.ParkWriter("second")
@@ -74,7 +74,7 @@ func TestWriterParkFIFOOrder(t *testing.T) {
 // TestWriterParkNoWaitersNil — an empty writer-waiter list yields nil even
 // with free space (nothing to wake).
 func TestWriterParkNoWaitersNil(t *testing.T) {
-	_, w := New(0)
+	_, w := New()
 	if got := w.TakeWriterWaiters(); got != nil {
 		t.Fatalf("TakeWriterWaiters with no parks = %v, want nil", got)
 	}
@@ -83,7 +83,7 @@ func TestWriterParkNoWaitersNil(t *testing.T) {
 // TestWriterParkReadEndTake — TakeWriterWaiters works from either End (both
 // share the buf), matching how the shepherd wakes writers from the read path.
 func TestWriterParkReadEndTake(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	fillPipe(t, w)
 	w.ParkWriter("tok")
 	var buf [8]byte
@@ -101,7 +101,7 @@ func TestWriterParkReadEndTake(t *testing.T) {
 // called from the watchdog goroutine); the marker lands at the next Read,
 // in the reader's dispatch context.
 func TestMarkDropOverwritesTail(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	if _, err := w.Write([]byte("abcdef")); err != nil {
 		t.Fatalf("write err: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestMarkDropOverwritesTail(t *testing.T) {
 // TestMarkDropShortBufferUntouched — fewer buffered bytes than the marker:
 // leave them alone (the missing data itself implies the loss).
 func TestMarkDropShortBufferUntouched(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	if _, err := w.Write([]byte("z")); err != nil {
 		t.Fatalf("write err: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestMarkDropShortBufferUntouched(t *testing.T) {
 // TestMarkDropAppliesOnce — the latch is consumed by the read that applies
 // (or skips) it; data written afterward is not re-marked.
 func TestMarkDropAppliesOnce(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	if _, err := w.Write([]byte("abcdef")); err != nil {
 		t.Fatalf("write err: %v", err)
 	}

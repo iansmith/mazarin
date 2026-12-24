@@ -35,7 +35,7 @@ func TestStdioRedirectMaskConsoleDefault(t *testing.T) {
 // output), stderr to a file: both bits set.
 func TestStdioRedirectMaskBothRedirected(t *testing.T) {
 	tbl := New()
-	_, wEnd := pipe.New(0)
+	_, wEnd := pipe.New()
 	tbl.Put(5, &Entry{Kind: KindPipeWrite, Pipe: wEnd})
 	tbl.Put(6, &Entry{Kind: KindFile})
 	mustDup3(t, tbl, 5, 1, 0)

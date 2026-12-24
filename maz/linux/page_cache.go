@@ -21,8 +21,8 @@ var pageCacheBarrier uint32
 // What it is used for:
 //   - read and pread are served from cached pages when every page in the range
 //     is cached
-//   - write and pwrite go to ext2 (write may first buffer in the fd entry), and
-//     the bytes are then copied into any cached page they overlap
+//   - the bytes of write and pwrite are copied into any cached page they
+//     overlap, besides going to ext2 (write may leave them pending in wbuf)
 //   - stores through a mapping reach ext2 only when the cached pages are
 //     written back: on fsync/fdatasync of the file, on munmap and on shepherd
 //     death (not on close). Those stores cannot be seen, so there is no dirty
@@ -327,36 +327,6 @@ func (pc *pageCache) FlushAllPagesForInum(sid int16, inum uint32, write func(han
 	return totalFlushed, nil
 }
 
-// FlushAllPagesForSID writes all cached pages for a given sid back to the
-// filesystem across all inodes. Used during death cleanup.
-func (pc *pageCache) FlushAllPagesForSID(sid int16, write func(handle uint32, offset int64, data []byte) (int, error)) (int64, error) {
-	// Snapshot first; see FlushAllPagesForInum for rationale.
-	pc.mu.Lock()
-	var snap []pageCacheEntry
-	if inodes, ok := pc.data[sid]; ok {
-		for _, pages := range inodes {
-			for off, cp := range pages {
-				snap = append(snap, pageCacheEntry{Offset: off, VA: cp.VA, Handle: cp.Handle})
-			}
-		}
-	}
-	pc.mu.Unlock()
-
-	// Load-acquire barrier before reading cached pages.
-	_ = atomic.LoadUint32(&pageCacheBarrier)
-
-	var totalFlushed int64
-	for _, e := range snap {
-		pageData := unsafe.Slice((*byte)(unsafe.Pointer(e.VA)), 4096)
-		written, err := write(e.Handle, e.Offset, pageData)
-		if err != nil {
-			return totalFlushed, err
-		}
-		totalFlushed += int64(written)
-	}
-	return totalFlushed, nil
-}
-
 // readFromCachedPages reads data from cached pages into buf, covering
 // the byte range [offset, offset+count). Returns (bytesRead, true) if
 // ALL pages in the range are cached, or (0, false) if any page is missing.
@@ -371,7 +341,7 @@ func readFromCachedPages(entries []pageCacheEntry, offset int64, buf []byte, cou
 	endOffset := offset + int64(count)
 
 	// Cap at file size
-	if fileSize > 0 && endOffset > fileSize {
+	if endOffset > fileSize {
 		endOffset = fileSize
 		count = int(endOffset - offset)
 		if count <= 0 {
@@ -428,8 +398,7 @@ func readFromCachedPages(entries []pageCacheEntry, offset int64, buf []byte, cou
 	return written, true
 }
 
-// updateCachedPages copies written data into any cached pages it overlaps,
-// after the write went to ext2.
+// updateCachedPages copies written data into any cached pages it overlaps.
 func updateCachedPages(entries []pageCacheEntry, offset int64, data []byte) {
 	if len(entries) == 0 {
 		return

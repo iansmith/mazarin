@@ -11,6 +11,7 @@ import (
 	"mazzy/maz/linux/internal/fdtable"
 	"mazzy/maz/linux/internal/pipe"
 	"mazzy/maz/linux/internal/wait"
+	"mazzy/maz/linux/internal/wbuf"
 	"mazzy/mazarin/fsclient"
 	"mazzy/mazarin/sys"
 	"mazzy/shared/dlist"
@@ -32,6 +33,9 @@ type syscallHandler struct {
 	flocks    *flockTable
 	fs        fsclient.FSClient
 	cache     *pageCache
+
+	// pending holds the written bytes that fs does not have yet.
+	pending *wbuf.Buffer
 
 	// orphanHandles tracks fs handles whose owning fd has been closed
 	// but whose cached mmap pages still need a writeback path. Linux
@@ -115,6 +119,7 @@ func newSyscallHandler(fs fsclient.FSClient) *syscallHandler {
 		flocks:           newFlockTable(),
 		fs:               fs,
 		cache:            newPageCache(),
+		pending:          wbuf.New(fs),
 		orphanHandles:    make(map[int16]map[uint32]uint32),
 		reaper:           wait.New(),
 		waiters:          make(map[waiterKey]wait4Waiter),
@@ -275,7 +280,7 @@ func (h *syscallHandler) dropAbandonedPendingFDT(pid int16) {
 	})
 }
 
-// tearDownShepherdFDState closes s's fs handles, pipe ends, advisory locks,
+// tearDownShepherdFDState closes s's files, pipe ends, advisory locks,
 // orphan handles, and cache for sid. The caller must have already removed s
 // from h.shepherds under h.mu; this is the shared teardown tail for both death
 // paths (cleanupShepherd on shepherd death, evictStaleChildShepherd on
@@ -297,32 +302,31 @@ func (h *syscallHandler) tearDownShepherdFDState(sid int16, s *ShepherdFilesyste
 	// Take per-shepherd lock so any in-flight handler for this shepherd
 	// (already holding s.mu) drains before we touch its FDT.
 	s.mu.Lock()
-	// Snapshot fs handles to close outside the lock. Stdio entries (fd 0/1/2)
-	// carry Handle == 0, so the filter below skips them.
-	handles := make([]uint32, 0, 8)
+	// Files are closed outside the lock.
+	var files []*fdtable.Entry
 	s.FDT.Each(func(_ int, e *fdtable.Entry) bool {
-		if e.Handle != 0 {
-			handles = append(handles, e.Handle)
-		}
 		// A dying shepherd's still-open pipe ends (e.g. a redirected stdout
 		// the process never explicitly close()'d before exit) must drop their
 		// writer reference here — otherwise a reader blocked on this pipe
 		// (e.g. the parent's os/exec.Output() capture) would wait for EOF
 		// forever, since Dup3/Copy give each fd its own *pipe.End reference.
 		if e.Pipe != nil {
-			e.Pipe.Close()
-			if e.Kind == fdtable.KindPipeWrite {
-				h.wakePipeReaders(e.Pipe)
-			}
+			h.closeEntry(sid, e)
+		} else {
+			files = append(files, e)
 		}
 		return true
 	})
 	// Release all advisory locks.
 	h.flocks.releaseAll(s.Locks)
 	s.mu.Unlock()
-	// Close fs handles outside per-shepherd lock — these are IPC calls.
-	for _, handle := range handles {
-		h.fs.Close(handle)
+	// Close files outside per-shepherd lock — these are IPC calls. What the
+	// process wrote and never synced goes to fs here. Nobody is left to be told
+	// of an error.
+	for _, e := range files {
+		if errno := h.closeEntry(sid, e); errno != EOK {
+			fmt.Printf("[linux] exit of sid=%d: written data of %q is lost, errno %d\n", sid, e.Path, errno)
+		}
 	}
 	// Close any handles that were kept alive past close() because cached
 	// mmap pages were still live. The kernel-driven death-cleanup path
@@ -647,52 +651,10 @@ func (h *syscallHandler) sysClose(req sys.SyscallRequest) {
 		req.Reply(EBADF)
 		return
 	}
-	if e.Kind == fdtable.KindStdin || e.Kind == fdtable.KindStdout || e.Kind == fdtable.KindStderr {
-		req.Reply(EOK)
-		return
-	}
-	if e.Kind == fdtable.KindPipeRead || e.Kind == fdtable.KindPipeWrite {
-		// Closing a write end decrements the shared writer count, so a reader
-		// blocked on this pipe now drains to EOF. Wake any parked reader before
-		// freeing the slot. Pipe ends carry no fs handle / WriteBuf, so they
-		// skip releaseFDResources entirely.
-		e.Pipe.Close()
-		if e.Kind == fdtable.KindPipeWrite {
-			h.wakePipeReaders(e.Pipe)
-		}
-		fdt.Free(fd)
-		req.Reply(EOK)
-		return
-	}
-	h.releaseFDResources(req.CallerPID, fd, e)
+	// The fd is closed whatever the errno says, as on Linux.
+	errno := h.closeEntry(req.CallerPID, e)
 	fdt.Free(fd)
-	req.Reply(EOK)
-}
-
-// releaseFDResources runs the close-time disposition for a single open file
-// entry — flushing any pending write buffer and releasing (or orphaning) the
-// fs-side handle — WITHOUT freeing the table slot. sysClose calls it then
-// frees the slot; sysDup3 calls it for the entry it is about to overwrite at
-// newfd. Stdio entries carry no handle/WriteBuf, so callers gate on Kind
-// before invoking it.
-func (h *syscallHandler) releaseFDResources(sid int16, fd int, e *fdtable.Entry) {
-	if e.WriteBuf != nil && len(e.WriteBuf) > 0 {
-		h.flushWriteBuf(sid, fd, e) // best-effort; ignore error on close
-	}
-	// Linux semantics: mmap'd pages survive close. If the cache still has
-	// pages for this inode, leave the fs handle open so the eventual
-	// munmap (or shepherd death) can write them back to disk via
-	// that handle. The page cache stores its own copy of `handle` in
-	// every entry, so even after fdt.Free() the writeback path keeps
-	// working. The handle is released by closeOrphanHandleIfDrained when
-	// the last page for this inum is removed, or by death cleanup.
-	if e.Handle != 0 {
-		if h.cache.HasPagesFor(sid, e.Inum) {
-			h.markOrphanHandle(sid, e.Inum, e.Handle)
-		} else {
-			h.fs.Close(e.Handle)
-		}
-	}
+	req.Reply(errno)
 }
 
 // getOrCreatePendingChildFDT returns h.pendingChildFDTs[pid], building it via
@@ -732,7 +694,8 @@ func (h *syscallHandler) resolveTargetFDT(req sys.SyscallRequest) *fdtable.Table
 // sysDup3 implements dup3(oldfd, newfd, flags): newfd is made to refer to the
 // same open file as oldfd, after closing whatever previously occupied newfd.
 // EINVAL when oldfd == newfd, EBADF on a closed oldfd or out-of-range newfd.
-// The displaced newfd is disposed exactly like sysClose via releaseFDResources.
+// The displaced newfd is closed as sysClose does it. An error of that close is
+// lost, as on Linux.
 func (h *syscallHandler) sysDup3(req sys.SyscallRequest) {
 	sid := req.CallerPID
 	fdt := h.resolveTargetFDT(req)
@@ -741,9 +704,7 @@ func (h *syscallHandler) sysDup3(req sys.SyscallRequest) {
 	flags := int32(req.Args[2])
 
 	newfd, errno := fdt.Dup3(oldfd, newfd, flags, func(displaced *fdtable.Entry) {
-		// Give the displaced entry the same close-time disposition sysClose
-		// would (WriteBuf flush + orphan/release of any fs handle).
-		h.releaseFDResources(sid, newfd, displaced)
+		h.closeEntry(sid, displaced)
 	})
 	if errno != EOK {
 		req.Reply(errno)
@@ -756,17 +717,15 @@ func (h *syscallHandler) sysDup3(req sys.SyscallRequest) {
 const (
 	fSETFD    = 2 // F_SETFD — set fd flags (only FD_CLOEXEC is meaningful)
 	fGETFD    = 1 // F_GETFD — get fd flags
-	fGETFL    = 3 // F_GETFL — get file status flags (access mode)
+	fGETFL    = 3 // F_GETFL — get access mode and file status flags
 	fSETFL    = 4 // F_SETFL — set file status flags
 	fdCLOEXEC = 1 // FD_CLOEXEC bit returned/accepted by F_GETFD/F_SETFD
 )
 
 // sysFcntl implements the fcntl commands the shepherd path owns: F_SETFD /
-// F_GETFD store and read the per-fd close-on-exec bit (MAZ-119), and the stdio
-// fast paths (fd 0/1/2) for F_GETFD/F_SETFD/F_GETFL/F_SETFL mirror the kernel's
-// in-kernel SyscallFcntl stub so the Go runtime's os.init() probes on
-// stdin/stdout/stderr keep working once fcntl is delegated here. Any other
-// command returns ENOSYS, matching the kernel stub for fd > 2.
+// F_GETFD store and read the per-fd close-on-exec bit (MAZ-119), F_GETFL and
+// F_SETFL the status flags. Any other command returns ENOSYS, matching the
+// kernel stub for fd > 2.
 func (h *syscallHandler) sysFcntl(req sys.SyscallRequest) {
 	fdt := h.resolveTargetFDT(req)
 	fd := int(req.Args[0])
@@ -794,28 +753,17 @@ func (h *syscallHandler) sysFcntl(req sys.SyscallRequest) {
 		e.Cloexec = arg&fdCLOEXEC != 0
 		req.Reply(EOK)
 	case fGETFL:
-		// Access mode for the stdio fds, mirroring the kernel stub: stdin is
-		// read-only, stdout/stderr are write-only.
 		if e == nil {
 			req.Reply(EBADF)
-			return
-		}
-		if e.Kind == fdtable.KindStdin {
-			req.Reply(0) // O_RDONLY
-			return
-		}
-		if e.Kind == fdtable.KindStdout || e.Kind == fdtable.KindStderr {
-			req.Reply(1) // O_WRONLY
 			return
 		}
 		req.Reply(int64(e.Flags))
 	case fSETFL:
-		// Status-flag changes are a no-op here (and the kernel stub pretends
-		// to set them for stdio); only a closed fd is an error.
 		if e == nil {
 			req.Reply(EBADF)
 			return
 		}
+		setFlags(e, int32(arg))
 		req.Reply(EOK)
 	default:
 		req.Reply(ENOSYS)
@@ -823,40 +771,12 @@ func (h *syscallHandler) sysFcntl(req sys.SyscallRequest) {
 }
 
 func (h *syscallHandler) sysLseek(req sys.SyscallRequest) {
-	fdt := h.getShepherd(req.CallerPID).FDT
-	fd := int(req.Arg0())
-	offset := int64(req.Args[1])
-	whence := int(req.Args[2])
-
-	e := fdt.Get(fd)
+	e := h.getShepherd(req.CallerPID).FDT.Get(int(req.Arg0()))
 	if e == nil {
 		req.Reply(EBADF)
 		return
 	}
-	if e.Kind == fdtable.KindStdin || e.Kind == fdtable.KindStdout || e.Kind == fdtable.KindStderr {
-		req.Reply(ESPIPE)
-		return
-	}
-
-	var newOff int64
-	switch whence {
-	case 0: // SEEK_SET
-		newOff = offset
-	case 1: // SEEK_CUR
-		newOff = e.Offset + offset
-	case 2: // SEEK_END
-		newOff = int64(e.Size) + offset
-	default:
-		req.Reply(EINVAL)
-		return
-	}
-	if newOff < 0 {
-		req.Reply(EINVAL)
-		return
-	}
-
-	e.Offset = newOff
-	req.Reply(newOff)
+	req.Reply(h.seek(e, int64(req.Args[1]), int(req.Args[2])))
 }
 
 func (h *syscallHandler) sysGetcwd(req sys.SyscallRequest) {
@@ -938,32 +858,12 @@ func (h *syscallHandler) sysIoctl(req sys.SyscallRequest) {
 }
 
 func (h *syscallHandler) sysFsync(req sys.SyscallRequest) {
-	fd := int(req.Arg0())
-
-	if fd >= 0 {
-		fdt := h.getShepherd(req.CallerPID).FDT
-		if e := fdt.Get(fd); e != nil && e.WriteBuf != nil && len(e.WriteBuf) > 0 {
-			if err := h.flushWriteBuf(req.CallerPID, fd, e); err != nil {
-				req.Reply(int64(errToErrno(err)))
-				return
-			}
-		}
-
-		// Write this inode's cached pages to ext2 BEFORE syncing: stores
-		// through a mapping are in those pages only, and fdatasync/fsync
-		// must put them on disk.
-		if e := fdt.Get(fd); e != nil {
-			h.cache.FlushAllPagesForInum(req.CallerPID, e.Inum, func(handle uint32, offset int64, data []byte) (int, error) {
-				return h.writePageByHandle(req.CallerPID, handle, offset, data)
-			})
-		}
-	}
-
-	if err := h.fs.Sync(); err != nil {
-		req.Reply(int64(errToErrno(err)))
+	e := h.getShepherd(req.CallerPID).FDT.Get(int(int32(req.Arg0())))
+	if e == nil {
+		req.Reply(EBADF)
 		return
 	}
-	req.Reply(EOK)
+	req.Reply(h.syncFile(req.CallerPID, e))
 }
 
 // sysFlock implements flock(fd, operation).
@@ -1032,10 +932,11 @@ func (h *syscallHandler) sysPipe2(req sys.SyscallRequest) {
 		return
 	}
 
-	rEnd, wEnd := pipe.New(flags)
+	rEnd, wEnd := pipe.New()
 	cloexec := fdtable.CloexecFromFlags(int32(flags))
-	fdt.Put(rfd, &fdtable.Entry{Kind: fdtable.KindPipeRead, Pipe: rEnd, Cloexec: cloexec})
-	fdt.Put(wfd, &fdtable.Entry{Kind: fdtable.KindPipeWrite, Pipe: wEnd, Cloexec: cloexec})
+	nonblock := int32(flags) & oNONBLOCK
+	fdt.Put(rfd, &fdtable.Entry{Kind: fdtable.KindPipeRead, Pipe: rEnd, Flags: oRDONLY | nonblock, Cloexec: cloexec})
+	fdt.Put(wfd, &fdtable.Entry{Kind: fdtable.KindPipeWrite, Pipe: wEnd, Flags: oWRONLY | nonblock, Cloexec: cloexec})
 
 	// pipefd[0] = read end, pipefd[1] = write end. The kernel copies these 8
 	// bytes verbatim to the caller's pipefd array, read back as two _C_int.
@@ -1088,7 +989,7 @@ func (h *syscallHandler) sysReadPipe(req sys.SyscallRequest, e *fdtable.Entry) {
 		return
 	}
 	// Empty buffer, a writer is still open.
-	if e.Pipe.Nonblock() {
+	if e.Flags&oNONBLOCK != 0 {
 		req.Reply(EWOULDBLOCK)
 		return
 	}
@@ -1227,7 +1128,7 @@ func (h *syscallHandler) sysWritePipe(req sys.SyscallRequest, e *fdtable.Entry) 
 	n, err := e.Pipe.Write(data)
 	if err != nil {
 		// ErrWouldBlock: buffer full, nothing accepted.
-		if e.Pipe.Nonblock() {
+		if e.Flags&oNONBLOCK != 0 {
 			req.Reply(EWOULDBLOCK)
 			return
 		}
@@ -1272,112 +1173,73 @@ func (h *syscallHandler) wakePipeReaders(end *pipe.End) {
 
 func (h *syscallHandler) sysOpenat(req sys.SyscallRequest) {
 	fdt := h.resolveTargetFDT(req)
-	rawPath := req.PathString()
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), rawPath)
-	if e != 0 {
-		req.Reply(e)
+	absPath, errno := resolveAt(fdt, &req)
+	if errno != EOK {
+		req.Reply(errno)
 		return
 	}
-	flags := int32(req.Args[2])
-	mode := uint32(req.Args[3])
-
-	handle, inum, ftype, size, err := h.fs.Open(absPath, uint32(flags), mode)
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-
 	newFD := fdt.Alloc(3)
 	if newFD < 0 {
-		h.fs.Close(handle)
 		req.Reply(EMFILE)
 		return
 	}
-
-	kind := fdtable.KindFile
-	if ftype == fdtable.FtDir {
-		kind = fdtable.KindDir
-	}
-
-	entry := &fdtable.Entry{
-		Kind:    kind,
-		Handle:  handle,
-		Inum:    inum,
-		Size:    size,
-		Ftype:   ftype,
-		Flags:   flags,
-		Path:    absPath,
-		Cloexec: fdtable.CloexecFromFlags(flags),
-	}
-	if kind == fdtable.KindFile {
-		entry.WriteBuf = []byte{} // non-nil = buffering active; zero-capacity, allocates on first write
-		entry.WriteBufOff = int64(size)
+	entry, errno := h.openFile(req.CallerPID, absPath, int32(req.Args[2]), uint32(req.Args[3]))
+	if errno != EOK {
+		req.Reply(errno)
+		return
 	}
 	fdt.Put(newFD, entry)
 	req.Reply(int64(newFD))
 }
 
+// resolveAt returns the absolute path of a request that has a dirfd in arg0
+// and a path in its data page. The kernel sends no page for a NULL path.
+func resolveAt(fdt *fdtable.Table, req *sys.SyscallRequest) (string, int64) {
+	if req.DataVA() == 0 {
+		return "", EFAULT
+	}
+	return fdt.ResolveAt(int32(req.Args[0]), req.PathString())
+}
+
 func (h *syscallHandler) sysFstat(req sys.SyscallRequest) {
-	fdt := h.getShepherd(req.CallerPID).FDT
-	fd := int(req.Arg0())
-	e := fdt.Get(fd)
+	e := h.getShepherd(req.CallerPID).FDT.Get(int(req.Arg0()))
 	if e == nil {
 		req.Reply(EBADF)
 		return
 	}
-
 	buf := req.DataBuf()
-	if buf == nil || len(buf) < 128 {
+	if len(buf) < statBufSize {
 		req.Reply(EFAULT)
 		return
 	}
-
-	if e.Kind == fdtable.KindStdin || e.Kind == fdtable.KindStdout || e.Kind == fdtable.KindStderr {
-		fillStdioStatBuf(buf)
-		req.Reply(128)
+	if errno := h.statEntry(e, buf[:statBufSize]); errno != EOK {
+		req.Reply(errno)
 		return
 	}
-
-	fsErr, err := h.fs.Fstat(e.Handle, buf[:128])
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-	if fsErr != 0 {
-		req.Reply(int64(fsErr))
-		return
-	}
-	req.Reply(128)
+	req.Reply(statBufSize)
 }
 
 func (h *syscallHandler) sysFstatat(req sys.SyscallRequest) {
-	path := req.PathString()
-	fdt := h.getShepherd(req.CallerPID).FDT
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), path)
-	if e != 0 {
-		req.Reply(e)
+	absPath, errno := resolveAt(h.getShepherd(req.CallerPID).FDT, &req)
+	if errno != EOK {
+		req.Reply(errno)
 		return
 	}
 	buf := req.DataBuf()
-	if buf == nil || len(buf) < 128 {
+	if len(buf) < statBufSize {
 		req.Reply(EFAULT)
 		return
 	}
-	fsErr, err := h.fs.Stat(absPath, buf[:128])
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
+	if errno := h.statPath(absPath, buf[:statBufSize]); errno != EOK {
+		req.Reply(errno)
 		return
 	}
-	if fsErr != 0 {
-		req.Reply(int64(fsErr))
-		return
-	}
-	req.Reply(128)
+	req.Reply(statBufSize)
 }
 
 func (h *syscallHandler) sysMkdirat(req sys.SyscallRequest) {
 	fdt := h.getShepherd(req.CallerPID).FDT
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), req.PathString())
+	absPath, e := resolveAt(fdt, &req)
 	if e != 0 {
 		req.Reply(e)
 		return
@@ -1391,7 +1253,7 @@ func (h *syscallHandler) sysMkdirat(req sys.SyscallRequest) {
 
 func (h *syscallHandler) sysUnlinkat(req sys.SyscallRequest) {
 	fdt := h.getShepherd(req.CallerPID).FDT
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), req.PathString())
+	absPath, e := resolveAt(fdt, &req)
 	if e != 0 {
 		req.Reply(e)
 		return
@@ -1426,80 +1288,17 @@ func (h *syscallHandler) sysUnlinkat(req sys.SyscallRequest) {
 }
 
 func (h *syscallHandler) sysRenameat(req sys.SyscallRequest) {
-	// Data page contains "oldpath\0newpath\0". Arg0 = offset of newpath.
-	d := req.Data()
-	if d == nil {
-		req.Reply(EINVAL)
-		return
-	}
-	newOff := int(req.Arg0())
-	if newOff <= 0 || newOff >= len(d) {
-		req.Reply(EINVAL)
-		return
-	}
-	// Extract old path (up to first null).
-	var oldPath string
-	for i := 0; i < newOff; i++ {
-		if d[i] == 0 {
-			oldPath = string(d[:i])
-			break
-		}
-	}
-	// Extract new path (from newOff to next null).
-	var newPath string
-	for i := newOff; i < len(d); i++ {
-		if d[i] == 0 {
-			newPath = string(d[newOff:i])
-			break
-		}
-	}
-	if oldPath == "" || newPath == "" {
-		req.Reply(EINVAL)
-		return
-	}
-	// Resolve relative paths through the caller's CWD.
 	fdt := h.getShepherd(req.CallerPID).FDT
-	oldPath = fdt.ResolvePath(oldPath)
-	newPath = fdt.ResolvePath(newPath)
-
-	err := h.fs.Rename(oldPath, newPath)
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-	req.Reply(0)
+	req.Reply(h.rename(fdt, int32(req.Args[0]), int32(req.Args[2]), req.Data()))
 }
 
 func (h *syscallHandler) sysFtruncate(req sys.SyscallRequest) {
-	shep := h.getShepherd(req.CallerPID)
-	fd := int(req.Args[0])
-	newSize := int64(req.Args[1])
-	e := shep.FDT.Get(fd)
-	if e == nil || e.Kind == fdtable.KindNone {
+	e := h.getShepherd(req.CallerPID).FDT.Get(int(req.Args[0]))
+	if e == nil {
 		req.Reply(EBADF)
 		return
 	}
-	if e.Kind != fdtable.KindFile {
-		req.Reply(EINVAL)
-		return
-	}
-	if err := h.fs.Truncate(e.Handle, newSize); err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-	// Invalidate cached pages beyond the new size.
-	// KNOWN LEAK: the returned entries' handler-side PTEs and physical pages
-	// are NOT torn down here — the kernel doesn't know to release them. They
-	// persist until the next munmap of this fd or shepherd death (whichever
-	// comes first). Proper fix needs a kernel-side "drop these VAs" IPC; for
-	// now we log so we can see how often this leaks in practice.
-	leaked := h.cache.RemoveRange(req.CallerPID, e.Inum, newSize, 1<<62)
-	if len(leaked) > 0 {
-		fmt.Printf("[ftruncate:LEAK] sid=%d fd=%d inum=%d newSize=%d leaked=%d cache entries (handler PTEs orphaned until munmap/death)\n",
-			req.CallerPID, fd, e.Inum, newSize, len(leaked))
-	}
-	e.Size = uint32(newSize)
-	req.Reply(EOK)
+	req.Reply(h.truncateFile(req.CallerPID, e, int64(req.Args[1])))
 }
 
 func (h *syscallHandler) sysGetdents64(req sys.SyscallRequest) {
@@ -1548,9 +1347,11 @@ func (h *syscallHandler) sysGetdents64(req sys.SyscallRequest) {
 	// getdents64 call will pick up at the first dropped entry.
 	delivered := deliveredDirents(src, len(buf))
 	n := delivered.bytes
-	if n > 0 {
-		copy(buf[:n], src[:n])
+	if n == 0 {
+		req.Reply(EINVAL) // no room for even one record
+		return
 	}
+	copy(buf[:n], src[:n])
 	e.Offset += int64(delivered.count)
 	req.Reply(int64(n))
 }
@@ -1586,12 +1387,17 @@ func deliveredDirents(src []byte, maxBytes int) struct {
 
 func (h *syscallHandler) sysFaccessat(req sys.SyscallRequest) {
 	fdt := h.getShepherd(req.CallerPID).FDT
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), req.PathString())
+	absPath, e := resolveAt(fdt, &req)
 	if e != 0 {
 		req.Reply(e)
 		return
 	}
-	if err := h.fs.Access(absPath, uint32(req.Args[2])); err != nil {
+	mode := uint32(req.Args[2])
+	if mode&^7 != 0 {
+		req.Reply(EINVAL)
+		return
+	}
+	if err := h.fs.Access(absPath, mode); err != nil {
 		req.Reply(int64(errToErrno(err)))
 		return
 	}
@@ -1600,7 +1406,7 @@ func (h *syscallHandler) sysFaccessat(req sys.SyscallRequest) {
 
 func (h *syscallHandler) sysFchmodat(req sys.SyscallRequest) {
 	fdt := h.getShepherd(req.CallerPID).FDT
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), req.PathString())
+	absPath, e := resolveAt(fdt, &req)
 	if e != 0 {
 		req.Reply(e)
 		return
@@ -1612,102 +1418,65 @@ func (h *syscallHandler) sysFchmodat(req sys.SyscallRequest) {
 	req.Reply(EOK)
 }
 
+// sysUtimensat handles utimensat(dirfd, path, times, flags). The kernel's data
+// page has the path and a NUL, and behind it the 32 bytes of times when the
+// caller gave any. For a NULL path the page has only the NUL.
 func (h *syscallHandler) sysUtimensat(req sys.SyscallRequest) {
 	fdt := h.getShepherd(req.CallerPID).FDT
-	absPath, e := fdt.ResolveAt(int32(req.Args[0]), req.PathString())
-	if e != 0 {
-		req.Reply(e)
-		return
+	path := req.PathString()
+	var times []byte
+	if req.Args[2] != 0 {
+		page := req.Data()
+		if len(page) != len(path)+1+timesSize {
+			req.Reply(EFAULT)
+			return
+		}
+		times = page[len(path)+1:]
 	}
-	if err := h.fs.SetTimes(absPath, 0, 0, 0); err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-	req.Reply(EOK)
+	req.Reply(h.setTimes(fdt, int32(req.Args[0]), req.Args[1] != 0, path, times, time.Now()))
 }
 
 func (h *syscallHandler) sysReadlinkat(req sys.SyscallRequest) {
 	req.Reply(EINVAL) // no symlinks
 }
 
-// sysStatfs handles statfs(path, buf). We don't have per-volume metadata
-// (the fs shepherd exposes no capacity IPC), so on a valid path we return
-// synthetic-but-reasonable values for a single global filesystem.
+// sysStatfs handles statfs(path, buf).
 func (h *syscallHandler) sysStatfs(req sys.SyscallRequest) {
 	fdt := h.getShepherd(req.CallerPID).FDT
-	path := req.PathString()
-	if path == "" {
-		req.Reply(EINVAL)
-		return
-	}
-	absPath := fdt.ResolvePath(path)
-	if _, _, err := h.fs.Resolve(absPath); err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-	buf := req.DataBuf()
-	if buf == nil || len(buf) < 120 {
+	buf := req.DataBuf() // has the path on entry
+	if len(buf) < statfsBufSize {
 		req.Reply(EFAULT)
 		return
 	}
-	fillSyntheticStatfs(buf[:120])
-	req.Reply(120)
+	absPath, errno := fdt.ResolveAt(fdtable.AT_FDCWD, req.PathString())
+	if errno != EOK {
+		req.Reply(errno)
+		return
+	}
+	if err := h.fs.Statfs(absPath, 0, buf[:statfsBufSize]); err != nil {
+		req.Reply(int64(errToErrno(err)))
+		return
+	}
+	req.Reply(statfsBufSize)
 }
 
-// sysFstatfs handles fstatfs(fd, buf). Same synthetic values as statfs; the
-// fd just needs to be a live file or directory descriptor.
+// sysFstatfs handles fstatfs(fd, buf).
 func (h *syscallHandler) sysFstatfs(req sys.SyscallRequest) {
-	fdt := h.getShepherd(req.CallerPID).FDT
-	fd := int(req.Arg0())
-	e := fdt.Get(fd)
-	if e == nil || e.Kind == fdtable.KindNone {
+	e := h.getShepherd(req.CallerPID).FDT.Get(int(req.Arg0()))
+	if e == nil {
 		req.Reply(EBADF)
 		return
 	}
 	buf := req.DataBuf()
-	if buf == nil || len(buf) < 120 {
+	if len(buf) < statfsBufSize {
 		req.Reply(EFAULT)
 		return
 	}
-	fillSyntheticStatfs(buf[:120])
-	req.Reply(120)
-}
-
-// fillSyntheticStatfs writes a 120-byte linux/arm64 + linux/amd64 struct
-// statfs64 with synthetic values. All fields are 8-byte __fsword_t /
-// fsblkcnt64_t on 64-bit Linux, so the layout is just 15 u64s.
-//
-// Layout (bytes 0..119):
-//
-//	 0:  f_type       = 0xEF53 (EXT2_SUPER_MAGIC — closest match to our ext2 ramdisk)
-//	 8:  f_bsize      = 4096
-//	16:  f_blocks     = 1<<20 (4 GiB total, synthetic)
-//	24:  f_bfree      = 1<<19
-//	32:  f_bavail     = 1<<19
-//	40:  f_files      = 0
-//	48:  f_ffree      = 0
-//	56:  f_fsid       = 0 (two 32-bit zeros)
-//	64:  f_namelen    = 255
-//	72:  f_frsize     = 4096
-//	80:  f_flags      = 0
-//	88:  f_spare[4]   = 0
-func fillSyntheticStatfs(buf []byte) {
-	for i := range buf {
-		buf[i] = 0
+	if errno := h.statfsEntry(e, buf[:statfsBufSize]); errno != EOK {
+		req.Reply(errno)
+		return
 	}
-	p := (*[15]uint64)(unsafe.Pointer(&buf[0]))
-	p[0] = 0xEF53  // f_type
-	p[1] = 4096    // f_bsize
-	p[2] = 1 << 20 // f_blocks
-	p[3] = 1 << 19 // f_bfree
-	p[4] = 1 << 19 // f_bavail
-	p[5] = 0       // f_files
-	p[6] = 0       // f_ffree
-	p[7] = 0       // f_fsid
-	p[8] = 255     // f_namelen
-	p[9] = 4096    // f_frsize
-	p[10] = 0      // f_flags
-	// p[11..14] — f_spare — already zero
+	req.Reply(statfsBufSize)
 }
 
 // ============================================================
@@ -1722,117 +1491,40 @@ func (h *syscallHandler) sysRead(req sys.SyscallRequest) {
 		req.Reply(EBADF)
 		return
 	}
-	if e.Kind == fdtable.KindStdin {
-		// Queue the request for the stdin drainer (main goroutine).
-		// Don't reply — the drainer will reply when input arrives.
-		// sidIncRef here; sidDecRef happens in fulfillRead via stdinDecRefCh.
-		sidIncRef(req.CallerPID)
-		reqQueue.Enqueue(&readDataResponse{req: req, callerSID: req.CallerPID})
-		return
-	}
-	if e.Kind == fdtable.KindStdout || e.Kind == fdtable.KindStderr {
+	if !canRead(e) {
 		req.Reply(EBADF)
-		return
-	}
-	if e.Kind == fdtable.KindPipeWrite {
-		req.Reply(EBADF) // reading the write end is invalid
-		return
-	}
-	if e.Kind == fdtable.KindPipeRead {
-		h.sysReadPipe(req, e)
 		return
 	}
 	if e.Kind == fdtable.KindDir {
 		req.Reply(EISDIR)
 		return
 	}
-	if e.WriteBuf != nil && len(e.WriteBuf) > 0 {
-		if err := h.flushWriteBuf(req.CallerPID, fd, e); err != nil {
-			req.Reply(int64(errToErrno(err)))
-			return
-		}
+	if req.Args[2] == 0 {
+		req.Reply(0)
+		return
 	}
-
 	buf := req.DataBuf()
 	if buf == nil {
 		req.Reply(EFAULT)
 		return
 	}
-	count := int(req.Args[2])
-	if count > len(buf) {
-		count = len(buf)
-	}
-
-	// Check page cache first — if all pages in range are cached, read
-	// directly from cached pages (same physical pages as mmap'd memory).
-	if entries := h.cache.LookupRange(req.CallerPID, e.Inum, e.Offset, count); len(entries) > 0 {
-		if n, ok := readFromCachedPages(entries, e.Offset, buf[:count], count, int64(e.Size)); ok {
-			e.Offset += int64(n)
-			req.Reply(int64(n))
-			return
-		}
-	}
-
-	n, err := h.fs.Read(e.Handle, e.Offset, buf[:count])
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
+	if e.Kind == fdtable.KindStdin {
+		// Queue the request for the stdin drainer (main goroutine).
+		// Don't reply — the drainer will reply when input arrives.
+		// sidIncRef here; sidDecRef happens in fulfillRead via stdinDecRefCh.
+		sidIncRef(req.CallerPID)
+		reqQueue.Enqueue(&readDataResponse{req: req, buf: buf, callerSID: req.CallerPID})
 		return
 	}
-	e.Offset += int64(n)
-	req.Reply(int64(n))
-}
-
-// flushWriteBuf drains e.WriteBuf to ext2 in 4KB chunks (the IPC window size).
-// Called from sysClose, sysFsync, and sysRead before any pass-through I/O.
-func (h *syscallHandler) flushWriteBuf(pid int16, fd int, e *fdtable.Entry) error {
-	buf := e.WriteBuf
-	off := e.WriteBufOff
-	winSize := h.fs.DataLen()
-	for len(buf) > 0 {
-		chunk := buf
-		if len(chunk) > winSize {
-			chunk = chunk[:winSize]
-		}
-		written, err := h.fs.Write(e.Handle, off, chunk)
-		if err != nil {
-			return err
-		}
-		// Keep cached pages coherent with what we just wrote.
-		if entries := h.cache.LookupRange(pid, e.Inum, off, written); len(entries) > 0 {
-			updateCachedPages(entries, off, chunk[:written])
-		}
-		off += int64(written)
-		buf = buf[written:]
+	if e.Kind == fdtable.KindPipeRead {
+		h.sysReadPipe(req, e)
+		return
 	}
-	// Reset to a non-nil zero-capacity slice: keeps "buffering enabled" sentinel
-	// while releasing the backing pages to the GC with no pre-allocation.
-	e.WriteBuf = []byte{}
-	e.WriteBufOff = e.Offset
-	return nil
-}
-
-// writeBufMaxBytes is the maximum number of bytes held in a write buffer before
-// a forced flush. Bounds memory usage and limits data-loss window.
-const writeBufMaxBytes = 1 << 20 // 1 MB
-
-// flushOneBuffer scans all shepherd FD tables and flushes the first non-empty
-// write buffer it finds. Called from the idle-flush hint handler; processes
-// at most one buffer per call so the delegate handler stays responsive.
-func (h *syscallHandler) flushOneBuffer() {
-	for pid, shep := range h.shepherds {
-		flushed := false
-		shep.FDT.Each(func(fd int, e *fdtable.Entry) bool {
-			if len(e.WriteBuf) == 0 {
-				return true // keep scanning
-			}
-			h.flushWriteBuf(pid, fd, e) // ignore error; best-effort idle flush
-			flushed = true
-			return false // processed one buffer; stop
-		})
-		if flushed {
-			return
-		}
+	n := h.readFile(req.CallerPID, e, e.Offset, buf)
+	if n > 0 {
+		e.Offset += n
 	}
+	req.Reply(n)
 }
 
 func (h *syscallHandler) sysWrite(req sys.SyscallRequest) {
@@ -1861,6 +1553,18 @@ func (h *syscallHandler) sysWrite(req sys.SyscallRequest) {
 		fmt.Printf("[lin:write] sid=%d fd=%d is pipe READ end, EBADF, %d bytes dropped\n",
 			req.CallerPID, fd, len(data))
 	}
+	if !canWrite(e) {
+		req.Reply(EBADF)
+		return
+	}
+	if req.Args[2] == 0 {
+		req.Reply(0)
+		return
+	}
+	if data == nil {
+		req.Reply(EFAULT)
+		return
+	}
 	if e.Kind == fdtable.KindStdout || e.Kind == fdtable.KindStderr {
 		// MAZ-149 redesign: console fd 1/2 writes normally take the kernel
 		// fast path (UART push + fire-and-forget display delegate) and never
@@ -1871,90 +1575,26 @@ func (h *syscallHandler) sysWrite(req sys.SyscallRequest) {
 		// write, so emit to serial (fast interrupt-driven TX ring,
 		// CR-before-LF) + the linux-ui display here, preserving the fd (1 vs
 		// 2) so stderr stays distinct, then Reply. No double-emit either way.
-		if len(data) > 0 {
-			// suppressSerialCopy (SUPPRESS_SERIAL_STDIO_COPY) suppresses the
-			// serial copy of delegated stdio; the linux-ui display still gets it.
-			if !suppressSerialCopy {
-				sys.UartWrite(addCRBeforeLF(data))
-			}
-			if h.displayFeed != nil {
-				// The caller's data page is reclaimed on Reply; the display
-				// channel is drained asynchronously, so hand it an owned copy.
-				cp := make([]byte, len(data))
-				copy(cp, data)
-				h.displayFeed(byte(fd), cp)
-			}
+		// suppressSerialCopy (SUPPRESS_SERIAL_STDIO_COPY) suppresses the
+		// serial copy of delegated stdio; the linux-ui display still gets it.
+		if !suppressSerialCopy {
+			sys.UartWrite(addCRBeforeLF(data))
+		}
+		if h.displayFeed != nil {
+			// The caller's data page is reclaimed on Reply; the display
+			// channel is drained asynchronously, so hand it an owned copy.
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			h.displayFeed(byte(fd), cp)
 		}
 		req.Reply(int64(len(data)))
-		return
-	}
-	if e.Kind == fdtable.KindStdin {
-		req.Reply(EBADF)
-		return
-	}
-	if e.Kind == fdtable.KindPipeRead {
-		req.Reply(EBADF) // writing the read end is invalid
 		return
 	}
 	if e.Kind == fdtable.KindPipeWrite {
 		h.sysWritePipe(req, e)
 		return
 	}
-	if data == nil {
-		req.Reply(ENOSYS)
-		return
-	}
-
-	// Buffered path: accumulate sequential writes and defer IPC to fsync/close.
-	if e.WriteBuf != nil {
-		bufEnd := e.WriteBufOff + int64(len(e.WriteBuf))
-		if e.Offset == bufEnd {
-			// Contiguous — append and return immediately, no IPC to fs.
-			e.WriteBuf = append(e.WriteBuf, data...)
-			e.Offset += int64(len(data))
-			if uint32(e.Offset) > e.Size {
-				e.Size = uint32(e.Offset)
-			}
-			// Force flush once the buffer reaches the size cap.
-			if len(e.WriteBuf) >= writeBufMaxBytes {
-				if err := h.flushWriteBuf(req.CallerPID, fd, e); err != nil {
-					req.Reply(int64(errToErrno(err)))
-					return
-				}
-			}
-			req.Reply(int64(len(data)))
-			return
-		}
-		// Non-contiguous write (seek happened) — flush buffer first, then fall
-		// through to the direct write path below.
-		if err := h.flushWriteBuf(req.CallerPID, fd, e); err != nil {
-			req.Reply(int64(errToErrno(err)))
-			return
-		}
-	}
-
-	// Direct write path: send data to ext2 immediately.
-	// Also used for the first chunk after a seek flushes the buffer.
-	written, err := h.fs.Write(e.Handle, e.Offset, data)
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-
-	// Keep cached pages coherent with on-disk data.
-	if entries := h.cache.LookupRange(req.CallerPID, e.Inum, e.Offset, written); len(entries) > 0 {
-		updateCachedPages(entries, e.Offset, data[:written])
-	}
-
-	e.Offset += int64(written)
-	if uint32(e.Offset) > e.Size {
-		e.Size = uint32(e.Offset)
-	}
-	if e.WriteBuf != nil {
-		// Re-arm buffer starting at new position for future sequential writes.
-		e.WriteBufOff = e.Offset
-	}
-	req.Reply(int64(written))
+	req.Reply(h.writeFile(req.CallerPID, e, data))
 }
 
 func (h *syscallHandler) sysWritev(req sys.SyscallRequest) {
@@ -1968,91 +1608,56 @@ func (h *syscallHandler) sysReadv(req sys.SyscallRequest) {
 // sysPread64 implements pread64(fd, buf, count, offset).
 // Like read but uses the caller-supplied offset without changing the fd position.
 func (h *syscallHandler) sysPread64(req sys.SyscallRequest) {
-	fdt := h.getShepherd(req.CallerPID).FDT
-	fd := int(req.Arg0())
-	e := fdt.Get(fd)
-	if e == nil {
-		req.Reply(EBADF)
-		return
+	e, errno := h.positioned(&req)
+	if errno == EOK && !canRead(e) {
+		errno = EBADF
 	}
-	if e.Kind != fdtable.KindFile {
-		req.Reply(ESPIPE)
-		return
-	}
-
-	buf := req.DataBuf()
-	if buf == nil {
+	switch {
+	case errno != EOK:
+		req.Reply(errno)
+	case e.Kind == fdtable.KindDir:
+		req.Reply(EISDIR)
+	case req.Args[2] == 0:
+		req.Reply(0)
+	case req.DataBuf() == nil:
 		req.Reply(EFAULT)
-		return
+	default:
+		req.Reply(h.readFile(req.CallerPID, e, int64(req.Args[3]), req.DataBuf()))
 	}
-	count := int(req.Args[2])
-	if count > len(buf) {
-		count = len(buf)
-	}
-	offset := int64(req.Args[3])
+}
 
-	// Check page cache first — if all pages in range are cached, read
-	// directly from cached pages (same physical pages as mmap'd memory).
-	if entries := h.cache.LookupRange(req.CallerPID, e.Inum, offset, count); len(entries) > 0 {
-		if n, ok := readFromCachedPages(entries, offset, buf[:count], count, int64(e.Size)); ok {
-			req.Reply(int64(n))
-			return
-		}
+// positioned returns the entry a pread64 or pwrite64 is about.
+func (h *syscallHandler) positioned(req *sys.SyscallRequest) (*fdtable.Entry, int64) {
+	if int64(req.Args[3]) < 0 {
+		return nil, EINVAL
 	}
-
-	n, err := h.fs.Read(e.Handle, offset, buf[:count])
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
+	e := h.getShepherd(req.CallerPID).FDT.Get(int(req.Arg0()))
+	if e == nil {
+		return nil, EBADF
 	}
-	req.Reply(int64(n))
+	if e.Kind != fdtable.KindFile && e.Kind != fdtable.KindDir {
+		return nil, ESPIPE
+	}
+	return e, EOK
 }
 
 // sysPwrite64 implements pwrite64(fd, buf, count, offset).
 // Like write but uses the caller-supplied offset without changing the fd position.
 func (h *syscallHandler) sysPwrite64(req sys.SyscallRequest) {
-	fdt := h.getShepherd(req.CallerPID).FDT
-	fd := int(req.Arg0())
-	data := req.Data()
-
-	e := fdt.Get(fd)
-	if e == nil {
-		req.Reply(EBADF)
-		return
+	e, errno := h.positioned(&req)
+	if errno == EOK && !canWrite(e) {
+		errno = EBADF
 	}
-	if e.Kind != fdtable.KindFile {
-		req.Reply(ESPIPE)
-		return
-	}
-	if data == nil {
+	switch {
+	case errno != EOK:
+		req.Reply(errno)
+	case req.Args[2] == 0:
+		req.Reply(0)
+	case req.Data() == nil:
 		req.Reply(EFAULT)
-		return
+	default:
+		req.Reply(h.pwriteFile(req.CallerPID, e, int64(req.Args[3]), req.Data()))
 	}
-
-	offset := int64(req.Args[3])
-
-	// Always write through ext2 first — this ensures the on-disk file is
-	// up to date so that mmap page faults after re-mmap see the correct data.
-	// The old "fast path" that bypassed ext2 broke mmap/pwrite coherence:
-	// pwrite updated cached pages only, then bolt re-mmapped, new page faults
-	// read from ext2 which still had zeros → bbolt panic.
-	written, err := h.fs.Write(e.Handle, offset, data)
-	if err != nil {
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
-
-	// Update any cached pages that overlap so mmap reads without
-	// re-faulting also see the new data.
-	if entries := h.cache.LookupRange(req.CallerPID, e.Inum, offset, written); len(entries) > 0 {
-		updateCachedPages(entries, offset, data[:written])
-	}
-
-	endPos := offset + int64(written)
-	if uint32(endPos) > e.Size {
-		e.Size = uint32(endPos)
-	}
-	req.Reply(int64(written))
 }
 
 // sysMmapPageFill handles kernel requests to fill a file-backed mmap page.
@@ -2071,14 +1676,11 @@ func (h *syscallHandler) sysMmapPageFill(req sys.SyscallRequest) {
 		return
 	}
 
-	// Flush any pending write buffer to ext2 before filling the page.
-	// sysWrite buffers sequential writes in e.WriteBuf without writing to ext2
-	// immediately. If the caller wrote data then mmap'd the same fd, the page
-	// fault arrives here before the buffer is flushed — ext2 would return zeros.
-	if len(e.WriteBuf) > 0 {
-		if err := h.flushWriteBuf(req.CallerPID, fd, e); err != nil {
-			fmt.Printf("[mmap-fill] sid=%d fd=%d flush err: %v\n", req.CallerPID, fd, err)
-		}
+	// Written data that is still pending has to be in the page.
+	if err := h.pending.Flush(e.Inum); err != nil {
+		fmt.Printf("[mmap-fill] sid=%d fd=%d flush err: %v\n", req.CallerPID, fd, err)
+		req.Reply(int64(errToErrno(err)))
+		return
 	}
 
 	buf := req.DataBuf()
@@ -2176,20 +1778,22 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 	// generate syscalls, so we have no way to track which pages changed.
 	// Range-bounded flush is an optimization; flushing the whole inode is
 	// always safe (just extra IO).
-	flushByHandle := func(handle uint32, offset int64, data []byte) (int, error) {
-		return h.writePageByHandle(callerSID, handle, offset, data)
-	}
+	inums := []uint32{inum}
 	if allFDs || !inumKnown {
+		inums = h.cache.InumsFor(callerSID)
 		if !allFDs {
-			inums := h.cache.InumsFor(callerSID)
 			fmt.Printf("[pageCache:FALLBACK_ALLFDS] sid=%d fd=%d inumCount=%d (fd not in fdt, draining all)\n", callerSID, fd, len(inums))
 			for _, inum := range inums {
 				fmt.Printf("[pageCache:DRAIN] sid=%d inum=%d\n", callerSID, inum)
 			}
 		}
-		h.cache.FlushAllPagesForSID(callerSID, flushByHandle)
-	} else {
-		h.cache.FlushAllPagesForInum(callerSID, inum, flushByHandle)
+	}
+	for _, inum := range inums {
+		// munmap has no error for this. Pending writes stay for the next
+		// fsync or close to report; the pages are gone after this call.
+		if err := h.writeBack(callerSID, inum); err != nil {
+			fmt.Printf("[mmap-flush] sid=%d inum=%d: %v\n", callerSID, inum, err)
+		}
 	}
 
 	// Remove up to 511 entries and write their VAs to the response page.
@@ -2222,32 +1826,12 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 	req.Reply(int64(count))
 }
 
-// writePageByHandle writes a single page to ext2 using a stored fs handle
-// directly, bypassing the FDT. Used by mmap flush paths because the cache
-// is keyed by inode and stores its own copy of the handle — the original
-// fd may have been closed (Linux semantics: mmap survives close) and the
-// FDT lookup would fail. The fs handle stays alive across close so long
-// as cache pages reference it (sysClose checks HasPagesFor).
-func (h *syscallHandler) writePageByHandle(sid int16, handle uint32, offset int64, data []byte) (int, error) {
-	if handle == 0 {
-		return 0, nil
-	}
-	written, err := h.fs.Write(handle, offset, data)
-	if err != nil {
-		return 0, err
-	}
-	// We don't update e.Size here — if the fd is still open and the size
-	// changed, a subsequent fstat will go through to ext2 which returns
-	// the authoritative size. Keeping e.Size stale is harmless because
-	// only the original fd's reads use it, and they typically don't
-	// straddle the just-flushed mmap region.
-	_ = sid
-	return written, nil
-}
-
 // ============================================================
 // Helpers
 // ============================================================
+
+// fsErrno is the error of a negative errno from fs.
+func fsErrno(errno int32) error { return fsclient.ErrnoErr(errno) }
 
 // errToErrno converts an fsclient error to a negative errno value.
 func errToErrno(err error) int32 {

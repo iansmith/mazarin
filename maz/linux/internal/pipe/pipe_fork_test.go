@@ -14,7 +14,7 @@ import (
 // TestForkWriteEnd_WriterCountIncrements verifies that forking a write-end
 // increments the shared writer count from 1 to 2.
 func TestForkWriteEnd_WriterCountIncrements(t *testing.T) {
-	_, w := New(0)
+	_, w := New()
 	if w.b.writers != 1 {
 		t.Fatalf("initial writers = %d, want 1", w.b.writers)
 	}
@@ -33,7 +33,7 @@ func TestForkWriteEnd_WriterCountIncrements(t *testing.T) {
 // parent has (read, write); fork gives write-fork to child; Close on fork
 // decrements writers 2→1; Close on original decrements 1→0; read returns EOF.
 func TestForkWriteEnd_BothCloseProducesEOF(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	wFork := w.Fork() // child inherits; writers == 2
 
 	// Child's exec sweep closes its copy first.
@@ -63,7 +63,7 @@ func TestForkWriteEnd_BothCloseProducesEOF(t *testing.T) {
 // TestForkWriteEnd_CloseIdempotent verifies that calling Close twice on the
 // forked write-end only decrements writers once (idempotent, matching End.Close).
 func TestForkWriteEnd_CloseIdempotent(t *testing.T) {
-	_, w := New(0)
+	_, w := New()
 	wFork := w.Fork() // writers == 2
 	wFork.Close()
 	wFork.Close() // second close must be a no-op
@@ -75,7 +75,7 @@ func TestForkWriteEnd_CloseIdempotent(t *testing.T) {
 // TestForkReadEnd_SharesBuf verifies that forking a read-end produces a new
 // End sharing the same buf without changing the writer count.
 func TestForkReadEnd_SharesBuf(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	rFork := r.Fork()
 	if r.b != rFork.b {
 		t.Error("forked read-end does not share the parent's buf")
@@ -89,7 +89,7 @@ func TestForkReadEnd_SharesBuf(t *testing.T) {
 // TestForkReadEnd_SeesData verifies that data written to the write-end is
 // readable from both the original and the forked read-end (they share the buf).
 func TestForkReadEnd_SeesData(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	rFork := r.Fork()
 
 	if _, err := w.Write([]byte("hi")); err != nil {
@@ -111,7 +111,7 @@ func TestForkReadEnd_SeesData(t *testing.T) {
 
 // TestForkClosedPanics verifies that Fork on a closed End panics.
 func TestForkClosedPanics(t *testing.T) {
-	_, w := New(0)
+	_, w := New()
 	w.Close()
 	defer func() {
 		if r := recover(); r == nil {

@@ -14,7 +14,7 @@ import (
 // TestPipe2CreatesLinkedPair verifies the (read, write) pair is linked:
 // bytes written to the write end are readable on the read end, in FIFO order.
 func TestPipe2CreatesLinkedPair(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	if r == nil || w == nil {
 		t.Fatal("New returned a nil end")
 	}
@@ -41,30 +41,10 @@ func TestPipe2CreatesLinkedPair(t *testing.T) {
 	}
 }
 
-// TestPipe2ONonblockSetsBit verifies O_NONBLOCK propagation to both ends.
-// (The ticket calls out honoring O_NONBLOCK alongside O_CLOEXEC.)
-func TestPipe2ONonblockSetsBit(t *testing.T) {
-	r, w := New(ONONBLOCK)
-	if !r.Nonblock() {
-		t.Error("read end: Nonblock()==false with O_NONBLOCK, want true")
-	}
-	if !w.Nonblock() {
-		t.Error("write end: Nonblock()==false with O_NONBLOCK, want true")
-	}
-
-	rb, wb := New(0)
-	if rb.Nonblock() {
-		t.Error("read end: Nonblock()==true without O_NONBLOCK, want false")
-	}
-	if wb.Nonblock() {
-		t.Error("write end: Nonblock()==true without O_NONBLOCK, want false")
-	}
-}
-
 // TestPipeEOFWhenWriteEndClosed verifies that once the write end is closed and
 // the buffer is drained, the read end returns 0 bytes with no error (EOF).
 func TestPipeEOFWhenWriteEndClosed(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 
 	// Buffered data is still readable after the writer closes.
 	msg := []byte("tail bytes")
@@ -96,7 +76,7 @@ func TestPipeEOFWhenWriteEndClosed(t *testing.T) {
 // buffered data AND at least one write end still open reports ErrWouldBlock
 // (so the shepherd parks the request), and a later read after a write succeeds.
 func TestPipeReadBlocksThenWakes(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 
 	// No data, writer still open → would block (park).
 	got := make([]byte, 8)
@@ -124,7 +104,7 @@ func TestPipeReadBlocksThenWakes(t *testing.T) {
 // TestParkReleasedOnWrite verifies a parked reader token is returned only once
 // the pipe becomes readable (a write lands), and is returned FIFO.
 func TestParkReleasedOnWrite(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 
 	r.Park("reader-A")
 	r.Park("reader-B")
@@ -150,7 +130,7 @@ func TestParkReleasedOnWrite(t *testing.T) {
 // TestParkReleasedOnWriterClose verifies a parked reader is released at EOF
 // (the last writer closed with the buffer drained) so the shepherd can reply 0.
 func TestParkReleasedOnWriterClose(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	r.Park("reader")
 
 	if got := r.TakeWaiters(); got != nil {

@@ -67,10 +67,8 @@ func TestOpenatOCloexecSetsBit(t *testing.T) {
 // closes (and frees) exactly the FDs whose Cloexec bit is set, leaving
 // every non-cloexec FD — including the stdio FDs 0/1/2 — intact.
 //
-// The sweep takes a per-handle close callback so the fs-side handle is
-// released through the caller's fs client. The callback must be invoked
-// once per closed cloexec FD that owns an fs handle, and the swept slots
-// must become free in the table.
+// The callback, which releases what the entry holds, must be invoked once per
+// closed cloexec FD, and the swept slots must become free in the table.
 func TestCloseCloexecFDsSweep(t *testing.T) {
 	tbl := New()
 
@@ -80,21 +78,21 @@ func TestCloseCloexecFDsSweep(t *testing.T) {
 	//   fd 3: file, cloexec      → must be closed + freed
 	//   fd 4: file, NOT cloexec  → must survive
 	//   fd 5: dir,  cloexec      → must be closed + freed
-	//   fd 6: file, cloexec, no fs handle (handle==0) → freed, no close cb
+	//   fd 6: file, cloexec, no fs handle (handle==0) → freed as well
 	tbl.Put(3, &Entry{Kind: KindFile, Handle: 100, Cloexec: true})
 	tbl.Put(4, &Entry{Kind: KindFile, Handle: 200, Cloexec: false})
 	tbl.Put(5, &Entry{Kind: KindDir, Handle: 300, Cloexec: true})
 	tbl.Put(6, &Entry{Kind: KindFile, Handle: 0, Cloexec: true})
 
 	var closed []uint32
-	tbl.CloseCloexecFDs(func(handle uint32) {
-		closed = append(closed, handle)
+	tbl.CloseCloexecFDs(func(e *Entry) {
+		closed = append(closed, e.Handle)
 	})
 
-	// Exactly the cloexec FDs that own a real fs handle get the close cb.
-	wantClosed := map[uint32]bool{100: true, 300: true}
+	// Exactly the cloexec FDs get the close cb.
+	wantClosed := map[uint32]bool{100: true, 300: true, 0: true}
 	if len(closed) != len(wantClosed) {
-		t.Fatalf("close callback fired for handles %v, want exactly %v", closed, []uint32{100, 300})
+		t.Fatalf("close callback fired for handles %v, want exactly %v", closed, []uint32{100, 300, 0})
 	}
 	for _, h := range closed {
 		if !wantClosed[h] {

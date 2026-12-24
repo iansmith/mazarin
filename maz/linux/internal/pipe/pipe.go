@@ -29,10 +29,6 @@ import (
 	"sync/atomic"
 )
 
-// ONONBLOCK is O_NONBLOCK as seen on the pipe2 flags argument. Linux ARM64 and
-// x86_64 share the value (asm-generic + x86 agree).
-const ONONBLOCK = 0x800
-
 // bufCap bounds a single pipe's buffer. The fork/exec consumers this ticket
 // feeds (cmd.Stdout capture, the errpipe success protocol) carry at most a few
 // bytes, so one page is ample; capping at a page keeps shepherd memory in
@@ -48,7 +44,7 @@ var ErrWouldBlock = errors.New("pipe: operation would block")
 // buf is the shared FIFO byte buffer behind a (read, write) End pair. Both
 // ends point at the same *buf; the read End drains it, the write End fills it.
 // writers counts open write ends so Read can distinguish "no data yet" (block)
-// from "no data ever again" (EOF). flags is the pipe2 creation flags argument.
+// from "no data ever again" (EOF).
 //
 // waiters holds opaque tokens for read requests the shepherd has parked on an
 // empty pipe (one per blocked reader). The pipe package never inspects a token;
@@ -63,7 +59,6 @@ var ErrWouldBlock = errors.New("pipe: operation would block")
 type buf struct {
 	data          []byte
 	writers       int
-	flags         int
 	waiters       []any
 	writerWaiters []any
 
@@ -78,19 +73,18 @@ type buf struct {
 
 // End is one end of a pipe — either the read end or the write end. Both ends
 // share the same underlying buffer. isWriter distinguishes the two so Close on
-// the write end can decrement the shared writer count. The Nonblock flag is
-// derived from the pipe2 flags argument (stored on the shared buf) and applies
-// to both ends.
+// the write end can decrement the shared writer count. Whether an operation may
+// block is up to the fd (O_NONBLOCK), so it is the caller's business.
 type End struct {
 	b        *buf
 	isWriter bool
 	closed   bool
 }
 
-// New creates a linked (read, write) End pair sharing a fresh buffer. flags is
-// the pipe2(2) flags argument; both ends inherit O_NONBLOCK from it. The pair starts with one open writer.
-func New(flags int) (read *End, write *End) {
-	b := &buf{writers: 1, flags: flags}
+// New creates a linked (read, write) End pair sharing a fresh buffer. The pair
+// starts with one open writer.
+func New() (read *End, write *End) {
+	b := &buf{writers: 1}
 	return &End{b: b}, &End{b: b, isWriter: true}
 }
 
@@ -118,11 +112,6 @@ func (e *End) Fork() *End {
 		return &End{b: e.b, isWriter: true}
 	}
 	return &End{b: e.b}
-}
-
-// Nonblock reports whether this end was created with O_NONBLOCK.
-func (e *End) Nonblock() bool {
-	return e.b.flags&ONONBLOCK != 0
 }
 
 // Write appends p to the pipe buffer and returns the number of bytes accepted.

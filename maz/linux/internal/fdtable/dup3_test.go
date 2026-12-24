@@ -24,7 +24,7 @@ import (
 // Path), and sets Cloexec from the O_CLOEXEC flag.
 func TestDup3CopiesEntryToNewFD(t *testing.T) {
 	tbl := New()
-	tbl.Put(3, &Entry{Kind: KindFile, Handle: 100, Inum: 42, Offset: 7, Size: 99, Path: "/a"})
+	tbl.Put(3, &Entry{Kind: KindFile, Handle: 100, Inum: 42, Offset: 7, Path: "/a"})
 
 	got, errno := tbl.Dup3(3, 5, 0, nil)
 	if errno != 0 {
@@ -152,7 +152,7 @@ func TestDup3BadNewFDIsEBADF(t *testing.T) {
 // making the reader see a premature EOF before the child ever wrote anything.
 func TestDup3PipeWriteEndForksReference(t *testing.T) {
 	tbl := New()
-	rEnd, wEnd := pipe.New(0)
+	rEnd, wEnd := pipe.New()
 	tbl.Put(3, &Entry{Kind: KindPipeWrite, Pipe: wEnd})
 
 	if _, errno := tbl.Dup3(3, 1, 0, nil); errno != 0 {

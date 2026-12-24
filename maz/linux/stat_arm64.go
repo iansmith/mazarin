@@ -4,12 +4,13 @@ package main
 
 import "encoding/binary"
 
-// fillStdioStatBuf writes a minimal stat struct for stdin/stdout/stderr.
+// fillModeStatBuf writes a stat struct that has only a mode, for fds that are
+// not files.
 // ARM64 layout: st_mode at offset 16 (uint32).
-func fillStdioStatBuf(buf []byte) {
+func fillModeStatBuf(buf []byte, mode uint32) {
 	for i := range buf[:128] {
 		buf[i] = 0
 	}
 	le := binary.LittleEndian
-	le.PutUint32(buf[16:], 0020666) // S_IFCHR | 0666
+	le.PutUint32(buf[16:], mode)
 }

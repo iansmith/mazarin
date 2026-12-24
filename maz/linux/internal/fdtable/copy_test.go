@@ -97,17 +97,17 @@ func TestCopy_FreeFDInChildDoesNotAffectParent(t *testing.T) {
 //      After the copy buf.writers must be 2 (one for each live write-end).
 //   3. execve in the child: CloseCloexecFDs sweeps wEnd in the child.
 //      This must call wEnd.Close() (decrement writers: 2 → 1).
-//   4. Post-exec, parent closes its own write-end (releaseFDResources): writers 1 → 0.
+//   4. Post-exec, parent closes its own write-end (sysClose): writers 1 → 0.
 //   5. Parent reads from rEnd → gets EOF (0, nil). os/exec interprets this as
 //      "exec succeeded".
 //
 // If Copy drops the entry: child has no wEnd at all, CloseCloexecFDs closes nothing,
 // writers stays 1, parent read blocks forever.
-// Without the Pipe.Close() call in CloseCloexecFDs: writers stays 2, parent
+// Without the callback in CloseCloexecFDs: writers stays 2, parent
 // read blocks forever even after parent closes its own write-end.
 func TestErrpipeCloseContract(t *testing.T) {
 	parent := New()
-	rEnd, wEnd := pipe.New(0)
+	rEnd, wEnd := pipe.New()
 	// Pipe read-end is NOT cloexec (parent keeps it to read exec-status).
 	parent.Put(3, &Entry{Kind: KindPipeRead, Pipe: rEnd, Cloexec: false})
 	// Pipe write-end IS cloexec: must close at exec.
@@ -122,10 +122,10 @@ func TestErrpipeCloseContract(t *testing.T) {
 	}
 
 	// Step 3: child execve — sweep cloexec FDs.
-	// This must call Pipe.Close() on the child's write-end, decrementing writers: 2 → 1.
-	child.CloseCloexecFDs(nil)
+	// This must close the child's write-end, decrementing writers: 2 → 1.
+	child.CloseCloexecFDs(closeEnd)
 
-	// Step 4: parent closes its own write-end (releaseFDResources equivalent).
+	// Step 4: parent closes its own write-end (sysClose).
 	// writers: 1 → 0.
 	if e := parent.Get(4); e != nil && e.Pipe != nil {
 		e.Pipe.Close()
@@ -137,7 +137,7 @@ func TestErrpipeCloseContract(t *testing.T) {
 	n, err := rEnd.Read(buf)
 	if n != 0 || err != nil {
 		t.Errorf("errpipe read after both write-ends closed: got (%d, %v), want (0, nil) [EOF].\n"+
-			"If err==pipe.ErrWouldBlock: writers>0 (CloseCloexecFDs did not call Pipe.Close).\n"+
+			"If err==pipe.ErrWouldBlock: writers>0 (CloseCloexecFDs did not close the entry).\n"+
 			"If child.Get(4)==nil above: Copy did not inherit the write-end.", n, err)
 	}
 }
@@ -154,7 +154,7 @@ func TestCopy_CloexecEntryNotInChild(t *testing.T) {
 	parent.Put(4, &Entry{Kind: KindFile, Handle: 0x20, Cloexec: false})
 
 	child := parent.Copy()
-	child.CloseCloexecFDs(nil)
+	child.CloseCloexecFDs(closeEnd)
 
 	if child.Get(3) != nil {
 		t.Error("fd 3 (cloexec) still open in child after CloseCloexecFDs sweep")
@@ -165,5 +165,12 @@ func TestCopy_CloexecEntryNotInChild(t *testing.T) {
 	// Parent's table must be untouched by the child's sweep.
 	if parent.Get(3) == nil {
 		t.Error("child's CloseCloexecFDs removed fd 3 from the PARENT's table; tables must be independent")
+	}
+}
+
+// closeEnd is the part of the shepherd's closeEntry that is about pipes.
+func closeEnd(e *Entry) {
+	if e.Pipe != nil {
+		e.Pipe.Close()
 	}
 }

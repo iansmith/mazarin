@@ -51,6 +51,8 @@ const MaxFDs = 256
 // CloexecFromFlags so the value is never duplicated.
 const OCLOEXEC = 0x80000
 
+const oWRONLY = 0x1
+
 // File type constants (matching ext2 FT values used on the fs side).
 const (
 	FtFile uint8 = 1
@@ -79,28 +81,20 @@ func CloexecFromFlags(flags int32) bool {
 }
 
 // Entry tracks one open file descriptor. The Handle field is an opaque
-// fs-side handle returned by OpOpen; Offset and Size are managed locally.
+// fs-side handle returned by OpOpen; Offset is managed locally.
 type Entry struct {
 	Kind   Kind
 	Handle uint32 // fs-side handle (from IPC OpOpen)
-	Inum   uint32 // ext2 inode number — stable identity for cache keys
+	Inum   uint32 // the file's ipc.FileID — stable identity for cache keys
 	Offset int64  // current byte position
-	Size   uint32 // cached file size
 	Ftype  uint8  // FtFile or FtDir
-	Flags  int32  // O_RDONLY, O_WRONLY, O_RDWR, etc.
+	Flags  int32  // access mode and status flags, as F_GETFL returns them
 	Path   string // absolute path that was opened (for diagnostics)
 
 	// Cloexec marks this fd close-on-exec. Set at creation (openat/pipe2 via
 	// CloexecFromFlags), toggled by fcntl(F_SETFD), and acted on by the exec
 	// step (CloseCloexecFDs). See the package doc for the full contract.
 	Cloexec bool
-
-	// WriteBuf accumulates sequential write() data in the linux shepherd so
-	// many small writes from bleve/zapx collapse into one IPC round-trip on
-	// fsync/close. WriteBufOff is the file offset where the buffer starts.
-	// nil means buffering is disabled for this fd.
-	WriteBuf    []byte
-	WriteBufOff int64
 
 	// Pipe is the data-plane end backing a KindPipeRead/KindPipeWrite fd
 	// (created by pipe2). nil for every other Kind. The read and write ends
@@ -121,8 +115,8 @@ type Table struct {
 func New() *Table {
 	t := &Table{Cwd: "/"}
 	t.entries[0] = &Entry{Kind: KindStdin}
-	t.entries[1] = &Entry{Kind: KindStdout}
-	t.entries[2] = &Entry{Kind: KindStderr}
+	t.entries[1] = &Entry{Kind: KindStdout, Flags: oWRONLY}
+	t.entries[2] = &Entry{Kind: KindStderr, Flags: oWRONLY}
 	return t
 }
 
@@ -174,32 +168,17 @@ func (t *Table) Each(fn func(fd int, e *Entry) bool) {
 // exactly the FDs whose Cloexec bit is set, leaving every non-cloexec FD —
 // including the stdio FDs 0/1/2 — intact.
 //
-// closeHandle is invoked once per swept FD that owns an fs handle
-// (Handle != 0), so the caller can release the fs-side handle through its own
-// fs client (MAZ-113 passes h.fs.Close). FDs with Handle == 0 (e.g. pipe ends
-// or stdio) are freed without a callback. The callback decouples the sweep
-// from the fs IPC client so it is host-testable.
-//
-// For pipe entries, Pipe.Close() is called unconditionally so the shared
-// pipe buffer's writer reference count is decremented. This is the mechanism
-// by which the parent's errpipe read-end receives EOF after exec: the write-end
-// was opened O_CLOEXEC, so its Close() here drops writers to zero, unblocking
-// the parent's os/exec.Run().
-//
-// Unlike sysClose, this does not preserve orphaned handles for surviving
-// mmaps: exec replaces the address space, so there are no surviving mappings
-// to flush.
-func (t *Table) CloseCloexecFDs(closeHandle func(handle uint32)) {
+// closeEntry gives back what a swept entry holds: its fs handle or its pipe
+// end. It is a callback so that the sweep needs no fs client and can be tested
+// on the host. Closing the pipe ends is what gives the parent's errpipe
+// read-end its EOF after exec: the write-end was opened O_CLOEXEC, so the sweep
+// drops the last writer, unblocking the parent's os/exec.Run().
+func (t *Table) CloseCloexecFDs(closeEntry func(e *Entry)) {
 	for fd, e := range t.entries {
 		if e == nil || !e.Cloexec {
 			continue
 		}
-		if e.Handle != 0 && closeHandle != nil {
-			closeHandle(e.Handle)
-		}
-		if e.Pipe != nil {
-			e.Pipe.Close()
-		}
+		closeEntry(e)
 		t.Free(fd)
 	}
 }
@@ -214,18 +193,13 @@ func (t *Table) CloseCloexecFDs(closeHandle func(handle uint32)) {
 // decrements it to the pre-fork count, and a later Close on the parent's End
 // decrements it to zero — only then does the read end see EOF. This mirrors
 // Linux's get_file() reference-count increment inside copy_files().
-//
-// WriteBuf is zeroed on every copied entry (write buffers are per-fd, like
-// Dup3 — they must not be shared across a fork boundary).
 func (t *Table) Copy() *Table {
 	child := &Table{Cwd: t.Cwd}
 	for fd, e := range t.entries {
 		if e == nil {
 			continue
 		}
-		dup := *e          // independent Entry struct (value copy of all fields)
-		dup.WriteBuf = nil // write buffers are per-fd, never inherited
-		dup.WriteBufOff = 0
+		dup := *e // independent Entry struct (value copy of all fields)
 		if e.Pipe != nil {
 			dup.Pipe = e.Pipe.Fork()
 		}
@@ -253,8 +227,7 @@ func (t *Table) Copy() *Table {
 // open-file identity (Handle/Inum/Path) but gets its own Offset. (Real Linux
 // shares one open-file description; this shepherd keeps the offset on the entry,
 // so a copy is the closest approximation and is sufficient for the fork/exec
-// inheritance use case.) The copy never inherits oldfd's WriteBuf: a half-built
-// write buffer belongs to one fd, not its dup.
+// inheritance use case.)
 //
 // A pipe entry's End is Fork()'d rather than aliased, mirroring Copy(): oldfd
 // and newfd become independent references to the same shared buffer, each
@@ -290,8 +263,6 @@ func (t *Table) Dup3(oldfd, newfd int, flags int32, closeNewFD func(e *Entry)) (
 		t.Free(newfd)
 	}
 	dup := *old
-	dup.WriteBuf = nil
-	dup.WriteBufOff = 0
 	dup.Cloexec = CloexecFromFlags(flags)
 	if old.Pipe != nil {
 		dup.Pipe = old.Pipe.Fork()
@@ -323,7 +294,7 @@ func (t *Table) ResolvePath(p string) string {
 
 // ResolveAt resolves a (dirfd, path) pair to a canonical absolute path,
 // applying Linux *at-family rules:
-//   - empty path → EINVAL (callers that want AT_EMPTY_PATH must check it
+//   - empty path → ENOENT (callers that want AT_EMPTY_PATH must check it
 //     before calling ResolveAt; we don't implement AT_EMPTY_PATH here)
 //   - absolute path → ignore dirfd, just normalize
 //   - dirfd == AT_FDCWD → resolve relative to the caller's CWD
@@ -333,7 +304,7 @@ func (t *Table) ResolvePath(p string) string {
 // On error returns ("", -errno).
 func (t *Table) ResolveAt(dirfd int32, p string) (string, int64) {
 	if len(p) == 0 {
-		return "", -22 // EINVAL
+		return "", -2 // ENOENT
 	}
 	if p[0] == '/' {
 		return path.Clean(p), 0

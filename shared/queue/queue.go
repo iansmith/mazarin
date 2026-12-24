@@ -39,6 +39,14 @@ func (q *Queue[T]) Enqueue(v T) {
 	}
 }
 
+// PushFront puts an item back at the front of the queue. It does not signal
+// Wake: only a drainer that has just taken the item has a reason to call it.
+func (q *Queue[T]) PushFront(v T) {
+	q.mu.Lock()
+	q.list.PushFront(v)
+	q.mu.Unlock()
+}
+
 // Dequeue removes and returns the item at the front of the queue.
 // Returns the zero value of T and false if the queue is empty.
 func (q *Queue[T]) Dequeue() (T, bool) {
