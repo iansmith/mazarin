@@ -182,9 +182,9 @@ func (f *File) Write(data []byte) (int, error) {
 
 	n, err := f.writeBlocks(data)
 	// Also after an error: the inode has the size and the blocks of the part
-	// that was written.
-	if werr := f.fs.writeInodeLocked(f.inum, &f.inode); err == nil {
-		err = werr
+	// that was written. Without it that part is not in the file.
+	if werr := f.fs.writeInodeLocked(f.inum, &f.inode); werr != nil {
+		return 0, werr
 	}
 	return n, err
 }

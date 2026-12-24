@@ -209,40 +209,64 @@ func (fs *FileSystem) writeBlockPtr(blockNum uint32, idx uint32, val uint32) err
 	return fs.writeBytes(offset, buf[:])
 }
 
-// freeBlocksFrom frees the data blocks of inode from index first on, and the
-// pointer blocks that only led to them. It changes inode and does not store it.
-func (fs *FileSystem) freeBlocksFrom(inode *Inode, first uint32) error {
-	for i := first; i < NDirect; i++ {
-		if err := fs.freeTree(inode, inode.Block[i], 0, 0); err != nil {
+// freeAllBlocks frees the blocks of an inode that is about to be deleted.
+func (fs *FileSystem) freeAllBlocks(inode *Inode) error {
+	blocks, err := fs.cutBlocks(inode, 0)
+	if err != nil {
+		return err
+	}
+	return fs.freeBlocks(blocks)
+}
+
+func (fs *FileSystem) freeBlocks(blocks []uint32) error {
+	for _, b := range blocks {
+		if err := fs.freeBlock(b); err != nil {
 			return err
 		}
-		inode.Block[i] = 0
+	}
+	return nil
+}
+
+// cutBlocks takes the data blocks from index first on out of inode, and the
+// pointer blocks that only led to them, and returns them all. It changes inode
+// and does not store it. The caller frees the blocks after the inode is stored:
+// if they were free while the inode on the device still has them, the next file
+// would share them.
+func (fs *FileSystem) cutBlocks(inode *Inode, first uint32) ([]uint32, error) {
+	var cut []uint32
+	for i := first; i < NDirect; i++ {
+		if inode.Block[i] != 0 {
+			cut = append(cut, inode.Block[i])
+			inode.Block[i] = 0
+		}
 	}
 	start := uint32(NDirect) // the first data block the pointer block leads to
 	for depth, slot := range []int{IndirectBlock, DblIndirectBlock} {
 		from := max(first, start) - start
-		if err := fs.freeTree(inode, inode.Block[slot], depth+1, from); err != nil {
-			return err
+		var err error
+		if cut, err = fs.cutTree(cut, inode.Block[slot], depth+1, from); err != nil {
+			return nil, err
 		}
 		if from == 0 {
 			inode.Block[slot] = 0
 		}
 		start += fs.blockSize / 4
 	}
-	return nil
+	inode.Blocks -= uint32(len(cut)) * (fs.blockSize / 512)
+	return cut, nil
 }
 
-// freeTree frees the data blocks from index first on that block leads to
-// through depth levels of pointer blocks, and block itself when first is 0.
-// Block 0 is a hole.
-func (fs *FileSystem) freeTree(inode *Inode, block uint32, depth int, first uint32) error {
+// cutTree appends to cut the data blocks from index first on that block leads
+// to through depth levels of pointer blocks, and block itself when first is 0.
+// Block 0 is a hole. A pointer block that stays loses its pointers to them.
+func (fs *FileSystem) cutTree(cut []uint32, block uint32, depth int, first uint32) ([]uint32, error) {
 	if block == 0 {
-		return nil
+		return cut, nil
 	}
 	if depth > 0 {
 		ptrs := make([]byte, fs.blockSize)
 		if err := fs.readBlock(block, ptrs); err != nil {
-			return err
+			return nil, err
 		}
 		span := uint32(1) // data blocks under one pointer
 		for d := 1; d < depth; d++ {
@@ -250,19 +274,19 @@ func (fs *FileSystem) freeTree(inode *Inode, block uint32, depth int, first uint
 		}
 		for i := first / span; i < fs.blockSize/4; i++ {
 			from := max(first, i*span) - i*span
-			if err := fs.freeTree(inode, binary.LittleEndian.Uint32(ptrs[i*4:]), depth-1, from); err != nil {
-				return err
+			var err error
+			if cut, err = fs.cutTree(cut, binary.LittleEndian.Uint32(ptrs[i*4:]), depth-1, from); err != nil {
+				return nil, err
 			}
 			if from == 0 {
 				binary.LittleEndian.PutUint32(ptrs[i*4:], 0)
 			}
 		}
 		if first > 0 {
-			return fs.writeBlock(block, ptrs)
+			return cut, fs.writeBlock(block, ptrs)
 		}
 	}
-	inode.Blocks -= fs.blockSize / 512
-	return fs.freeBlock(block)
+	return append(cut, block), nil
 }
 
 // addDirEntry adds a directory entry to the directory owned by parentInum.
@@ -491,7 +515,7 @@ func (fs *FileSystem) WriteFile(path string, data []byte, mode uint16) error {
 		}
 		fs.pinMu.Unlock()
 		if !pinned {
-			if err := fs.freeBlocksFrom(inode, 0); err != nil {
+			if err := fs.freeAllBlocks(inode); err != nil {
 				return err
 			}
 			var zeroInode Inode
@@ -694,7 +718,7 @@ func (fs *FileSystem) Remove(path string) error {
 	}
 
 	// Free data blocks
-	if err := fs.freeBlocksFrom(inode, 0); err != nil {
+	if err := fs.freeAllBlocks(inode); err != nil {
 		return err
 	}
 
@@ -755,7 +779,7 @@ func (fs *FileSystem) Rename(oldPath, newPath string) error {
 		}
 		fs.pinMu.Unlock()
 		if !pinned {
-			if err := fs.freeBlocksFrom(existInode, 0); err != nil {
+			if err := fs.freeAllBlocks(existInode); err != nil {
 				return err
 			}
 			if err := fs.freeInode(existDe.Inode); err != nil {
@@ -887,6 +911,7 @@ func (fs *FileSystem) Truncate(inum uint32, newSize uint32) error {
 	if !inode.IsFile() {
 		return ErrNotFile
 	}
+	var cut []uint32
 	if newSize < inode.Size {
 		last, tail := newSize/fs.blockSize, newSize%fs.blockSize
 		keep := last
@@ -896,12 +921,15 @@ func (fs *FileSystem) Truncate(inum uint32, newSize uint32) error {
 				return err
 			}
 		}
-		if err := fs.freeBlocksFrom(inode, keep); err != nil {
+		if cut, err = fs.cutBlocks(inode, keep); err != nil {
 			return err
 		}
 	}
 	inode.Size = newSize
-	return fs.writeInodeLocked(inum, inode)
+	if err := fs.writeInodeLocked(inum, inode); err != nil {
+		return err
+	}
+	return fs.freeBlocks(cut)
 }
 
 // zeroBlockFrom zeroes the nth data block of inode from offset off on.
