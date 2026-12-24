@@ -1,71 +1,7 @@
 package main
 
-import "mazzy/mazarin/mancini"
-
-// dvorakQwertyKeyMapper implements the Mac "Dvorak - QWERTY Cmd" layout.
-// Normal typing uses Dvorak key positions; when Meta (Cmd) is held,
-// keys revert to QWERTY so that keyboard shortcuts remain familiar.
-//
-// Since evdev always reports physical key positions (QWERTY scan codes),
-// normal typing remaps through the Dvorak tables below. With Meta held,
-// no remapping occurs — the QWERTY character is used directly.
-type dvorakQwertyKeyMapper struct {
-	capsLock bool
-}
-
-func (k *dvorakQwertyKeyMapper) Name() string { return "dvorak-qwerty" }
-
-func (k *dvorakQwertyKeyMapper) Map(code uint16, pressed bool, mods uint64) (rune, string) {
-	// Toggle capslock on press.
-	if code == 58 && pressed {
-		k.capsLock = !k.capsLock
-	}
-
-	// Modifier keys produce nothing.
-	if isModifier(code) {
-		return 0, ""
-	}
-
-	// Only produce output on press.
-	if !pressed {
-		return 0, ""
-	}
-
-	// Action keys are the same regardless of layout.
-	if a := actionForCode(code); a != "" {
-		return 0, a
-	}
-
-	// With Meta held, use QWERTY (no remapping) for keyboard shortcuts.
-	if mancini.IsMetaDown(mods) {
-		return usLookup(code, mancini.IsShiftDown(mods), k.capsLock), ""
-	}
-
-	// Normal typing: Dvorak layout.
-	return dvorakLookup(code, mancini.IsShiftDown(mods), k.capsLock), ""
-}
-
-// dvorakLookup returns the Dvorak character for a physical key position,
-// accounting for shift and capslock state.
-func dvorakLookup(code uint16, shift, capsLock bool) rune {
-	if int(code) >= len(dvorakNormal) {
-		return 0
-	}
-	normal := dvorakNormal[code]
-	if normal == 0 {
-		return 0
-	}
-	wantUpper := shift
-	if isLetter(code) && capsLock {
-		wantUpper = !wantUpper
-	}
-	if wantUpper {
-		if s := dvorakShifted[code]; s != 0 {
-			return s
-		}
-	}
-	return normal
-}
+// Since evdev always reports physical key positions (QWERTY scan codes), the
+// Dvorak tables below are indexed by those positions.
 
 // dvorakNormal maps evdev keycodes (physical QWERTY positions) to
 // Dvorak unshifted characters. Number keys and space are unchanged.
