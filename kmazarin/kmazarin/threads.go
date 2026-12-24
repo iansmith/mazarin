@@ -983,6 +983,7 @@ func InitThreads() {
 
 	// Set up thread 0 at reserved slot 0 - the kernel's "entry" thread
 	// This thread represents the initial execution context and gets scheduled
+	threadList.ReservedSet(0) // clears the slot, so before the fields are set
 	t0 := threadList.ReservedGet(0)
 	initThread0Context(&t0.Context)
 	t0.State = ThreadRunning
@@ -992,9 +993,7 @@ func InitThreads() {
 	currentTick := ds.CurrentTime(0)
 	t0.StartTick = currentTick
 	t0.ThreadPreemptDeadline = currentTick + kirq.ThreadPreemptTicks
-	t0.PreemptElapsed = 0
 	t0.TicksStartedRunning = currentTick // Initialize runtime accounting
-	t0.TotalTicksRunning = 0
 
 	// CRITICAL: Copy global syscall state to t0 before setting CurrentThread.
 	// If SetSyscallELR/SPSR were called before InitThreads (CurrentThread was nil),
@@ -1008,8 +1007,6 @@ func InitThreads() {
 	// Thread 0 runs on CPU 0 (boot CPU)
 	t0.HomeCPU = 0
 	t0.StolenFromCPU = -1
-
-	threadList.ReservedSet(0)
 
 	// Register the proc.GetCurrentShepherd hook so ksyscall/kmem can access
 	// per-process state without a go:linkname to main.
@@ -1885,13 +1882,13 @@ func CloneThread(sf *SchedulerFunc, stack, returnAddr, spsr, mp, gp, fn uint64) 
 		_, t = threadList.Allocate()
 	}
 
-	// Fill in thread context (via pointer)
+	// Fill in thread context (via pointer). The slot was cleared when it was
+	// handed out; only fields that do not start at zero are set here.
 	t.TID = tid // Unique ID from appropriate allocator
 	// CRITICAL: Set state to Running, NOT Ready!
 	// This thread will run immediately via SetSyscallSwitchTarget.
 	// DoContextSwitch will handle putting the parent (A) on ready queue.
 	t.State = ThreadRunning
-	t.FutexAddr = 0
 	t.MPtr = mp
 	t.GPtr = gp
 	t.EntryFunc = fn
@@ -1903,15 +1900,12 @@ func CloneThread(sf *SchedulerFunc, stack, returnAddr, spsr, mp, gp, fn uint64) 
 	}
 	t.StartTick = currentTick
 	t.ThreadPreemptDeadline = currentTick + kirq.ThreadPreemptTicks
-	t.PreemptElapsed = 0                // Fresh thread, no elapsed time yet
-	t.TotalTicksRunning = 0             // Fresh thread, no accumulated runtime yet
 	t.TicksStartedRunning = currentTick // Thread runs immediately (State = Running)
 
 	// CRITICAL: Set InCloneSetup to protect the clone child during setup.
 	// The child must read fn/gp/mp from the stack before any preemption.
 	// This flag will be cleared on the child's first syscall.
 	t.InCloneSetup = 1
-	t.VforkTransient = 0 // Clear in case this slot was reused from a vfork transient (MAZ-127)
 
 	// CRITICAL: Inherit page table and shepherd ID from parent thread!
 	// Without this, cloned threads have PageTableL0PA=0 and won't
@@ -2059,15 +2053,13 @@ func CloneVforkThread(stack, returnAddr, spsr uint64, parentTID ThreadId, reserv
 		return -11 // EAGAIN — thread slot table full
 	}
 
-	// Fill in transient context (via pointer)
+	// Fill in transient context (via pointer). The slot was cleared when it was
+	// handed out. MPtr, GPtr and EntryFunc stay 0: the transient has no M and
+	// no g (vfork child discipline) and resumes at the clone return PC.
 	t.TID = transientTID
 	t.State = ThreadRunning // Will run immediately via SetSyscallSwitchTarget
-	t.FutexAddr = 0
-	t.MPtr = 0           // Transient has no M (g-less, vfork child discipline)
-	t.GPtr = 0           // g-less
-	t.EntryFunc = 0      // No entry func; resume at clone return PC
-	t.InCloneSetup = 1   // Protect the child during setup syscalls
-	t.VforkTransient = 1 // Mark as vfork transient for SyscallExitGroup
+	t.InCloneSetup = 1      // Protect the child during setup syscalls
+	t.VforkTransient = 1    // Mark as vfork transient for SyscallExitGroup
 	t.PageTableL0PA = parent.PageTableL0PA
 	t.PID = parent.PID // Same shepherd (CLONE_VM, shared address space)
 
@@ -2079,9 +2071,7 @@ func CloneVforkThread(stack, returnAddr, spsr uint64, parentTID ThreadId, reserv
 	currentTick := ds.CurrentTime(0)
 	t.StartTick = currentTick
 	t.ThreadPreemptDeadline = currentTick + kirq.ThreadPreemptTicks
-	t.PreemptElapsed = 0
 	t.TicksStartedRunning = currentTick
-	t.TotalTicksRunning = 0
 
 	// DO NOT add transient to ready queue — it runs immediately via SetSyscallSwitchTarget.
 
@@ -2663,23 +2653,12 @@ func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, p
 	// Acquire unique thread ID from allocator
 	newTID := threadIdAllocator.Acquire()
 
-	// Fill in thread state
+	// Fill in thread state. The slot was cleared when it was handed out. The
+	// ticks stay 0 until the scheduler first runs the thread.
 	t.TID = newTID        // Unique ID from allocator
 	t.PID = shepherdId    // Shepherd (process) ID for ASID
-	t.State = ThreadReady // Not running yet - deadlines set when scheduled
+	t.State = ThreadReady // Not running yet
 	t.PageTableL0PA = pageTableL0PA
-	t.StartTick = 0             // Set when scheduled
-	t.ThreadPreemptDeadline = 0 // Set when scheduled
-	t.PreemptElapsed = 0
-	t.TotalTicksRunning = 0   // Fresh thread, no accumulated runtime yet
-	t.TicksStartedRunning = 0 // Not running yet (will be set when scheduled)
-	t.FutexAddr = 0
-	t.MPtr = 0
-	t.GPtr = 0
-	t.EntryFunc = 0
-	t.InCloneSetup = 0         // Clear in case slot was reused from a clone child
-	t.VforkTransient = 0       // Clear in case slot was reused from a vfork transient (MAZ-127)
-	t.CloneNeedsParentRegs = 0 // Clear in case slot was reused from a clone child
 
 	// Set up initial context for userspace execution
 	t.Context.SetupForUserspace(entryPoint, stackPtr)

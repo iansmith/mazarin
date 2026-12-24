@@ -179,11 +179,12 @@ const (
 	userSS = 0x23 // GDT offset 0x20 | RPL=3 (Ring 3 data)
 )
 
-// SetupForUserspace initializes the context for a new userspace thread.
+// SetupForUserspace initializes the context for a new userspace thread. ctx
+// must be zero, as it is in a newly allocated thread slot: a new program
+// starts with zero general and vector registers.
 //
 //go:nosplit
 func (ctx *ThreadContext) SetupForUserspace(entryPoint, stackPtr uint64) {
-	*ctx = ThreadContext{}
 	ctx.RSP = stackPtr
 	ctx.RIP = entryPoint
 	ctx.RFLAGS = 0x202 // IF=1 (interrupts enabled), bit 1 always set
