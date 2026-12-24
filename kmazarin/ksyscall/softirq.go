@@ -3,12 +3,8 @@ package ksyscall
 import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/shared/hid"
-	"sync/atomic"
 	"unsafe"
 )
-
-// dbgWaitSoftIRQEntries counts total SyscallWaitSoftIRQ calls (for EVT diagnostic)
-var DbgWaitSoftIRQEntries uint64
 
 // slotEventBufs holds pre-allocated per-slot event buffers to avoid heap
 // allocation in SyscallWaitSoftIRQ. Each slot is serviced by at most one
@@ -32,7 +28,6 @@ var slotEventBufs [32][hid.MaxHIDEvents]hid.HIDEvent
 //
 //go:noinline
 func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
-	atomic.AddUint64(&DbgWaitSoftIRQEntries, 1)
 	if slotNum >= 32 {
 		return -22 // EINVAL
 	}

@@ -122,7 +122,6 @@ var (
 	pfLastFaultAddr   uintptr // Last faulting address (to detect repeated faults)
 	pfRepeatCount     uint64  // Counter for repeated faults at same page
 	// NOTE: processL0PA global removed - use readCurrentL0PA() to get current L0PA
-	ttbr1L1PA uintptr // Physical address of TTBR1 L1 table (lazy init)
 	// NOTE: ptPoolNext removed - PT allocation now uses unified pool
 )
 
@@ -412,9 +411,6 @@ var repeatFaultCount int
 
 const repeatFaultMax = 10
 
-// userPFCount tracks total user page faults for diagnostic breadcrumbs.
-var userPFCount uint64
-
 // HandleUserPageFault handles a page fault at a userspace virtual address.
 // This is called from the exception handler for data/instruction aborts from userspace.
 // The caller must set PfIsPermFault before calling.
@@ -428,8 +424,6 @@ var userPFCount uint64
 //
 //go:nosplit
 func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
-	userPFCount++
-
 	// Cache the shepherd ID for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
 

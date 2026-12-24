@@ -105,8 +105,6 @@ func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 		// Found a ready thread - yield to it
 		atomic.AddUint64(&YieldSwitchCount, 1)
 		setSyscallSwitchTargetForYield(nextThread)
-	} else {
-		atomic.AddUint64(&YieldNoReadyCount, 1)
 	}
 
 	return 0 // Success

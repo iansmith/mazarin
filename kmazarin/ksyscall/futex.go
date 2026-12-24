@@ -10,23 +10,11 @@ import (
 var (
 	FutexWaitBlocked  uint64 // Calls that blocked thread (switched to another)
 	FutexWakeCalls    uint64 // Total FUTEX_WAKE calls
-	KernelSVCCount    uint64 // SVCs from kernel threads (TID < 10)
 	TotalSVCCount     uint64 // All SVCs from all threads
-	DbgFutexExplicitTimeout uint64 // Deadlines with explicit timeout
-	shepherdSyscallCount      uint64 // Count of shepherd syscalls (for debug logging)
 	GCCountBySID            [16]uint64 // Per-shepherd GC cycle counter (indexed by PID)
-	NanosleepCallCount     uint64 // Total nanosleep calls (all threads)
-	NanosleepZeroTickCount uint64 // Nanosleep calls with ticks==0 (instant yield)
-	NanosleepRealSleepCount uint64 // Nanosleep calls that actually block
-	NanosleepDispatchedSID0 uint64 // Nanosleep dispatched for SID 0
-	NanosleepEarlyNull      uint64
-	NanosleepEarlyReadFail  uint64
 	YieldCallCount     uint64     // Total sched_yield calls (all threads)
 	YieldSwitchCount   uint64     // Yields that actually found a thread to switch to
-	YieldNoReadyCount  uint64     // Yields that found no ready thread
 	SVCCountBySID      [32]uint64 // Per-SID SVC counter for diagnostics
-	// SID0 per-syscall-number counters for diagnosing kernel thread load.
-	SID0SyscallCounts [256]uint64 // indexed by syscall number modulo 256
 	// Per-SysID counters for all shepherds (not SID 0).
 	SysIDCounts    [NumSyscallIDs]uint64 // indexed by SysID
 	SysIDDelegated [NumSyscallIDs]uint64 // delegated calls by SysID
@@ -83,7 +71,6 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 		// before the thread was blocked (MAZ-279).
 		var deadline uint64
 		if timeout != 0 {
-			atomic.AddUint64(&DbgFutexExplicitTimeout, 1)
 			ts, ok := kmem.ReadUserInt64Pair(uintptr(timeout))
 			if !ok {
 				return -14 // EFAULT

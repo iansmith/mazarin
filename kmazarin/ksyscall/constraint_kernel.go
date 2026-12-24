@@ -240,9 +240,6 @@ var topHalfLastCounter uint64
 // Set by StartKernelAttrUpdaters once SystemTimerFrequency is known.
 var topHalfUpdateInterval uint64
 
-// TopHalfFireCount tracks how many times TopHalfTickTimeUpdate actually updated.
-var TopHalfFireCount uint64
-
 // TopHalfTickTimeUpdate writes time attributes and propagates
 // dirty notifications. Called from ProcessDeadlinesTopHalf under the
 // scheduler lock with IRQs disabled.
@@ -267,7 +264,6 @@ func TopHalfTickTimeUpdate() {
 		return
 	}
 	topHalfLastCounter = currentCounter
-	TopHalfFireCount++
 
 	// Clear pending wakes from any previous propagation.
 	PendingDirtyWakeCount = 0
