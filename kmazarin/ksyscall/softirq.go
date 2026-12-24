@@ -15,12 +15,6 @@ var DbgWaitSoftIRQEntries uint64
 // kernel thread at a time, so no synchronization is needed.
 var slotEventBufs [32][hid.MaxHIDEvents]hid.HIDEvent
 
-// DbgSlot3DrainHit counts how many times slot 3 (timer) had events to drain.
-var DbgSlot3DrainHit uint64
-
-// DbgSlot3DrainMiss counts how many times slot 3 (timer) was polled but empty.
-var DbgSlot3DrainMiss uint64
-
 // SyscallWaitSoftIRQ drains soft IRQ events from a slot's ring buffer.
 // arg0 = slot number (0-31)
 // arg1 = pointer to SoftIRQReturn struct in userspace memory
@@ -69,11 +63,7 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 		// if slot == 0 {
 		// 	serial.PollWrite('D') // CLAIM(hvf-vm-exit): forces VM exit for IRQ injection
 		// }
-		if slot == 3 {
-			atomic.AddUint64(&DbgSlot3DrainHit, 1)
-		}
-		intKind := GetSlotInterruptKind(slot)
-		if err := writeSoftIRQReturn(bufPtr, events[:n], n, intKind); err != 0 {
+		if err := writeSoftIRQReturn(bufPtr, events[:n], n, hid.SerialInterrupt); err != 0 {
 			return err
 		}
 		return int64(n)
@@ -81,9 +71,6 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 
 	// No events available
 	if nonblock {
-		if slot == 3 {
-			atomic.AddUint64(&DbgSlot3DrainMiss, 1)
-		}
 		return -11 // EAGAIN — caller should Gosched and retry
 	}
 
@@ -93,8 +80,8 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 	// }
 	ctxPtr := BlockOnSlot(slot)
 	if ctxPtr != 0 {
-		// Context switch to another thread. The wake path (PushTimerEventAndWake
-		// or WakeSlotForIRQ) will rewind our ELR to re-execute the SVC, so
+		// Context switch to another thread. The wake path (WakeSlotForIRQ)
+		// will rewind our ELR to re-execute the SVC, so
 		// SyscallWaitSoftIRQ runs fresh and drains events on resume.
 		SetSyscallSwitchTarget(ctxPtr)
 		return -11 // Value doesn't matter — overwritten by re-executed SVC
@@ -108,8 +95,7 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 	for {
 		n = DrainSoftIRQSlotEvents(slot, events[:], hid.MaxHIDEvents)
 		if n > 0 {
-			intKind := GetSlotInterruptKind(slot)
-			if err := writeSoftIRQReturn(bufPtr, events[:n], n, intKind); err != 0 {
+			if err := writeSoftIRQReturn(bufPtr, events[:n], n, hid.SerialInterrupt); err != 0 {
 				return err
 			}
 			return int64(n)

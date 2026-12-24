@@ -90,7 +90,6 @@ type topHalfDev struct {
 	lastUsedIdx     uint16
 	queueSize       uint16
 	nextAvailIdx    uint16
-	ring            *softIRQRing
 	lastUsedIdxSync *uint16 // points to VirtQueue.LastUsedIdx to prevent double-drain
 	// Debug counters
 	dbgPushOK   uint32 // events successfully pushed to ring
@@ -98,12 +97,7 @@ type topHalfDev struct {
 	dbgIRQCount uint32 // total IRQ invocations
 }
 
-var topHalfKbdRing softIRQRing
-var topHalfMouseRing softIRQRing
-var topHalfTabletRing softIRQRing
 var topHalfUartRing softIRQRing
-var topHalfTimerRing softIRQRing
-var topHalfBlockRing softIRQRing
 
 // Debug counters for event flow tracking
 var dbgDrainTotal uint32                    // total events drained by userspace
@@ -146,8 +140,8 @@ var (
 // Debug counters for block IRQ instrumentation
 var dbgBlockIRQCount uint32    // total block IRQs received
 var dbgBlockIRQSync uint32     // handled in sync mode (IOComplete)
-var dbgBlockIRQAsync uint32    // handled in async mode (ring push + wake)
-var dbgBlockAsyncEvents uint32 // total async completion events pushed to ring
+var dbgBlockIRQAsync uint32    // handled in async mode (CQE write + wake)
+var dbgBlockAsyncEvents uint32 // total async completions drained
 
 // Additional instrumentation counters (set by nosplit top-half, read by SVC path)
 var dbgBlockTotalDrained uint32     // total completions drained across all IRQs
@@ -160,7 +154,7 @@ var dbgBlockLastNumFree uint32      // last snapshot of VQ.NumFree
 var dbgBlockLastUsedIdx uint32      // last snapshot of VQ.LastUsedIdx
 var dbgBlockLastAvailIdx uint32     // last snapshot of VQ.Available.Idx
 var dbgBlockCQEWritten uint32       // completions written to io_uring CQ
-var dbgBlockCQEMissed uint32        // completions that found no io_uring CQ space
+var dbgBlockCQEMissed uint32        // completions dropped: no io_uring ring, or its CQ full
 
 // Block async completion state (Phase 4).
 // When blockAsyncMode=1, the top-half drains the Engine used ring and
@@ -278,13 +272,10 @@ func SetBlockAsyncMode(mode uint32) uint32 {
 // devType: 0=keyboard, 1=mouse, 2=tablet
 func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr, evtBufPA, isrBase uintptr, queueSize, initAvailIdx uint16, devType int, lastUsedIdxSync *uint16) {
 	dev := &topHalfKbd
-	ring := &topHalfKbdRing
 	if devType == 1 {
 		dev = &topHalfMouse
-		ring = &topHalfMouseRing
 	} else if devType == 2 {
 		dev = &topHalfTablet
-		ring = &topHalfTabletRing
 	}
 	dev.irqNum = irqNum
 	dev.usedVA = usedVA
@@ -297,7 +288,6 @@ func SetTopHalfDev(irqNum uint32, usedVA, evtBufVA, availVA, descVA, notifyAddr,
 	dev.lastUsedIdx = 0
 	dev.queueSize = queueSize
 	dev.nextAvailIdx = initAvailIdx
-	dev.ring = ring
 	dev.lastUsedIdxSync = lastUsedIdxSync
 }
 

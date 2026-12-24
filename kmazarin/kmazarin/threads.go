@@ -9,7 +9,6 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/ksyscall"
-	"mazzy/kmazarin/ktime"
 	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
 	"mazzy/kmazarin/util"
@@ -1163,14 +1162,6 @@ func processStaticDeadlinesSchedLockHeld() {
 		if tid == -1 {
 			break // No more expired deadlines
 		}
-		// Timer deadlines are encoded as negative slot IDs: -(slot+2).
-		// Decode and push events to the slot, waking whatever thread is blocked.
-		if tid <= -2 {
-			sec, nsec := ktime.GetTime()
-			PushTimerEventAndWake(sec, nsec)
-			continue
-		}
-
 		// Find the thread by TID and wake it
 		t := threadLookupByTID(int32(tid))
 		if t == nil {

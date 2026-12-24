@@ -28,11 +28,6 @@ func QueryInputDevicesKernel(infos []hid.InputDeviceInfo, max int) int
 //go:linkname BlockOnSlot main.BlockOnSlot
 func BlockOnSlot(slotNum int32) uintptr
 
-// GetSlotInterruptKind returns the InterruptType for a slot.
-//
-//go:linkname GetSlotInterruptKind main.GetSlotInterruptKind
-func GetSlotInterruptKind(slotNum int32) hid.InterruptType
-
 // enableIRQsAndWait atomically enables interrupts and halts until next interrupt.
 // On AMD64: STI+HLT+CLI (STI shadow makes this atomic).
 // On ARM64: DAIFClr+WFI. On RISC-V: CSRSI+WFI+CSRCI.

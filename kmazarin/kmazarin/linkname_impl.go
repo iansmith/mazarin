@@ -81,14 +81,6 @@ func recordDelegateBlockForKsyscall(sysID uint16) {
 	RecordDelegateBlock(sysID)
 }
 
-// AddDeadlineStatic wrapper — uses the static (nosplit-safe) deadline queue
-//
-//go:linkname addDeadlineStaticForKsyscall mazzy/kmazarin/ksyscall.AddDeadlineStatic
-//go:nosplit
-func addDeadlineStaticForKsyscall(deadline uint64, tid int32) {
-	AddDeadlineStatic(deadline, int16(tid))
-}
-
 // CloneThread wrapper
 // Note: signature mismatch - main has extra sf *SchedulerFunc param
 // We pass nil and let CloneThread use direct function calls internally.

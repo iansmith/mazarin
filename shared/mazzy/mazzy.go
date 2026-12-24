@@ -22,7 +22,7 @@ const (
 	SysRegisterSoftIRQ   = MazzySyscallBase + 11 // 0x100B - Register an IRQ on a soft IRQ slot
 	SysQueryInputDevices = MazzySyscallBase + 12 // 0x100C - Query available input devices
 	SysFlushFramebuffer  = MazzySyscallBase + 13 // 0x100D - Flush framebuffer region to display
-	SysSetTimerDeadline  = MazzySyscallBase + 14 // 0x100E - Set timer deadline on soft IRQ slot
+	// slot 14 freed (was SysSetTimerDeadline)
 	SysSetScanoutOffset  = MazzySyscallBase + 15 // 0x100F - Set scanout Y offset for hardware scrolling
 	SysTransferPages     = MazzySyscallBase + 16 // 0x1010 - Transfer pages between shepherds
 	SysMapSharedPage     = MazzySyscallBase + 17 // 0x1011 - Map shared page from another shepherd
