@@ -8,8 +8,6 @@
 // PCI transport operations to these methods, keeping only device-specific
 // logic (e.g., block request types, GPU command encoding) in their own package.
 //
-// Per-arch interrupt configuration is in pci_device_{arm64,amd64,riscv64}.go.
-//
 // Reference: VirtIO Specification 1.2, sections 2 and 4.1.
 
 package virtio
@@ -41,7 +39,7 @@ type PCIDevice struct {
 
 	// Interrupt state
 	LogicalIRQ  uint32 // Platform-independent (e.g., BlockVirtualIRQ=201)
-	HardwareIRQ uint32 // Platform-specific (GIC SPI, LAPIC vector, PLIC source)
+	HardwareIRQ uint32 // Platform-specific (GIC SPI, LAPIC vector)
 }
 
 // FindAndMapBARs discovers VirtIO capabilities and maps the relevant BARs.

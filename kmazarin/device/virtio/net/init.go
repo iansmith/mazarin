@@ -57,9 +57,9 @@ func Init() bool {
 	// in irq.ConfigureMSIXForDevice. Must precede virtioNetInit so the MSI-X
 	// table is programmed before the handshake assigns config/queue vectors.
 	//
-	// MSI-X failure is fatal for net: there is no INTx fallback (RISC-V's
-	// legacy path is gone). A half-initialized NIC silently drops RX and hangs
-	// SendTx's WFI on TX, so treat IRQ-0 as a hard Init failure.
+	// MSI-X failure is fatal for net: there is no INTx fallback. A
+	// half-initialized NIC silently drops RX and never completes TX, so treat
+	// IRQ-0 as a hard Init failure.
 	dev.IRQNum = irq.ConfigureMSIXForDevice(dev.Bus, dev.Slot, dev.Func)
 	if dev.IRQNum == 0 {
 		klog.Errf("[VirtIO Net] ERROR: MSI-X configuration failed\n")

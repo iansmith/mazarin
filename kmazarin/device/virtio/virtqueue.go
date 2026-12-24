@@ -297,7 +297,7 @@ func VirtqueueSetUsedEvent(vq *VirtQueue, idx uint16) {
 func VirtqueueHasUsed(vq *VirtQueue) bool {
 	// Invalidate D-cache for Used ring header so we read device's DMA writes from RAM.
 	// On ARM64 (non-cache-coherent DMA), without this the CPU reads stale cached Used.Idx.
-	// No-op on x86_64 and RISC-V (cache-coherent platforms).
+	// No-op on x86_64 (cache-coherent).
 	usedVA := PointerToUintptr(unsafe.Pointer(vq.Used))
 	asm.InvalidateDCacheRange(usedVA, 4) // flags(2) + idx(2)
 

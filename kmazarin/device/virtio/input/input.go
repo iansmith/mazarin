@@ -279,7 +279,7 @@ func InitVirtIOInput() {
 				cmd &^= (1 << 10) // Clear Interrupt Disable
 				pci.ConfigWrite32(bus, slot, funcNum, pci.PCI_COMMAND, cmd)
 
-				// Configure interrupts (platform-specific: MSI-X on x86_64, INTx on ARM64/RISC-V)
+				// Configure interrupts (platform-specific: MSI-X on x86_64, INTx on ARM64)
 				irqNum := platformConfigureDeviceIRQ(bus, slot, funcNum)
 
 				dev := &VirtIOInputDevice{

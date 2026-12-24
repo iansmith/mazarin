@@ -78,7 +78,7 @@ type Clock interface {
 }
 
 // InterruptController manages hardware interrupts.
-// Examples: ARM GIC, RISC-V PLIC, x86 APIC
+// Examples: ARM GIC, x86 APIC
 type InterruptController interface {
 	Closable
 
@@ -106,8 +106,7 @@ type InterruptController interface {
 	SetIRQEdgeTriggered(irq uint32)
 
 	// SetIRQLevelTriggered configures the IRQ as level-triggered, active-low.
-	// Used for PCI INTx interrupts. No-op on platforms where trigger mode
-	// is determined by the source device (PLIC) or where level-triggered
+	// Used for PCI INTx interrupts. No-op on platforms where level-triggered
 	// is the default.
 	SetIRQLevelTriggered(irq uint32)
 }
