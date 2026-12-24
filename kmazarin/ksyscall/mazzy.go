@@ -44,10 +44,10 @@ var mazzySyscallTable = [74]SyscallHandler{
 	29: SyscallSetReady,     // SetReady = 0x101D
 	// slot 30 freed (was SyscallLoadFile — retired 2026-05-09, all file I/O now via fsclient IPC)
 	// slot 31 freed (was SyscallRunMaz — retired with mazdl/Phase 5)
-	32: SyscallRunShepherd,          // RunShepherd = 0x1020
-	33: SyscallAttrCreate,           // AttrCreate = 0x1021
-	34: SyscallAttrWrite,            // AttrWrite = 0x1022
-	35: SyscallAttrWriteURI,         // AttrWriteURI = 0x1023
+	32: SyscallRunShepherd, // RunShepherd = 0x1020
+	33: SyscallAttrCreate,  // AttrCreate = 0x1021
+	34: SyscallAttrWrite,   // AttrWrite = 0x1022
+	// slot 35 freed (was SyscallAttrWriteURI = 0x1023 — attributes are written by slot)
 	36: SyscallAttrAddDep,           // AttrAddDep = 0x1024
 	37: SyscallAttrUpdateDeps,       // AttrUpdateDeps = 0x1025
 	38: SyscallAttrRegisterQuery,    // AttrRegisterQuery = 0x1026

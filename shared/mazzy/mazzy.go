@@ -43,7 +43,7 @@ const (
 	SysRunShepherd            = MazzySyscallBase + 32 // 0x1020 - Create new shepherd from caller's pages
 	SysAttrCreate             = MazzySyscallBase + 33 // 0x1021 - Create attribute with URI
 	SysAttrWrite              = MazzySyscallBase + 34 // 0x1022 - Write value by slot index
-	SysAttrWriteURI           = MazzySyscallBase + 35 // 0x1023 - Write value by URI string
+	// slot 35 freed (was SysAttrWriteURI — attributes are written by slot)
 	SysAttrAddDep             = MazzySyscallBase + 36 // 0x1024 - Add single dependency edge
 	SysAttrUpdateDeps         = MazzySyscallBase + 37 // 0x1025 - Replace full dependency set
 	SysAttrRegisterQuery      = MazzySyscallBase + 38 // 0x1026 - Register find pattern, get query result slot

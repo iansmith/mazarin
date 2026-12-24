@@ -1,6 +1,6 @@
 // constraint_syscall.go — Kernel syscall handlers for the constraint attribute system.
 //
-// SysAttrCreate (0x1021), SysAttrWrite (0x1022), SysAttrWriteURI (0x1023),
+// SysAttrCreate (0x1021), SysAttrWrite (0x1022),
 // SysAttrAddDep (0x1024), SysAttrUpdateDeps (0x1025), SysAttrRegisterQuery (0x1026).
 
 package ksyscall
@@ -217,34 +217,6 @@ func SyscallAttrWrite(slotIndex, valueBufPtr, valueLen, _, _, _ uint64) int64 {
 	flushPendingDirtyWakes()
 
 	return 0
-}
-
-// SyscallAttrWriteURI writes a value to an attribute by URI string.
-//
-// Args: uriBufPtr, uriLen, valueBufPtr, valueLen, _, _
-// Returns: 0 on success, negative errno on failure.
-//
-func SyscallAttrWriteURI(uriBufPtr, uriLen, valueBufPtr, valueLen, _, _ uint64) int64 {
-	if !attrMgr.initialized {
-		return -12
-	}
-
-	if uriLen == 0 || uriLen > maxURILen {
-		return -22
-	}
-
-	var uriBuf [maxURILen]byte
-	if !kmem.CopyFromUser(uriBuf[:uriLen], uintptr(uriBufPtr), int(uriLen)) {
-		return -14 // EFAULT
-	}
-	uri := unsafeStringFromBytes(uriBuf[:uriLen])
-
-	slot, found := attrMgr.trieLookup(uri)
-	if !found {
-		return -2 // ENOENT
-	}
-
-	return SyscallAttrWrite(uint64(slot), valueBufPtr, valueLen, 0, 0, 0)
 }
 
 // SyscallAttrAddDep adds a single dependency edge: fromSlot depends on toSlot.

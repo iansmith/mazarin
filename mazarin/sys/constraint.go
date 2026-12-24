@@ -46,19 +46,6 @@ func AttrWrite(slot uint16, value *[40]byte) error {
 	return nil
 }
 
-// AttrWriteURI writes a flat.Value (40 bytes) to an attribute by URI string.
-func AttrWriteURI(uri string, value *[40]byte) error {
-	uriPtr := unsafe.Pointer(unsafe.StringData(uri))
-	_, _, errno := RawSyscall(mazzy.SysAttrWriteURI,
-		uintptr(uriPtr), uintptr(len(uri)),
-		uintptr(unsafe.Pointer(&value[0])), 40,
-		0, 0)
-	if errno != 0 {
-		return errno
-	}
-	return nil
-}
-
 // AttrAddDep adds a dependency edge: fromSlot depends on toSlot.
 func AttrAddDep(fromSlot, toSlot uint16) error {
 	_, _, errno := RawSyscall(mazzy.SysAttrAddDep,
