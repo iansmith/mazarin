@@ -176,12 +176,21 @@ func testSubRangeShare(consumer transfer.ShepherdID) bool {
 		return false
 	}
 
-	// Verify consumer's writes are visible in the exact sub-range.
+	// The consumer overwrites every byte of the view it was given. Its
+	// writes must cover the sub-range and nothing else: a view that is too
+	// long shows here as PatternB outside the range. (shareprobe cannot see
+	// that itself: it compares the view's length with the Bytes field of the
+	// same message.)
 	b := slab.Bytes()
-	for i := sharepayload.SubRangeOffset; i < sharepayload.SubRangeOffset+sharepayload.SubRangeLength; i++ {
-		if b[i] != sharepayload.PatternB {
+	lo, hi := sharepayload.SubRangeOffset, sharepayload.SubRangeOffset+sharepayload.SubRangeLength
+	for i, v := range b {
+		want, name := sharepayload.PatternA, "PatternA (outside the shared range)"
+		if i >= lo && i < hi {
+			want, name = sharepayload.PatternB, "PatternB"
+		}
+		if v != want {
 			sys.UartWriteString(tag + "FAIL sub-range share: slab[" + sys.Itoa(int64(i)) +
-				"]=0x" + sys.Hex64(uint64(b[i])) + " want PatternB\n")
+				"]=0x" + sys.Hex64(uint64(v)) + " want " + name + "\n")
 			return false
 		}
 	}
