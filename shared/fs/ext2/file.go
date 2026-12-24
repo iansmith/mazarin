@@ -169,6 +169,7 @@ func (f *File) ReadInto(dst []byte) (int, error) {
 }
 
 // Write writes data at the current position, extending the file if needed.
+// After an error the returned number of bytes is in the file.
 func (f *File) Write(data []byte) (int, error) {
 	if !f.fs.writable {
 		return 0, ErrReadOnly
@@ -179,6 +180,17 @@ func (f *File) Write(data []byte) (int, error) {
 		return 0, ErrNotFile
 	}
 
+	n, err := f.writeBlocks(data)
+	// Also after an error: the inode has the size and the blocks of the part
+	// that was written.
+	if werr := f.fs.writeInodeLocked(f.inum, &f.inode); err == nil {
+		err = werr
+	}
+	return n, err
+}
+
+// writeBlocks is Write without storing the inode. Caller must hold fs.mu (Lock).
+func (f *File) writeBlocks(data []byte) (int, error) {
 	blockSize := uint64(f.fs.blockSize)
 	if f.blockBuf == nil {
 		f.blockBuf = make([]byte, blockSize)
@@ -202,6 +214,7 @@ func (f *File) Write(data []byte) (int, error) {
 				return totalWritten, err
 			}
 			if err := f.fs.setInodeBlock(&f.inode, uint32(blkIdx), newBlock); err != nil {
+				f.fs.freeBlock(newBlock) // nothing points at it
 				return totalWritten, err
 			}
 			f.inode.Blocks += f.fs.blockSize / 512
@@ -255,11 +268,6 @@ func (f *File) Write(data []byte) (int, error) {
 		if f.pos > uint64(f.inode.Size) {
 			f.inode.Size = uint32(f.pos)
 		}
-	}
-
-	// Write updated inode
-	if err := f.fs.writeInodeLocked(f.inum, &f.inode); err != nil {
-		return totalWritten, err
 	}
 
 	return totalWritten, nil
