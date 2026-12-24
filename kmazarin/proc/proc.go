@@ -120,7 +120,7 @@ type Shepherd struct {
 	UringRingPA uintptr
 
 	// DMAClumps tracks physically contiguous page ranges allocated by this
-	// shepherd via mmap(MAZARIN_CONTIGUOUS). Used by BlockSubmit for VA→PA
+	// shepherd via mmap(MAZARIN_CONTIGUOUS). Used by block I/O submit for VA→PA
 	// resolution and by munmap/death for safe deferred page release.
 	// Fixed-size array (not heap-allocated) so registration is nosplit-safe
 	// inside SyscallMmap on the g0 stack.

@@ -124,7 +124,7 @@ var blockEnginePtr uintptr      // *virtio.Engine stored as uintptr (nosplit-saf
 var blockSidecarFreePtr *uint64 // pointer to SidecarPool.FreeBits for release
 
 // blockAsyncSlot tracks per-IOTag metadata for async completions.
-// Populated by SysBlockSubmit, consumed by the IRQ top-half.
+// Populated by SyscallIOUringEnter, consumed by the IRQ top-half.
 //
 // IMPORTANT: This struct must NOT contain Go pointer types (*T).
 // It is zeroed in the nosplit IRQ top-half chain. A pointer field would
@@ -166,7 +166,7 @@ func SetNetIRQ(irqNum uint32, isrBase uintptr, rxEnginePtr uintptr, txEnginePtr 
 }
 
 // SetBlockAsyncSlot stores per-tag metadata for async completion.
-// Called from SysBlockSubmit after engine.Submit returns the IOTag.
+// Called from SyscallIOUringEnter after the engine submit returns the IOTag.
 // clumpAddr is the VA of the *proc.DMAClump stored as uintptr (0 if no clump).
 //
 //go:nosplit

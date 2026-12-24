@@ -61,7 +61,7 @@ const (
 	SysSetCursor              = MazzySyscallBase + 51 // 0x1033 - Switch active cursor by ID
 	SysGetReady               = MazzySyscallBase + 52 // 0x1034 - Check if named shepherd is ready
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
-	SysBlockSubmit     = MazzySyscallBase + 55 // 0x1037 - Async block I/O submit (returns IOTag)
+	// slot 55 freed (was SysBlockSubmit — block I/O is submitted through io_uring)
 	// slot 56 freed (was SysReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
 	// slot 57 freed (was SysRegisterCompletionRing)
 	SysIOUringSetup           = MazzySyscallBase + 58 // 0x103A - Create io_uring instance (pin ring page)

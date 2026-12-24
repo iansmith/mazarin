@@ -65,7 +65,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	51: SyscallSetCursor,      // SetCursor = 0x1033
 	52: SyscallGetReady,       // GetReady = 0x1034
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
-	55: SyscallBlockSubmit, // BlockSubmit = 0x1037
+	// slot 55 freed (was SyscallBlockSubmit = 0x1037 — block I/O is submitted through io_uring)
 	// slot 56 freed (was SyscallReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
 	// slot 57 freed (was SyscallRegisterCompletionRing)
 	58: SyscallIOUringSetup,           // IOUringSetup = 0x103A

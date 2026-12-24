@@ -55,7 +55,7 @@ func submitEpoll(req EpollWorkRequest) uintptr
 
 // setBlockAsyncSlot stores per-tag metadata for async block I/O completions.
 // clumpAddr is the VA of *proc.DMAClump stored as uintptr (0 if no clump).
-// userData is the opaque tag from io_uring SQEntry (0 for legacy BlockSubmit path).
+// userData is the opaque tag from io_uring SQEntry.
 //
 //go:linkname setBlockAsyncSlot main.SetBlockAsyncSlot
 func setBlockAsyncSlot(tag uint16, sidecarStatusVA uintptr, sidecarIdx uint8, dataKernelVA uintptr, dataLen uint32, clumpAddr uintptr, userData uint64)
