@@ -12,11 +12,11 @@ import (
 //
 // common_exception_entry stamps each level's per-frame slot with
 // SP^excFrameCanaryMagic; exception_return verifies it. excCanaryCheckCount
-// counts intact verifications; excCanaryAlarmCount counts mismatches.
-// checks>0 AND alarms==0 ⇒ the per-frame fix is live and no level reached
-// another's slot. alarms>0 ⇒ a nested level reached an outer slot — the fix is
-// not live or has regressed (guards the [[feedback_runtime_overlay_verify]]
-// "stock runtime shipped" failure mode). Silence proves nothing.
+// counts intact verifications; excCanaryAlarmCount counts mismatches. Both are
+// printed only after an alarm. alarms>0 ⇒ a nested level reached an outer
+// slot — the fix is not live or has regressed (guards the
+// [[feedback_runtime_overlay_verify]] "stock runtime shipped" failure mode).
+// Silence proves nothing.
 //
 // The asm bumps both with LOCK INCQ, so no update is lost across CPUs.
 // Referenced from exceptions_amd64.s as ·excCanary*(SB).
