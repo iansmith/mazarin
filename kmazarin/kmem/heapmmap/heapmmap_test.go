@@ -1,4 +1,6 @@
-package kmem
+// Package heapmmap tests the mmap of the kernel's own Go runtime. It is its own
+// package because kmem does not build for the host.
+package heapmmap
 
 import (
 	"bytes"
@@ -100,7 +102,7 @@ func main() {
 // the runtime's arena table (MAZ-285).
 func TestRuntimeMmapReservationsAreFree(t *testing.T) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "../../runtime-patches/cgo_mmap.go", nil, 0)
+	file, err := parser.ParseFile(fset, "../../../runtime-patches/cgo_mmap.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

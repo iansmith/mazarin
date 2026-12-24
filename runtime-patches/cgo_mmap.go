@@ -115,7 +115,8 @@ func mmap(addr unsafe.Pointer, n uintptr, prot, flags, fd int32, off uint32) (un
 	// PROT_NONE with a hint: sysReserveOS asks for address space, at this
 	// address if it is free. It may only get the hint if nothing else uses the
 	// range, and the bump allocator cannot tell: what lies behind the last heap
-	// arena is usually the runtime's own arena table. So refuse every hint. The
+	// arena is whatever it handed out next, such as the runtime's own arena
+	// table. So refuse every hint. The
 	// runtime then drops it and reserves again without one, which takes a fresh
 	// range from the bump pointer. Returning another address here instead would
 	// lose that range, because the runtime gives it back and munmap is a stub.
