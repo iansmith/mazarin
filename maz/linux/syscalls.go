@@ -42,7 +42,9 @@ type syscallHandler struct {
 	// semantics: mappings survive close, so the handle must too. Keyed
 	// by sid → inum. Drained in sysMmapPageFlush after the last page
 	// for an inum is removed, and on shepherd death.
-	orphanHandles map[int16]map[uint32]uint32
+	// An inum can have several: a cached page names the handle that is to
+	// write it, so none of them may be closed before the pages are gone.
+	orphanHandles map[int16]map[uint32][]uint32
 
 	// reaper holds the wait4 child bookkeeping (live-child set, zombie set)
 	// and the Linux wait-status encoding (MAZ-80). It is goroutine-safe: the
@@ -120,7 +122,7 @@ func newSyscallHandler(fs fsclient.FSClient) *syscallHandler {
 		fs:               fs,
 		cache:            newPageCache(),
 		pending:          wbuf.New(fs),
-		orphanHandles:    make(map[int16]map[uint32]uint32),
+		orphanHandles:    make(map[int16]map[uint32][]uint32),
 		reaper:           wait.New(),
 		waiters:          make(map[waiterKey]wait4Waiter),
 		pendingChildFDTs: make(map[int16]*fdtable.Table),
@@ -130,29 +132,29 @@ func newSyscallHandler(fs fsclient.FSClient) *syscallHandler {
 	}
 }
 
-// markOrphanHandle records that fs handle is being kept alive past sysClose
+// addOrphanHandle records that fs handle is being kept alive past sysClose
 // because cache pages for inum still reference it.
-func (h *syscallHandler) markOrphanHandle(sid int16, inum, handle uint32) {
+func (h *syscallHandler) addOrphanHandle(sid int16, inum, handle uint32) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	m, ok := h.orphanHandles[sid]
 	if !ok {
-		m = make(map[uint32]uint32)
+		m = make(map[uint32][]uint32)
 		h.orphanHandles[sid] = m
 	}
-	m[inum] = handle
+	m[inum] = append(m[inum], handle)
 }
 
-// closeOrphanHandleIfDrained closes the orphan fs handle for (sid, inum) if
-// the cache no longer has pages for it. Called after RemoveBatch rounds.
-func (h *syscallHandler) closeOrphanHandleIfDrained(sid int16, inum uint32) {
+// closeOrphanHandlesIfDrained closes the orphan fs handles for (sid, inum) if
+// the cache no longer has pages for it. Called after pages were removed.
+func (h *syscallHandler) closeOrphanHandlesIfDrained(sid int16, inum uint32) {
 	h.mu.Lock()
 	m, ok := h.orphanHandles[sid]
 	if !ok {
 		h.mu.Unlock()
 		return
 	}
-	handle, ok := m[inum]
+	handles, ok := m[inum]
 	if !ok {
 		h.mu.Unlock()
 		return
@@ -168,7 +170,9 @@ func (h *syscallHandler) closeOrphanHandleIfDrained(sid int16, inum uint32) {
 	h.mu.Unlock()
 	// Close happens outside the lock — fsclient is self-locking and we
 	// must not hold h.mu across an IPC round-trip.
-	_ = h.fs.Close(handle)
+	for _, handle := range handles {
+		_ = h.fs.Close(handle)
+	}
 }
 
 // closeAllOrphanHandlesForSID closes every orphan handle for sid. Used in
@@ -181,8 +185,8 @@ func (h *syscallHandler) closeAllOrphanHandlesForSID(sid int16) {
 		return
 	}
 	handles := make([]uint32, 0, len(m))
-	for _, handle := range m {
-		handles = append(handles, handle)
+	for _, hs := range m {
+		handles = append(handles, hs...)
 	}
 	delete(h.orphanHandles, sid)
 	h.mu.Unlock()
@@ -612,6 +616,11 @@ func (h *syscallHandler) handleProcessNotification(ev ipc.ProcessNotification) {
 	case ipc.NotifyTypeChildExit:
 		h.reaper.AddZombie(int32(ev.ParentPid), int32(ev.Pid), int(ev.ExitStatus))
 		h.wakeWait4OnChildExit(int32(ev.ParentPid))
+		// A read(0) the child had waiting must not take a typed line. It gets
+		// no Reply: the kernel has torn down the caller's delegate state.
+		for range removeStdinReads(int16(ev.Pid)) {
+			sidDecRef(int16(ev.Pid))
+		}
 		// Prompt EOF (MAZ-149): the exited child's FD state — including any
 		// redirected-stdout pipe write-end — is torn down now so a parent
 		// blocked on cmd.Output()'s capture pipe sees EOF. Without this the
@@ -1677,11 +1686,7 @@ func (h *syscallHandler) sysMmapPageFill(req sys.SyscallRequest) {
 	}
 
 	// Written data that is still pending has to be in the page.
-	if err := h.pending.Flush(e.Inum); err != nil {
-		fmt.Printf("[mmap-fill] sid=%d fd=%d flush err: %v\n", req.CallerPID, fd, err)
-		req.Reply(int64(errToErrno(err)))
-		return
-	}
+	h.pending.Flush(e.Inum)
 
 	buf := req.DataBuf()
 	if buf == nil {
@@ -1789,8 +1794,8 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 		}
 	}
 	for _, inum := range inums {
-		// munmap has no error for this. Pending writes stay for the next
-		// fsync or close to report; the pages are gone after this call.
+		h.pending.Flush(inum)
+		// munmap has no error for this, and the pages are gone after it.
 		if err := h.writeBack(callerSID, inum); err != nil {
 			fmt.Printf("[mmap-flush] sid=%d inum=%d: %v\n", callerSID, inum, err)
 		}
@@ -1804,12 +1809,12 @@ func (h *syscallHandler) sysMmapPageFlush(req sys.SyscallRequest) {
 		removed = h.cache.RemoveAllBatch(callerSID, maxFlushVAsPerRound)
 	} else if rangeBound {
 		removed = h.cache.RemoveRangeOffsetBatch(callerSID, inum, startOffset, rangeLen, maxFlushVAsPerRound)
-		h.closeOrphanHandleIfDrained(callerSID, inum)
+		h.closeOrphanHandlesIfDrained(callerSID, inum)
 	} else {
 		removed = h.cache.RemoveRangeBatch(callerSID, inum, maxFlushVAsPerRound)
 		// If this round drained the last pages for the inum, close the
 		// fs handle that was kept alive past sysClose for writeback.
-		h.closeOrphanHandleIfDrained(callerSID, inum)
+		h.closeOrphanHandlesIfDrained(callerSID, inum)
 	}
 
 	// Write response: count + VA array

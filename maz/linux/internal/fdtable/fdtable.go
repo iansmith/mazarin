@@ -3,8 +3,8 @@
 // O_CLOEXEC contract that fork/exec depends on.
 //
 // Why this lives in internal/: maz/linux's main package is `package main`
-// (a shepherd binary), which makes unit-testing painful — `task test` runs
-// `./maz/linux/internal/...` only. Lifting the FD table here keeps the linux
+// (a shepherd binary), whose handlers answer with a system call, which makes
+// unit-testing painful. Lifting the FD table here keeps the linux
 // shepherd thin and gives the contract a host-testable home. Matches the
 // pattern at maz/protocol-http/internal.
 //

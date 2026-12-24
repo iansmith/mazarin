@@ -75,12 +75,12 @@ func TestSequentialWritesAreSentOnce(t *testing.T) {
 		t.Fatalf("%d writes before the flush", f.writes)
 	}
 	before := b.Sent()
-	ok(t, b.Flush(1))
+	b.Flush(1)
 	want(t, f, "abcdef")
 	if f.writes != 1 || b.Sent() == before {
 		t.Fatalf("writes = %d, Sent %d -> %d", f.writes, before, b.Sent())
 	}
-	ok(t, b.Flush(1))
+	ok(t, b.Sync(1, 1))
 	if f.writes != 1 {
 		t.Fatal("the bytes were sent twice")
 	}
@@ -135,11 +135,11 @@ func TestAFailedFlushKeepsTheRestInItsPlace(t *testing.T) {
 	if err := b.Write(1, 1, 16, []byte("x")); err != errFull {
 		t.Fatalf("write behind a failed run: %v", err)
 	}
-	if err := b.Flush(1); err != errFull {
+	if err := b.Sync(1, 1); err != errFull {
 		t.Fatalf("fsync after a failed idle flush: %v", err)
 	}
 	f.room = 100
-	ok(t, b.Flush(1))
+	ok(t, b.Sync(1, 1))
 	want(t, f, "0123456789abcdef")
 }
 
@@ -156,7 +156,7 @@ func TestReleaseReportsAndForgets(t *testing.T) {
 		t.Fatalf("Release = %v", err)
 	}
 	f.room = 100
-	ok(t, b.Flush(1))
+	ok(t, b.Sync(1, 1))
 	want(t, f, "")
 }
 
@@ -165,8 +165,8 @@ func TestNoProgressIsAnError(t *testing.T) {
 	b := New(f)
 	ok(t, b.Write(1, 1, 0, []byte("abc")))
 	f.mute = true
-	if err := b.Flush(1); err != ErrNoProgress {
-		t.Fatalf("Flush = %v", err)
+	if err := b.Sync(1, 1); err != ErrNoProgress {
+		t.Fatalf("Sync = %v", err)
 	}
 }
 
@@ -175,12 +175,52 @@ func TestTruncate(t *testing.T) {
 	b := New(f)
 	ok(t, b.Write(1, 1, 0, []byte("abcdef")))
 	ok(t, b.Truncate(1, 101, 3))
+	b.Flush(1)
 	want(t, f, "abc")
 	ok(t, b.Write(1, 1, 3, []byte("xyz")))
 	sent := f.writes
 	ok(t, b.Truncate(1, 1, 0))
-	ok(t, b.Flush(1))
+	ok(t, b.Sync(1, 1))
 	if f.writes != sent || !bytes.Equal(f.files[1], nil) {
 		t.Fatalf("pending bytes came back: %q", f.files[1])
+	}
+}
+
+func TestAnotherHandleIsNotStopped(t *testing.T) {
+	full := func() (*fakeFS, *Buffer) {
+		f := newFake()
+		b := New(f)
+		ok(t, b.Write(1, 1, 0, []byte("abc")))
+		f.room = 0
+		b.FlushOne()
+		f.room = 100
+		f.mute = true // the run fails once more, then the disk works
+		return f, b
+	}
+	for name, write := range map[string]func(b *Buffer) error{
+		"Write":        func(b *Buffer) error { return b.Write(1, 101, 0, []byte("x")) },
+		"WriteThrough": func(b *Buffer) error { _, err := b.WriteThrough(1, 101, 0, []byte("x")); return err },
+		"Append":       func(b *Buffer) error { _, _, err := b.Append(1, 101, []byte("x")); return err },
+	} {
+		f, b := full()
+		if err := write(b); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		f.mute = false
+		ok(t, write(b))
+		// The dropped bytes do not come back, and only their writer hears.
+		ok(t, b.Sync(1, 101))
+		for range 2 {
+			if err := b.Write(1, 1, 3, []byte("d")); err != ErrNoProgress {
+				t.Fatalf("%s: the next write of the first handle: %v", name, err)
+			}
+		}
+		if err := b.Release(1, 1); err != ErrNoProgress {
+			t.Fatalf("%s: Release = %v", name, err)
+		}
+		ok(t, b.Release(1, 1))
+		if bytes.Contains(f.files[1], []byte("b")) {
+			t.Fatalf("%s: file = %q", name, f.files[1])
+		}
 	}
 }

@@ -9,6 +9,13 @@
 //
 // The lock of an inode is held while its bytes are sent. A caller that has seen
 // Flush return therefore knows that no older bytes are still on their way.
+//
+// Bytes that cannot be sent are the business of the handle they were written
+// through. They stay pending, and its next write tries them again and reports
+// the error. They stop nobody else: when another handle writes, they are
+// dropped, because sent later they would overwrite newer bytes. The error is
+// kept, and the first handle gets it from every write until Sync or Release has
+// reported it.
 package wbuf
 
 import (
@@ -45,7 +52,11 @@ const shardCount = 16
 type shard struct {
 	mu   sync.Mutex
 	runs map[uint32]*run // by inode number
+	lost map[writer]error
 }
+
+// writer is a handle through which bytes were written that had to be dropped.
+type writer struct{ inum, handle uint32 }
 
 // Buffer is safe for use by several goroutines.
 type Buffer struct {
@@ -59,6 +70,7 @@ func New(fs FS) *Buffer {
 	b := &Buffer{fs: fs}
 	for i := range b.shards {
 		b.shards[i].runs = make(map[uint32]*run)
+		b.shards[i].lost = make(map[writer]error)
 	}
 	return b
 }
@@ -95,19 +107,33 @@ func (b *Buffer) send(s *shard, inum uint32) error {
 	return nil
 }
 
+// makeWay sends the pending bytes of inum before something is written through
+// handle. An error is about earlier bytes of the same handle.
+// The caller holds the lock of s.
+func (b *Buffer) makeWay(s *shard, inum, handle uint32) error {
+	if err := s.lost[writer{inum, handle}]; err != nil {
+		return err
+	}
+	r := s.runs[inum]
+	err := b.send(s, inum)
+	if err != nil && r.handle != handle {
+		s.lost[writer{inum, r.handle}] = err
+		delete(s.runs, inum)
+		return nil
+	}
+	return err
+}
+
 // Write accepts data for offset off of inum. An error is about bytes that were
-// pending before; data has not been accepted then.
+// written through handle before; data has not been accepted then.
 func (b *Buffer) Write(inum, handle uint32, off int64, data []byte) error {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
 	r := s.runs[inum]
-	if r != nil && (r.failed || r.handle != handle || r.off+int64(len(r.data)) != off || len(r.data)+len(data) > MaxRun) {
-		if err := b.send(s, inum); err != nil {
+	if r == nil || r.failed || r.handle != handle || r.off+int64(len(r.data)) != off || len(r.data)+len(data) > MaxRun {
+		if err := b.makeWay(s, inum, handle); err != nil {
 			return err
 		}
-		r = nil
-	}
-	if r == nil {
 		r = &run{handle: handle, off: off}
 		s.runs[inum] = r
 	}
@@ -119,7 +145,7 @@ func (b *Buffer) Write(inum, handle uint32, off int64, data []byte) error {
 func (b *Buffer) WriteThrough(inum, handle uint32, off int64, data []byte) (int, error) {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
-	if err := b.send(s, inum); err != nil {
+	if err := b.makeWay(s, inum, handle); err != nil {
 		return 0, err
 	}
 	return b.fs.Write(handle, off, data)
@@ -130,7 +156,7 @@ func (b *Buffer) WriteThrough(inum, handle uint32, off int64, data []byte) (int,
 func (b *Buffer) Append(inum, handle uint32, data []byte) (n int, off int64, err error) {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
-	if err := b.send(s, inum); err != nil {
+	if err := b.makeWay(s, inum, handle); err != nil {
 		return 0, 0, err
 	}
 	return b.fs.Append(handle, data)
@@ -141,23 +167,39 @@ func (b *Buffer) Append(inum, handle uint32, data []byte) (n int, off int64, err
 func (b *Buffer) Truncate(inum, handle uint32, size int64) error {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
-	if r := s.runs[inum]; r != nil && size > r.off {
-		if err := b.send(s, inum); err != nil {
-			return err
-		}
-	}
 	if err := b.fs.Truncate(handle, size); err != nil {
 		return err
 	}
-	delete(s.runs, inum)
+	if r := s.runs[inum]; r != nil {
+		if size <= r.off {
+			delete(s.runs, inum)
+		} else {
+			r.data = r.data[:min(int64(len(r.data)), size-r.off)]
+		}
+	}
 	return nil
 }
 
-// Flush sends the pending bytes of inum.
-func (b *Buffer) Flush(inum uint32) error {
+// Flush sends the pending bytes of inum for somebody who is about to look at
+// the file. There is no error to return: if the bytes cannot be sent, the file
+// is what fs has, and their writer will hear of it.
+func (b *Buffer) Flush(inum uint32) {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
-	return b.send(s, inum)
+	b.send(s, inum)
+}
+
+// Sync sends the pending bytes of inum, whoever wrote them, for an fsync of
+// handle. The error is about those bytes or about bytes of handle that were
+// dropped earlier.
+func (b *Buffer) Sync(inum, handle uint32) error {
+	s := b.lock(inum)
+	defer s.mu.Unlock()
+	err := s.takeLost(inum, handle)
+	if sendErr := b.send(s, inum); sendErr != nil {
+		err = sendErr
+	}
+	return err
 }
 
 // Release sends the pending bytes that were written through handle, which the
@@ -165,16 +207,25 @@ func (b *Buffer) Flush(inum uint32) error {
 func (b *Buffer) Release(inum, handle uint32) error {
 	s := b.lock(inum)
 	defer s.mu.Unlock()
-	if r := s.runs[inum]; r == nil || r.handle != handle {
-		return nil
+	err := s.takeLost(inum, handle)
+	if r := s.runs[inum]; r != nil && r.handle == handle {
+		err = b.send(s, inum)
+		delete(s.runs, inum)
 	}
-	err := b.send(s, inum)
-	delete(s.runs, inum)
+	return err
+}
+
+// takeLost returns the error of dropped bytes of handle and forgets it. While
+// there is one, handle has no pending bytes: its writes are refused.
+func (s *shard) takeLost(inum, handle uint32) error {
+	w := writer{inum, handle}
+	err := s.lost[w]
+	delete(s.lost, w)
 	return err
 }
 
 // FlushOne sends one run of pending bytes, if there is any. It passes over runs
-// that failed before: their error is for the next fsync or close.
+// that failed before: their error is for the writer.
 func (b *Buffer) FlushOne() {
 	for i := range b.shards {
 		if b.flushOneOf(&b.shards[i]) {

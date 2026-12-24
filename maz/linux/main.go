@@ -136,6 +136,13 @@ func sidDecRef(sid int16) {
 	}
 }
 
+// removeStdinReads takes the waiting read(0) requests of sid out of the queue.
+func removeStdinReads(sid int16) []*readDataResponse {
+	return reqQueue.RemoveWhere(func(rdr *readDataResponse) bool {
+		return rdr.callerSID == sid
+	})
+}
+
 // handleDeathNotification processes a death notification for a shepherd.
 // Drains any queued stdin reads for the dead SID (they'll never be fulfilled),
 // then checks if all I/O has drained. ACKs immediately if refcount<=1.
@@ -148,9 +155,7 @@ func handleDeathNotification(deadSID int16) {
 	// Drain queued stdin reads for the dead SID. These will never be
 	// fulfilled since the shepherd is gone. Reply with 0 (EOF) and
 	// decrement the refcount for each.
-	staleReads := reqQueue.RemoveWhere(func(rdr *readDataResponse) bool {
-		return rdr.callerSID == deadSID
-	})
+	staleReads := removeStdinReads(deadSID)
 	for _, rdr := range staleReads {
 		rdr.req.Reply(0) // SyscallReply no-ops the wake for dead threads
 	}

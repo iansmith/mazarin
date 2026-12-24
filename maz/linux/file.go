@@ -17,8 +17,10 @@ import (
 // unpack requests and reply, because a reply is a system call and cannot be
 // made in a test.
 //
-// Pending writes (package wbuf) are sent before anything looks at a file, so a
-// write that has returned is visible to every process.
+// Pending writes (package wbuf) are sent before anything looks at a file, so
+// that fs has what every process wrote. One that cannot be sent does not stop
+// the look; its writer gets the error. A process that has the file mapped reads
+// its own cached pages, which do not show later writes of others.
 
 // Open flags, the same on arm64 and amd64.
 const (
@@ -98,10 +100,10 @@ func (h *syscallHandler) closeEntry(sid int16, e *fdtable.Entry) int64 {
 	// pages for this file, leave the fs handle open so the eventual munmap
 	// (or shepherd death) can write them back to disk via that handle. The
 	// page cache stores its own copy of the handle in every entry. The handle
-	// is released by closeOrphanHandleIfDrained when the last page of the file
+	// is released by closeOrphanHandlesIfDrained when the last page of the file
 	// is removed, or by death cleanup.
 	if h.cache.HasPagesFor(sid, e.Inum) {
-		h.markOrphanHandle(sid, e.Inum, e.Handle)
+		h.addOrphanHandle(sid, e.Inum, e.Handle)
 	} else {
 		h.fs.Close(e.Handle)
 	}
@@ -110,9 +112,7 @@ func (h *syscallHandler) closeEntry(sid int16, e *fdtable.Entry) int64 {
 
 // readFile reads from offset off of a regular file.
 func (h *syscallHandler) readFile(sid int16, e *fdtable.Entry, off int64, buf []byte) int64 {
-	if err := h.pending.Flush(e.Inum); err != nil {
-		return int64(errToErrno(err))
-	}
+	h.pending.Flush(e.Inum)
 	// If all pages in range are cached, read directly from them: they are the
 	// physical pages of the caller's mapping, and may hold stores that fs has
 	// not seen.
@@ -201,6 +201,7 @@ func (h *syscallHandler) truncateFile(sid int16, e *fdtable.Entry, size int64) i
 	if leaked := h.cache.RemoveRange(sid, e.Inum, size, 1<<62); len(leaked) > 0 {
 		fmt.Printf("[ftruncate:LEAK] sid=%d path=%q newSize=%d leaked=%d cache entries (handler PTEs orphaned until munmap/death)\n",
 			sid, e.Path, size, len(leaked))
+		h.closeOrphanHandlesIfDrained(sid, e.Inum)
 	}
 	return EOK
 }
@@ -210,20 +211,21 @@ func (h *syscallHandler) syncFile(sid int16, e *fdtable.Entry) int64 {
 	if e.Kind != fdtable.KindFile && e.Kind != fdtable.KindDir {
 		return EINVAL
 	}
-	if err := h.writeBack(sid, e.Inum); err != nil {
+	err := h.pending.Sync(e.Inum, e.Handle)
+	if pageErr := h.writeBack(sid, e.Inum); err == nil {
+		err = pageErr
+	}
+	if err != nil {
 		return int64(errToErrno(err))
 	}
 	return int64(errToErrno(h.fs.Sync()))
 }
 
-// writeBack sends the pending writes of a file to fs and then the cached pages
-// of sid's mappings of it. There is no telling which pages were changed, so all
-// are written, but never past the end of the file: a mapping does not make a
-// file longer.
+// writeBack sends the cached pages of sid's mappings of a file to fs. There is
+// no telling which pages were changed, so all are written, but never past the
+// end of the file: a mapping does not make a file longer. The pending writes
+// have to be sent first, because they may make it longer.
 func (h *syscallHandler) writeBack(sid int16, inum uint32) error {
-	if err := h.pending.Flush(inum); err != nil {
-		return err
-	}
 	size := int64(-1)
 	_, err := h.cache.FlushAllPagesForInum(sid, inum, func(handle uint32, off int64, page []byte) (int, error) {
 		if size < 0 {
@@ -266,9 +268,7 @@ func (h *syscallHandler) statEntry(e *fdtable.Entry, buf []byte) int64 {
 		fillModeStatBuf(buf, 0o010600) // S_IFIFO
 		return EOK
 	}
-	if err := h.pending.Flush(e.Inum); err != nil {
-		return int64(errToErrno(err))
-	}
+	h.pending.Flush(e.Inum)
 	errno, err := h.fs.Fstat(e.Handle, buf)
 	if err != nil {
 		return int64(errToErrno(err))
@@ -301,9 +301,7 @@ func (h *syscallHandler) statPath(path string, buf []byte) int64 {
 		return errno
 	}
 	le := binary.LittleEndian
-	if err := h.pending.Flush(ipc.FileID(le.Uint64(buf[statDev:]), uint32(le.Uint64(buf[statIno:])))); err != nil {
-		return int64(errToErrno(err))
-	}
+	h.pending.Flush(ipc.FileID(le.Uint64(buf[statDev:]), uint32(le.Uint64(buf[statIno:]))))
 	if h.pending.Sent() != sent {
 		return stat()
 	}
