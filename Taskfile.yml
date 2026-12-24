@@ -429,7 +429,7 @@ tasks:
   # calls into the host's runtime through the PLT, its allocations on the
   # host's heap; and the host asserts that there is one runtime (system
   # goroutines counted, MemStats). It is also the only run of mazdl's Linux
-  # side (host_register.go, mmap_linux.go).
+  # side (host_register.go, mmap.go, mmap_linux.go).
   #
   # The programs are built here, on the build machine, with the variables the
   # production tasks use, so the flags cannot drift. The container has no Go
