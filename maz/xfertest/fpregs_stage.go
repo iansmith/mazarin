@@ -52,12 +52,17 @@ const (
 	fpYieldCalls  = 500
 	// The signal case: fpSignalWorkers threads send themselves the signal and
 	// sleep fpSignalSleepNs, fpSignalBatch times per Hold call, until the
-	// handler has run fpSignalWant times in all or fpSignalFor has passed.
+	// handler has run fpSignalWant times in all or fpSignalFor has passed. If
+	// it has not run at all by then they go on, up to fpSignalMax: see
+	// fpCaseSignal for why a delivery can take seconds. In 50 boots of the
+	// MAZ-279 kernel the handler ran 1 to 9 times in fpSignalFor, and 4 times
+	// not once.
 	fpSignalWorkers = 2
 	fpSignalWant    = 4 * fpSignalWorkers
 	fpSignalBatch   = 10
 	fpSignalSleepNs = 200_000
 	fpSignalFor     = 8 * time.Second
+	fpSignalMax     = 60 * time.Second
 	// fpStallLimit is how long the stage waits without any worker finishing a
 	// probe call before it gives up. It is a limit on NO PROGRESS, not on the
 	// whole stage, as in the [bwstress] stage: the syscall case gives up the
@@ -331,7 +336,11 @@ func fpCaseSignal() bool {
 		fpRaiseArgs[w] = args
 		var res fpResult
 		start := time.Now()
-		for time.Since(start) < fpSignalFor && fpregs.SignalsHandled()-before < fpSignalWant {
+		for {
+			ran, took := fpregs.SignalsHandled()-before, time.Since(start)
+			if ran >= fpSignalWant || took >= fpSignalMax || (ran > 0 && took >= fpSignalFor) {
+				break
+			}
 			r := fpHold(want, fpregs.Raise, fpSignalBatch, uintptr(unsafe.Pointer(args)))
 			res.calls += fpSignalBatch
 			if r.BadStep != 0 {

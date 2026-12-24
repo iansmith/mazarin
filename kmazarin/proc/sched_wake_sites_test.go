@@ -151,8 +151,14 @@ func (s *schedSource) fieldAccessors(op, field string) map[string][]string {
 	return out
 }
 
+// requireOnly fails when got has a name that is not allowed. With names
+// allowed, it also fails when got has none of them: then the search found
+// nothing at all, a renamed field for example, and proves nothing.
 func requireOnly(t *testing.T, what string, got []string, allowed ...string) {
 	t.Helper()
+	if len(allowed) > 0 && len(got) == 0 {
+		t.Errorf("%s: found nowhere, not even in %v; the check no longer matches the code", what, allowed)
+	}
 	ok := map[string]bool{}
 	for _, a := range allowed {
 		ok[a] = true
@@ -193,8 +199,12 @@ func TestWakeHandshakeHasOneImplementation(t *testing.T) {
 	// A blocked thread is made Ready by the handshake or not at all. The
 	// other functions here ready a thread that is new, or that is running and
 	// is being preempted or yields: no wake is involved.
+	readiers := k.assignersOfState("ThreadReady")
+	if !contains(readiers, "readyThreadWithKind") {
+		t.Errorf("readyThreadWithKind does not assign ThreadReady: %v", readiers)
+	}
 	requireOnly(t, "assignment of ThreadReady to a thread's State",
-		k.assignersOfState("ThreadReady"),
+		readiers,
 		"readyThreadWithKind",       // the handshake
 		"createCloneExecThreadImpl", // a new thread
 		"testRuntimeReadiness",      // a boot check on a Thread of its own
@@ -238,9 +248,13 @@ func (s *schedSource) assignersOfState(value string) []string {
 // before the first store until the thread has left, or, when there is no
 // thread to switch to, until its registers have been read back.
 func TestYieldSavesItsContextWithInterruptsOff(t *testing.T) {
-	for _, c := range []struct{ file, mask, restore string }{
-		{"abi_stubs_arm64.s", "MSR\t$2, DAIFSet", "MSR\tR0, DAIF"},
-		{"abi_stubs_amd64.s", "CLI", "STI"},
+	for _, c := range []struct {
+		file          string
+		save, mask    string // read the caller's interrupt state; interrupts off
+		test, restore string // the no-switch return: look at the saved state; put it back
+	}{
+		{"abi_stubs_arm64.s", "MRS\tDAIF, R2", "MSR\t$2, DAIFSet", "AND\t$0x3C0, R0", "MSR\tR0, DAIF"},
+		{"abi_stubs_amd64.s", "PUSHFQ", "CLI", "TESTQ\t$0x200, AX", "STI"},
 	} {
 		src, err := os.ReadFile(filepath.Join("..", "kmazarin", c.file))
 		if err != nil {
@@ -275,6 +289,11 @@ func TestYieldSavesItsContextWithInterruptsOff(t *testing.T) {
 		if mask < 0 || first < 0 || mask > first {
 			t.Errorf("%s: YieldToReadyThread uses the ThreadContext (code line %d) before it masks interrupts (%q at %d)", c.file, first, c.mask, mask)
 		}
+		// Read after the mask, the state would always say "masked", and every
+		// thread that yields would come back with interrupts off for good.
+		if save := index(0, is(c.save)); save < 0 || save > mask {
+			t.Errorf("%s: the caller's interrupt state (%q, code line %d) is not read before the mask (%d)", c.file, c.save, save, mask)
+		}
 		ret := index(0, is("yield_restore_return:"))
 		if ret < 0 {
 			t.Fatalf("%s: no yield_restore_return label", c.file)
@@ -284,8 +303,33 @@ func TestYieldSavesItsContextWithInterruptsOff(t *testing.T) {
 			t.Errorf("%s: the no-switch return does not put the caller's interrupt state back (%q)", c.file, c.restore)
 			continue
 		}
+		if test := index(ret, is(c.test)); test < 0 || test > restore {
+			t.Errorf("%s: the no-switch return changes the interrupt state without looking at the saved one (%q)", c.file, c.test)
+		}
 		if late := index(restore, uses); late >= 0 {
 			t.Errorf("%s: the no-switch return reads the ThreadContext (code line %d) after interrupts are back on (%d)", c.file, late, restore)
+		}
+	}
+}
+
+// The Go half of the same rule: SaveThread0AndYield runs with the context
+// saved and interrupts off, so neither it nor the search for the next thread
+// may turn them on.
+func TestYieldNeverEnablesInterrupts(t *testing.T) {
+	k := parseKernelDir(t, "kmazarin")
+	path := []string{"SaveThread0AndYield", "findReadyThreadPreferDifferentShepherdSchedLockHeld"}
+	for _, fn := range path {
+		if k.funcs[fn] == nil {
+			t.Fatalf("%s not found", fn)
+		}
+	}
+	for _, on := range []string{"EnableIRQs", "WaitForInterrupt"} {
+		callers := k.callersOf(on)
+		if len(callers) == 0 {
+			t.Errorf("no call of %s found; the check no longer matches the code", on)
+		}
+		for _, fn := range intersect(callers, path) {
+			t.Errorf("%s calls %s: a preemption there overwrites the yield's saved context", fn, on)
 		}
 	}
 }

@@ -47,11 +47,12 @@ const (
 	// spinner runs. A request is several hops, each of which can wait one
 	// preemption interval (about 100 ms) behind the spinner: thread 0 wakes
 	// from its sleep, a kernel goroutine does the work on another kernel
-	// thread, the caller is woken. Measured on the fixed kernel: 230 to
-	// 940 ms for the worst of three, on a loaded host. The limit sits well
-	// above that and well below t0SpinFor, so it separates "woken by its
+	// thread, the caller is woken. Measured on the fixed kernel under
+	// emulation: 320 to 540 ms for the worst of three in most boots, 2 to
+	// 4.1 s in 12 of 53, some of them on an overloaded host. The limit sits
+	// well above that and well below t0SpinFor, so it separates "woken by its
 	// deadline" from "woken when the spinner stopped" and nothing finer.
-	t0Limit = 4 * time.Second
+	t0Limit = 8 * time.Second
 	// t0Requests is the number of requests timed.
 	t0Requests = 3
 )
