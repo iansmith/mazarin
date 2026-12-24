@@ -33,7 +33,6 @@ import (
 	"mazzy/kmazarin/asm"
 	"mazzy/kmazarin/device/virtio"
 	"mazzy/kmazarin/device/virtio/net"
-	"mazzy/kmazarin/kirq"
 	"mazzy/shared/constants"
 	"mazzy/shared/iouring"
 	"sync/atomic"
@@ -48,7 +47,6 @@ func netTopHalf() {
 	}
 	asm.DmaRmb()
 
-	now := kirq.ReadCounterValue()
 	rxEng := (*virtio.Engine)(unsafe.Pointer(netRxEnginePtr))
 	txEng := (*virtio.Engine)(unsafe.Pointer(netTxEnginePtr))
 	dev := (*net.VirtIONetDevice)(unsafe.Pointer(netDevicePtr))
@@ -64,10 +62,6 @@ func netTopHalf() {
 		}
 		tag := uint16(info.Tag)
 		atomic.AddUint32(&dbgNetRxDrained, 1)
-
-		if int(tag) < len(dev.RxIRQTimestamps) {
-			atomic.StoreUint64(&dev.RxIRQTimestamps[tag], now)
-		}
 
 		desc := (*virtio.VirtQDesc)(unsafe.Pointer(descTable + uintptr(tag)*descStride))
 		framePA := uintptr(desc.Addr)

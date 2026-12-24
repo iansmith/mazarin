@@ -51,7 +51,6 @@ func SetShepherdMemLimitMB(v int) {
 const (
 	ELF_MAGIC      = 0x464C457F // "\x7FELF"
 	ELF_CLASS64    = 2
-	ELF_DATA2LSB   = 1          // Little-endian
 	PT_LOAD = 1 // Loadable segment
 
 	PF_X = 1 // Executable
@@ -141,9 +140,6 @@ type Process struct {
 	SegmentSpans [16]segSpan
 }
 
-// currentProcess holds the currently loaded process (if any)
-var currentProcess *Process
-
 // LaunchFromMemory loads and launches a shepherd from in-memory ELF data.
 // Used for the embedded fs shepherd — no disk I/O needed.
 func LaunchFromMemory(elfData []byte, name string) int64 {
@@ -187,9 +183,6 @@ func LaunchFromMemory(elfData []byte, name string) int64 {
 		klog.Errf("[Launch] loadELF FAILED: %v\n", err)
 		return -5
 	}
-
-	// Store process info
-	currentProcess = loadedProc
 
 	// Final I-cache invalidation before userspace
 	kmem.InvalidateAllICache()
@@ -444,94 +437,6 @@ func parseSymbol(data []byte) elf64Sym {
 		Value: readU64LE(data[8:16]),
 		Size:  readU64LE(data[16:24]),
 	}
-}
-
-// findSymbolAddress searches for a symbol by name and returns its address.
-// Returns 0 if not found.
-func findSymbolAddress(elfData []byte, hdr *elf64Header, symbolName string) uint64 {
-	if hdr.Shnum == 0 || hdr.Shoff == 0 {
-		return 0 // No section headers
-	}
-
-	// Find the symbol table and its associated string table
-	var symtab *elf64Shdr
-	var strtab *elf64Shdr
-
-	for i := uint16(0); i < hdr.Shnum; i++ {
-		shdrOffset := hdr.Shoff + uint64(i)*uint64(hdr.Shentsize)
-		if shdrOffset+uint64(hdr.Shentsize) > uint64(len(elfData)) {
-			continue
-		}
-
-		shdr := parseSectionHeader(elfData[shdrOffset:])
-
-		if shdr.Type == SHT_SYMTAB {
-			// Found symbol table - copy to heap so we can reference it
-			symtabCopy := shdr
-			symtab = &symtabCopy
-		}
-	}
-
-	if symtab == nil {
-		return 0 // No symbol table found
-	}
-
-	// Get the associated string table (symtab.Link points to it)
-	if symtab.Link >= uint32(hdr.Shnum) {
-		return 0 // Invalid string table index
-	}
-
-	strtabOffset := hdr.Shoff + uint64(symtab.Link)*uint64(hdr.Shentsize)
-	if strtabOffset+uint64(hdr.Shentsize) > uint64(len(elfData)) {
-		return 0
-	}
-	strtabHdr := parseSectionHeader(elfData[strtabOffset:])
-	strtab = &strtabHdr
-
-	// Validate string table bounds
-	if strtab.Offset+strtab.Size > uint64(len(elfData)) {
-		return 0
-	}
-	strtabData := elfData[strtab.Offset : strtab.Offset+strtab.Size]
-
-	// Validate symbol table bounds
-	if symtab.Offset+symtab.Size > uint64(len(elfData)) {
-		return 0
-	}
-	symtabData := elfData[symtab.Offset : symtab.Offset+symtab.Size]
-
-	// Iterate through symbols
-	symSize := uint64(24) // sizeof(elf64Sym)
-	numSyms := symtab.Size / symSize
-
-	for i := uint64(0); i < numSyms; i++ {
-		symOffset := i * symSize
-		if symOffset+symSize > uint64(len(symtabData)) {
-			break
-		}
-
-		sym := parseSymbol(symtabData[symOffset:])
-
-		// Get symbol name from string table
-		if sym.Name >= uint32(len(strtabData)) {
-			continue
-		}
-
-		// Find the null-terminated string
-		nameStart := sym.Name
-		nameEnd := nameStart
-		for nameEnd < uint32(len(strtabData)) && strtabData[nameEnd] != 0 {
-			nameEnd++
-		}
-
-		name := string(strtabData[nameStart:nameEnd])
-
-		if name == symbolName {
-			return sym.Value
-		}
-	}
-
-	return 0 // Symbol not found
 }
 
 // buildSymbolTable builds a complete name → VA address map from an ELF's .symtab.

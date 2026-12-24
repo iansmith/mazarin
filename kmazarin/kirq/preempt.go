@@ -91,10 +91,6 @@ var (
 	// coupled to the preemption quantum.
 	TimeUpdateHz uint64 = 10
 
-	// TimeUpdateTicks is the number of kernel ticks between time-attribute
-	// updates. DERIVED: KernelTickRate / TimeUpdateHz, floor 1.
-	TimeUpdateTicks uint64 = 25
-
 	// TickIntervalMs is the kernel timer tick period in milliseconds.
 	// Computed: 1000 / KernelTickRate. Default 4ms.
 	TickIntervalMs uint64 = 4
@@ -151,12 +147,6 @@ func InitPreemptConfig(tickRate, preemptIntervalMs, timeUpdateHz int) {
 	PreemptAfterTicks = (PreemptIntervalMs + TickIntervalMs - 1) / TickIntervalMs
 	if PreemptAfterTicks < 1 {
 		PreemptAfterTicks = 1
-	}
-
-	// Time-attribute cadence in ticks, floor 1.
-	TimeUpdateTicks = KernelTickRate / TimeUpdateHz
-	if TimeUpdateTicks < 1 {
-		TimeUpdateTicks = 1
 	}
 
 	// Hardware counter ticks per kernel tick and per preemption quantum.

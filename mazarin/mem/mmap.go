@@ -62,8 +62,8 @@ type ContiguousBuffer struct {
 }
 
 // AllocContiguous allocates physically contiguous pages suitable for DMA.
-// size is rounded up to a page boundary. The returned buffer can be passed
-// directly to BlockSubmit.
+// size is rounded up to a page boundary. The returned buffer can be used
+// in an io_uring block request.
 func AllocContiguous(size int) (*ContiguousBuffer, error) {
 	pageSize := 4096
 	aligned := (size + pageSize - 1) &^ (pageSize - 1)

@@ -323,7 +323,8 @@ func (mgr *KernelAttrManager) readNodeURI(slot uint16) string {
 
 // allocValueCollSlot allocates the next free value-coll slot and returns its
 // byte offset within the ValueColl region. Returns ^uint32(0) if full.
-// Slots are bump-allocated and never freed (max 32 live at a time).
+// Slots are bump-allocated and never freed, so valueCollSlotCount bounds the
+// number of allocations ever made.
 //
 //go:nosplit
 func (mgr *KernelAttrManager) allocValueCollSlot() uint32 {

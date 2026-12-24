@@ -82,13 +82,13 @@ var blockISRBase uintptr
 // net.NetIRQTopHalf() (deferred drain via RxPending flag). MAZ-28 step 2
 // caches the full set of pointers needed for the inline RX drain +
 // CQE-push path: ISR ack, RX engine for PopUsedNoFree, device pointer
-// for RxIRQTimestamps writeback.
+// for the TxTagByDescIdx lookup.
 var (
 	netIRQNum      uint32
 	netISRBase     uintptr // ISR register VA for ack
 	netRxEnginePtr uintptr // *virtio.Engine stored as uintptr (nosplit-safe)
 	netTxEnginePtr uintptr // *virtio.Engine stored as uintptr (TX completions)
-	netDevicePtr   uintptr // *net.VirtIONetDevice stored as uintptr (for RxIRQTimestamps writeback)
+	netDevicePtr   uintptr // *net.VirtIONetDevice stored as uintptr (for TxTagByDescIdx)
 )
 
 // Net IRQ debug counters — bumped from nosplit top-half.
@@ -105,7 +105,7 @@ var dbgBlockIRQCount uint32    // total block IRQs received
 var dbgBlockIRQAsync uint32    // block IRQs handled (CQE write + wake)
 var dbgBlockAsyncEvents uint32 // total async completions drained
 
-// Additional instrumentation counters (set by nosplit top-half, read by SVC path)
+// Additional instrumentation counters (set by nosplit top-half)
 var dbgBlockTotalDrained uint32     // total completions drained across all IRQs
 var dbgBlockEmptyIRQ uint32         // IRQs where HasUsed() was false (drained=0)
 var dbgBlockEmptyRawUsedIdx uint32  // raw Used.Idx on first empty-drain IRQ
@@ -124,7 +124,7 @@ var blockEnginePtr uintptr      // *virtio.Engine stored as uintptr (nosplit-saf
 var blockSidecarFreePtr *uint64 // pointer to SidecarPool.FreeBits for release
 
 // blockAsyncSlot tracks per-IOTag metadata for async completions.
-// Populated by SysBlockSubmit, consumed by the IRQ top-half.
+// Populated by SyscallIOUringEnter, consumed by the IRQ top-half.
 //
 // IMPORTANT: This struct must NOT contain Go pointer types (*T).
 // It is zeroed in the nosplit IRQ top-half chain. A pointer field would
@@ -155,7 +155,7 @@ func SetBlockIRQ(irqNum uint32, isrBase uintptr, enginePtr uintptr, sidecarFreeP
 }
 
 // SetNetIRQ registers the net device's IRQ number and the pointers the
-// top-half RX drain needs (ISR ack, RX engine, device for timestamps).
+// top-half drain needs (ISR ack, RX and TX engines, device).
 // MAZ-28 step 2: extended from MAZ-26's single-arg form.
 func SetNetIRQ(irqNum uint32, isrBase uintptr, rxEnginePtr uintptr, txEnginePtr uintptr, devicePtr uintptr) {
 	netIRQNum = irqNum
@@ -166,7 +166,7 @@ func SetNetIRQ(irqNum uint32, isrBase uintptr, rxEnginePtr uintptr, txEnginePtr 
 }
 
 // SetBlockAsyncSlot stores per-tag metadata for async completion.
-// Called from SysBlockSubmit after engine.Submit returns the IOTag.
+// Called from SyscallIOUringEnter after the engine submit returns the IOTag.
 // clumpAddr is the VA of the *proc.DMAClump stored as uintptr (0 if no clump).
 //
 //go:nosplit
@@ -182,30 +182,6 @@ func SetBlockAsyncSlot(tag uint16, sidecarStatusVA uintptr, sidecarIdx uint8, da
 		}
 	}
 }
-
-// GetBlockIRQCount returns the total block IRQ count (for SVC-side logging).
-func GetBlockIRQCount() uint32 { return atomic.LoadUint32(&dbgBlockIRQCount) }
-
-// GetBlockTotalDrained returns the total completions drained (for SVC-side logging).
-func GetBlockTotalDrained() uint32 { return atomic.LoadUint32(&dbgBlockTotalDrained) }
-
-// GetBlockEmptyIRQ returns the count of IRQs with no used entries.
-func GetBlockEmptyIRQ() uint32 { return atomic.LoadUint32(&dbgBlockEmptyIRQ) }
-
-// GetBlockLastNumFree returns the last snapshot of VQ.NumFree.
-func GetBlockLastNumFree() uint32 { return atomic.LoadUint32(&dbgBlockLastNumFree) }
-
-// GetBlockEmptyRawUsedIdx returns the raw Used.Idx snapshot from the first empty-drain IRQ.
-func GetBlockEmptyRawUsedIdx() uint32 { return atomic.LoadUint32(&dbgBlockEmptyRawUsedIdx) }
-
-// GetBlockEmptyLastUsedIdx returns LastUsedIdx at the first empty-drain IRQ.
-func GetBlockEmptyLastUsedIdx() uint32 { return atomic.LoadUint32(&dbgBlockEmptyLastUsedIdx) }
-
-// GetBlockEmptyUsedPtr returns the VQ.Used VA at the first empty-drain IRQ.
-func GetBlockEmptyUsedPtr() uint64 { return atomic.LoadUint64(&dbgBlockEmptyUsedPtr) }
-
-// GetBlockEmptySnapped returns 1 if the empty-drain snapshot was taken.
-func GetBlockEmptySnapped() uint32 { return atomic.LoadUint32(&dbgBlockEmptySnapped) }
 
 // SetTopHalfDev is called during input init to register device pointers
 // for the nosplit top-half path.

@@ -211,7 +211,7 @@ func SyscallIOUringEnter(arg0, arg1, arg2, arg3, _, _ uint64) int64 {
 					return -22 // EINVAL — unknown opcode
 				}
 
-				// Translate VA → PA via DMA clump (same logic as SyscallBlockSubmit).
+				// Translate VA → PA via DMA clump.
 				bufVA := uintptr(sqe.Addr)
 				clump := shepherd.FindClumpByVA(bufVA)
 				if clump == nil {

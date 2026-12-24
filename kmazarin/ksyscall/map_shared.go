@@ -6,84 +6,6 @@ import (
 	"mazzy/kmazarin/proc"
 )
 
-// SyscallMapSharedPage creates a shared mapping of a page owned by another shepherd
-// into the calling shepherd's address space. The page's refcount is incremented and
-// PD_SHARED flag is set. Both shepherds can then access the same physical page.
-//
-// Args:
-//
-//	arg0 = ownerSID  (shepherd that owns the page)
-//	arg1 = ownerVA   (VA of the page in the owner's address space)
-//	arg2 = elfFlags  (ELF permission flags for caller's mapping; 0 = RW)
-//
-// Returns: caller VA on success, or negative errno on failure.
-func SyscallMapSharedPage(arg0, arg1, arg2, _, _, _ uint64) int64 {
-	ownerSID := int16(arg0)
-	ownerVA := uintptr(arg1)
-	elfFlags := uint32(arg2)
-
-	// Validate ownerVA is page-aligned
-	if ownerVA&(kmem.PageSize-1) != 0 {
-		return -22 // EINVAL
-	}
-
-	// Get caller shepherd
-	callerShepherd := proc.CurrentShepherd()
-	if callerShepherd == nil {
-		return -1 // EPERM — kernel context
-	}
-	callerSID := int16(callerShepherd.PID)
-
-	// Look up owner shepherd
-	ownerShepherd := proc.FindShepherdBySID(proc.ShepherdId(ownerSID))
-	if ownerShepherd == nil {
-		return -3 // ESRCH — no such process
-	}
-	if ownerShepherd.PageTableL0PA == 0 {
-		return -3 // ESRCH — owner has no address space
-	}
-
-	// Resolve PA from owner's page table
-	pa := kmem.WalkUserPageTableWithL0(ownerVA, ownerShepherd.PageTableL0PA)
-	if pa == 0 {
-		klog.Errf("[IPC] MapSharedPage: page not mapped in owner at VA %x\n", uint64(ownerVA))
-		return -14 // EFAULT
-	}
-	// Strip page offset
-	pa = pa &^ (kmem.PageSize - 1)
-
-	// Verify ownership
-	desc := kmem.GetPageDescriptor(pa)
-	if desc == nil || desc.Owner != ownerSID {
-		klog.Errf("[IPC] MapSharedPage: page not owned by specified shepherd at PA %x\n", uint64(pa))
-		return -1 // EPERM
-	}
-
-	// Increment refcount and mark as shared (locked cluster — MAZ-15)
-	kmem.RefSharedPage(desc, kmem.PD_SHARED)
-
-	// Allocate caller VA
-	callerVA := bumpAllocForShepherd(callerShepherd, uint64(kmem.PageSize))
-	if callerVA == 0 {
-		// Roll back refcount
-		kmem.UnrefSharedPage(desc, kmem.PD_SHARED)
-		return -12 // ENOMEM
-	}
-
-	// Add span to caller
-	callerShepherd.Spans.Add(callerVA, uint64(kmem.PageSize))
-
-	// Map into caller's address space
-	if !kmem.MapPageInProcess(callerSID, uintptr(callerVA), pa, elfFlags) {
-		// Roll back
-		callerShepherd.Spans.Remove(callerVA, uint64(kmem.PageSize))
-		kmem.UnrefSharedPage(desc, kmem.PD_SHARED)
-		return -12 // ENOMEM
-	}
-
-	return int64(callerVA)
-}
-
 // SyscallShareNetPageWithClient maps a page owned by the caller (intended to be
 // net.elf) into a client shepherd's address space. The caller retains ownership;
 // the page's RefCount is incremented and both PD_SHARED and PD_NET_OWNED_SHARED
@@ -95,8 +17,8 @@ func SyscallMapSharedPage(arg0, arg1, arg2, _, _, _ uint64) int64 {
 // PD_SHARED mappings so a future client-death notification path can route a
 // reclaim callback to net.elf. In v1 the bit is informational only.
 //
-// Direction is flipped from SyscallMapSharedPage: caller is the *owner*, arg0
-// is the *receiving* client. The page is resolved via the caller's own L0.
+// The caller is the *owner* and arg0 is the *receiving* client. The page is
+// resolved via the caller's own L0.
 //
 // Args:
 //
@@ -151,7 +73,7 @@ func SyscallShareNetPageWithClient(arg0, arg1, arg2, _, _, _ uint64) int64 {
 
 	clientVA := bumpAllocForShepherd(clientShepherd, uint64(kmem.PageSize))
 	if clientVA == 0 {
-		unrefShared(desc, sharedFlags)
+		kmem.UnrefSharedPage(desc, sharedFlags)
 		return -12 // ENOMEM
 	}
 
@@ -159,19 +81,11 @@ func SyscallShareNetPageWithClient(arg0, arg1, arg2, _, _, _ uint64) int64 {
 
 	if !kmem.MapPageInProcess(clientSID, uintptr(clientVA), pa, elfFlags) {
 		clientShepherd.Spans.Remove(clientVA, uint64(kmem.PageSize))
-		unrefShared(desc, sharedFlags)
+		kmem.UnrefSharedPage(desc, sharedFlags)
 		return -12 // ENOMEM
 	}
 
 	return int64(clientVA)
-}
-
-// unrefShared rolls back the RefCount bump + flag set performed at the start
-// of a share path when a subsequent step fails. The flags are only cleared
-// once the page is no longer shared (RefCount back to 1, the owner's own
-// mapping). Delegates to the locked kmem cluster (MAZ-15).
-func unrefShared(desc *kmem.PageDescriptor, flags uint8) {
-	kmem.UnrefSharedPage(desc, flags)
 }
 
 // SyscallSharePagesWithTarget maps a range of the caller's pages into a target
@@ -229,7 +143,7 @@ func SyscallSharePagesWithTarget(arg0, arg1, arg2, _, _, _ uint64) int64 {
 				callerVA+uintptr(j)*kmem.PageSize, callerShepherd.PageTableL0PA)
 			rollPA = rollPA &^ (kmem.PageSize - 1)
 			if d := kmem.GetPageDescriptor(rollPA); d != nil {
-				unrefShared(d, kmem.PD_SHARED)
+				kmem.UnrefSharedPage(d, kmem.PD_SHARED)
 			}
 		}
 	}
@@ -259,7 +173,7 @@ func SyscallSharePagesWithTarget(arg0, arg1, arg2, _, _, _ uint64) int64 {
 
 		dstVA := uintptr(targetVABase) + uintptr(i)*kmem.PageSize
 		if !kmem.MapPageInProcess(targetSID, dstVA, pa, 0) {
-			unrefShared(desc, kmem.PD_SHARED)
+			kmem.UnrefSharedPage(desc, kmem.PD_SHARED)
 			rollbackShare(i)
 			return -12 // ENOMEM
 		}
@@ -420,7 +334,7 @@ func SyscallUnshareFromTarget(arg0, arg1, arg2, arg3, _, _ uint64) int64 {
 		rolled = append(rolled, snap)
 
 		// Decrement RefCount; clear PD_SHARED if dropping to owner-only.
-		unrefShared(desc, kmem.PD_SHARED)
+		kmem.UnrefSharedPage(desc, kmem.PD_SHARED)
 	}
 
 	return 0

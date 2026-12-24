@@ -9,7 +9,6 @@
 package net
 
 import (
-	"sync/atomic"
 	"unsafe"
 )
 
@@ -38,7 +37,7 @@ func GetTxEnginePtr() uintptr {
 }
 
 // GetDevicePtr returns a uintptr to the global VirtIONetDevice. Used by
-// the IRQ top-half to write RxIRQTimestamps[tag] / read TxTagByDescIdx
+// the IRQ top-half to read TxTagByDescIdx
 // in nosplit context.
 func GetDevicePtr() uintptr {
 	return uintptr(unsafe.Pointer(&virtioNetDevice))
@@ -48,16 +47,4 @@ func GetDevicePtr() uintptr {
 // by the SQE dispatcher for IOUringOpNetRearmDesc / IOUringOpNetSubmitTx.
 func GetDevice() *VirtIONetDevice {
 	return &virtioNetDevice
-}
-
-// ReadRxIRQTimestamp returns the kernel-recorded IRQ timestamp (platform
-// timer ticks) for the given RX descriptor tag. Called via syscall from
-// net.elf after dequeuing a CQE to compute IRQ→shepherd latency.
-//
-// Returns 0 if tag is out of range.
-func ReadRxIRQTimestamp(tag uint16) uint64 {
-	if int(tag) >= len(virtioNetDevice.RxIRQTimestamps) {
-		return 0
-	}
-	return atomic.LoadUint64(&virtioNetDevice.RxIRQTimestamps[tag])
 }

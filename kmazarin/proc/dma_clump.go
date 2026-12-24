@@ -15,7 +15,7 @@ type DMAClump struct {
 	StartVA        uintptr // Userspace virtual address of first page
 	NumPages       int     // Number of contiguous pages
 	BuddyOrder     int     // Buddy allocator order (for freeing)
-	InFlight       int32   // atomic: incremented on BlockSubmit, decremented on completion
+	InFlight       int32   // atomic: incremented on block submit, decremented on completion
 	ShepherdDead   bool    // set when owning shepherd exits
 	PendingRelease bool    // set when munmap called with InFlight > 0
 }

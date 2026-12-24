@@ -137,7 +137,7 @@ func TransferDMAClump(targetPID int, clumpStartVA uintptr, elfFlags uint32) (uin
 // PD_SHARED. The page survives the client's death as long as the caller holds
 // its own mapping.
 //
-// Direction is flipped from MapSharedPage: the *caller* is the owner, ownerVA
+// The *caller* is the owner, ownerVA
 // is in the caller's address space, clientPID identifies the receiver.
 //
 // ownerVA must be page-aligned. elfFlags controls client mapping permissions
@@ -148,30 +148,6 @@ func ShareNetPageWithClient(clientPID int, ownerVA uintptr, elfFlags uint32) (ui
 	r1, _, errno := syscall.RawSyscall6(
 		mazzy.SysShareNetPageWithClient,
 		uintptr(clientPID),
-		ownerVA,
-		uintptr(elfFlags),
-		0, 0, 0,
-	)
-
-	if errno != 0 {
-		return 0, errno
-	}
-	if int64(r1) < 0 {
-		return 0, syscall.Errno(-int64(r1))
-	}
-	return r1, nil
-}
-
-// MapSharedPage creates a shared mapping of a page owned by another shepherd
-// into the calling shepherd's address space. Both shepherds can access the same
-// physical page. The page's refcount is incremented. Returns the caller VA.
-//
-// ownerVA must be page-aligned.
-// elfFlags controls caller's mapping permissions (0 = read-write).
-func MapSharedPage(ownerPID int, ownerVA uintptr, elfFlags uint32) (uintptr, error) {
-	r1, _, errno := syscall.RawSyscall6(
-		mazzy.SysMapSharedPage,
-		uintptr(ownerPID),
 		ownerVA,
 		uintptr(elfFlags),
 		0, 0, 0,

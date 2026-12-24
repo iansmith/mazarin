@@ -7,7 +7,7 @@ import (
 	"mazzy/shared/linuxabi"
 )
 
-// SyscallClone implements the clone(2) syscall for ARM64 and RISC-V.
+// SyscallClone implements the clone(2) syscall for ARM64.
 //
 // THREAD-flavor clones (CLONE_THREAD set) spawn a new thread via CloneThread,
 // running the Go entry function (fn) on the new stack.
@@ -18,15 +18,13 @@ import (
 // parked in ThreadBlockedKernelWork state, woken by the child's execve with the
 // child PID (or an errno on failure/abort).
 //
-// On these architectures, Go's runtime pushes mp, gp, fn onto the child stack
-// before calling clone. We extract these values from the stack.
+// Go's runtime.clone stores what the child needs below the stack pointer it
+// passes:
 //
-// Stack layout (positive offsets from passed stack pointer, after Go's SUB $32):
-//
-//	stack+0:  saved LR (Go's clone caller return address, not used by us)
-//	stack+8:  fn (entry function)
-//	stack+16: gp (g pointer)
-//	stack+24: mp (m pointer)
+//	stack-8:  mp (m pointer)
+//	stack-16: gp (g pointer)
+//	stack-24: fn (entry function)
+//	stack-32: a magic number the child checks
 //
 // Note: No //go:nosplit because CloneThread / CloneVforkThread allocate memory for thread nodes.
 func SyscallClone(flags, stack, ptid, tls, ctid, _ uint64) int64 {
@@ -63,29 +61,8 @@ func SyscallClone(flags, stack, ptid, tls, ctid, _ uint64) int64 {
 		return 0 // Parent returns here on resume; child continues below
 	}
 
-	// THREAD-flavor clone (CLONE_THREAD set) — regular thread spawn
-	// Extract mp, gp, fn from the stack (same as before)
-	// Go writes values at negative offsets from the original stack pointer,
-	// then does SUB $32, but the syscall apparently receives the PRE-SUB stack.
-	// Stack layout (negative offsets from passed stack):
-	//   stack-8:  mp (m pointer)
-	//   stack-16: gp (g pointer)
-	//   stack-24: fn (entry function)
-	//   stack-32: saved LR
-	//
-	// Read stack values through safe accessors.
-	// These handle both kernel and user addresses automatically.
-
-	// Extract mp, gp, fn from the stack (same as Cardinal)
-	// Go writes values at negative offsets from the original stack pointer,
-	// then does SUB $32, but the syscall apparently receives the PRE-SUB stack.
-	// Stack layout (negative offsets from passed stack):
-	//   stack-8:  mp (m pointer)
-	//   stack-16: gp (g pointer)
-	//   stack-24: fn (entry function)
-	//   stack-32: saved LR
-	//
-	// Read stack values through safe accessors.
+	// THREAD-flavor clone (CLONE_THREAD set) — regular thread spawn.
+	// The safe accessors handle both kernel and user addresses.
 	mp, ok1 := kmem.ReadUserUint64(uintptr(stack - 8))
 	gp, ok2 := kmem.ReadUserUint64(uintptr(stack - 16))
 	fn, ok3 := kmem.ReadUserUint64(uintptr(stack - 24))

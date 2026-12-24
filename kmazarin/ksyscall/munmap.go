@@ -78,13 +78,6 @@ func SyscallMunmap(addr, length, _, _, _, _ uint64) int64 {
 	// Unmap caller PTEs and (for non-file-backed pages) free physical pages.
 	removeSpan(alignedAddr, alignedLength)
 
-	// Bug B family instrumentation: log when an IPC-region (>= ipcDataVAStart)
-	// page that was ever shared (PD_SHARED bit set) returns to the buddy
-	// via this path. The PD_SHARED filter is what makes this useful — it
-	// excludes the volumes of sole-owned IPC-region churn from rachel/linux
-	// runtime mmap/munmap that would otherwise drown the signal.
-	// preRefCount=1 + PD_SHARED set means "last mapping of a shared page
-	// freed", which is the suspect case for stale-PTE corruption.
 	for va := alignedAddr; va < alignedEnd; va += pageSize {
 		pa := kmem.UnmapUserPage(uintptr(va))
 		if pa != 0 && !fileBacked {

@@ -17,9 +17,9 @@ var mazzySyscallTable = [74]SyscallHandler{
 	2: SyscallFreePages,       // FreePages = 0x1002
 	3: SyscallAllocPages,      // AllocPages = 0x1003
 	4: SyscallMazzyExit,       // Exit = 0x1004
-	5: nil,                    // Reap = 0x1005 (not yet implemented)
-	6: SyscallDebugPrint,      // DebugPrint = 0x1006
-	7: SyscallGetFramebuffer,  // GetFramebuffer = 0x1007
+	// slot 5 freed (was Reap = 0x1005 — never implemented)
+	6: SyscallDebugPrint,     // DebugPrint = 0x1006
+	7: SyscallGetFramebuffer, // GetFramebuffer = 0x1007
 	// slot 8 freed (was SyscallWaitKernelAsync)
 	9:  SyscallUringSetup,        // UringSetup = 0x1009
 	10: SyscallWaitSoftIRQ,       // WaitSoftIRQ = 0x100A
@@ -29,7 +29,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	// slot 14 freed (was SyscallSetTimerDeadline)
 	// slot 15 freed (was SyscallSetScanoutOffset)
 	16: SyscallTransferPages, // TransferPages = 0x1010
-	17: SyscallMapSharedPage, // MapSharedPage = 0x1011
+	// slot 17 freed (was SyscallMapSharedPage = 0x1011 — owners push pages with SharePagesWithTarget)
 	// slot 18 freed (was SyscallLoadMaz = 0x1012 — retired with mazdl/Phase 5)
 	19: SyscallUringConnect,           // UringConnect = 0x1013
 	20: SyscallUringSend,              // UringSend = 0x1014
@@ -44,10 +44,10 @@ var mazzySyscallTable = [74]SyscallHandler{
 	29: SyscallSetReady,     // SetReady = 0x101D
 	// slot 30 freed (was SyscallLoadFile — retired 2026-05-09, all file I/O now via fsclient IPC)
 	// slot 31 freed (was SyscallRunMaz — retired with mazdl/Phase 5)
-	32: SyscallRunShepherd,          // RunShepherd = 0x1020
-	33: SyscallAttrCreate,           // AttrCreate = 0x1021
-	34: SyscallAttrWrite,            // AttrWrite = 0x1022
-	35: SyscallAttrWriteURI,         // AttrWriteURI = 0x1023
+	32: SyscallRunShepherd, // RunShepherd = 0x1020
+	33: SyscallAttrCreate,  // AttrCreate = 0x1021
+	34: SyscallAttrWrite,   // AttrWrite = 0x1022
+	// slot 35 freed (was SyscallAttrWriteURI = 0x1023 — attributes are written by slot)
 	36: SyscallAttrAddDep,           // AttrAddDep = 0x1024
 	37: SyscallAttrUpdateDeps,       // AttrUpdateDeps = 0x1025
 	38: SyscallAttrRegisterQuery,    // AttrRegisterQuery = 0x1026
@@ -65,7 +65,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	51: SyscallSetCursor,      // SetCursor = 0x1033
 	52: SyscallGetReady,       // GetReady = 0x1034
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
-	55: SyscallBlockSubmit, // BlockSubmit = 0x1037
+	// slot 55 freed (was SyscallBlockSubmit = 0x1037 — block I/O is submitted through io_uring)
 	// slot 56 freed (was SyscallReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
 	// slot 57 freed (was SyscallRegisterCompletionRing)
 	58: SyscallIOUringSetup,           // IOUringSetup = 0x103A
@@ -77,7 +77,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	64: SyscallGetOwnExports,          // GetOwnExports = 0x1040
 	65: SyscallReleaseDelegatePage,    // ReleaseDelegatePage = 0x1041 (pipe-buffered Write cleanup)
 	66: SyscallRegisterStdioWriteRing, // RegisterStdioWriteRing = 0x1042 (split stdio onto its own ring)
-	67: SyscallNetReadRxLatencyUs,     // NetReadRxLatencyUs = 0x1043 (MAZ-28 step 2)
+	// slot 67 freed (was SyscallNetReadRxLatencyUs = 0x1043 — a MAZ-28 latency probe)
 	68: SyscallTransferDMAClump,       // TransferDMAClump = 0x1044 (MAZ-29 client→net.elf page handoff)
 	69: SyscallShareNetPageWithClient, // ShareNetPageWithClient = 0x1045 (MAZ-29 net.elf→client per-stream send ring)
 	70: SyscallUnshareFromTarget,      // UnshareFromTarget = 0x1046 (MAZ-53 Mode 2 Release: revoke a previously-shared mapping)

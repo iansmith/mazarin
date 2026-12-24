@@ -46,23 +46,8 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 	events := &slotEventBufs[slotNum]
 
 	// Non-blocking drain
-	//
-	// CLAIM(hvf-vm-exit): The UART writes on slot 0 below allegedly serve a
-	// functional purpose under HVF. The theory is that they cause VM exits
-	// that give QEMU an opportunity to inject pending block device interrupts.
-	// Without them, the vCPU supposedly runs the entire SVC handler at native
-	// speed and block IRQ injection is delayed past the drain check. This
-	// claim has NOT been rigorously verified. If block I/O works reliably
-	// without these writes, they should be removed. An ISB or explicit yield
-	// point would be a cleaner alternative if a VM exit is truly needed.
-	// if slot == 0 {
-	// 	serial.PollWrite('S') // CLAIM(hvf-vm-exit): forces VM exit for IRQ injection
-	// }
 	n := DrainSoftIRQSlotEvents(slot, events[:], hid.MaxHIDEvents)
 	if n > 0 {
-		// if slot == 0 {
-		// 	serial.PollWrite('D') // CLAIM(hvf-vm-exit): forces VM exit for IRQ injection
-		// }
 		if err := writeSoftIRQReturn(bufPtr, events[:n], n); err != 0 {
 			return err
 		}
@@ -75,9 +60,6 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 	}
 
 	// Blocking path: block this kernel thread on the slot.
-	// if slot == 0 {
-	// 	serial.PollWrite('b') // CLAIM(hvf-vm-exit): forces VM exit for IRQ injection
-	// }
 	ctxPtr := BlockOnSlot(slot)
 	if ctxPtr != 0 {
 		// Context switch to another thread. The wake path (WakeSlotForIRQ)

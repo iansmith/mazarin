@@ -247,7 +247,7 @@ sharing; restore after Release) is filed as a deferred follow-up.
 **fs page-loan decision (DoD §9):**
 
 The existing `fsclient` page-loan path (in `mazarin/fsclient`) predates the
-`transfer` library and uses `SysSharePagesWithClient` / `SysMapSharedPage`
+`transfer` library and uses `SysSharePagesWithTarget`
 directly rather than going through `mazarin/transfer`. Decision (pinned during
 MAZ-53): **leave `fsclient` as-is for v1.** The `transfer.Share` library is
 the canonical path for new code; `fsclient` is the reference implementation

@@ -35,8 +35,7 @@ const (
 // Constraint pages are mapped read-only into every shepherd's address space.
 // The kernel writes via its own VA mapping (PA + KernelVAOffset).
 const (
-	UserConstraintPagesVA   = 0x00007FFD00000000       // Fixed VA for constraint pages
-	UserConstraintPagesSize = kmem.ConstraintTotalSize // Derived from region layout
+	UserConstraintPagesVA = 0x00007FFD00000000 // Fixed VA for constraint pages
 )
 
 // userspaceActive is set to true when we jump to userspace.
@@ -52,9 +51,8 @@ func SetUserspaceActive() {
 
 // Linux mmap flags
 const (
-	_MAP_SHARED  = 0x01
-	_MAP_PRIVATE = 0x02
-	_MAP_FIXED   = 0x10
+	_MAP_SHARED = 0x01
+	_MAP_FIXED  = 0x10
 )
 
 // SyscallMmap implements the mmap(2) syscall
@@ -261,49 +259,14 @@ func checkMapFixedFileOverlap(addr, length uint64) {
 //
 //go:nosplit
 func mmapENOMEM(path byte, addr, length uint64) {
-	serial.PollWrite('[')
-	serial.PollWrite('m')
-	serial.PollWrite('m')
-	serial.PollWrite('a')
-	serial.PollWrite('p')
-	serial.PollWrite(':')
+	serial.RawUARTPuts("[mmap:")
 	serial.PollWrite(path)
-	serial.PollWrite(']')
-	serial.PollWrite(' ')
-	serial.PollWrite('E')
-	serial.PollWrite('N')
-	serial.PollWrite('O')
-	serial.PollWrite('M')
-	serial.PollWrite('E')
-	serial.PollWrite('M')
-	serial.PollWrite(' ')
-	serial.PollWrite('a')
-	serial.PollWrite('=')
+	serial.RawUARTPuts("] ENOMEM a=")
 	kmem.SerialHex16(addr)
-	serial.PollWrite(' ')
-	serial.PollWrite('l')
-	serial.PollWrite('=')
+	serial.RawUARTPuts(" l=")
 	kmem.SerialHex16(length)
-	serial.PollWrite('\r')
-	serial.PollWrite('\n')
+	serial.RawUARTPuts("\r\n")
 	kmem.LogPageBreakdown()
-}
-
-// GetUserMmapAllocEnd returns the current end of userspace mmap allocations
-// for the calling process. Any address >= this value has NOT been allocated.
-// This is used by the page fault handler to validate fault addresses.
-//
-//go:nosplit
-func GetUserMmapAllocEnd() uint64 {
-	p := proc.CurrentShepherd()
-	if p == nil {
-		return kmem.UserMmapStart
-	}
-	v := atomic.LoadUint64(&p.BumpPointer)
-	if v == 0 {
-		return kmem.UserMmapStart
-	}
-	return v
 }
 
 //go:nosplit

@@ -311,52 +311,6 @@ func (mgr *KernelAttrManager) trieRemove(uri string) int64 {
 	return 0
 }
 
-// trieMatchPattern finds all attribute slots matching a pattern with '*' wildcards.
-// Writes matches into results buffer, returns count.
-func (mgr *KernelAttrManager) trieMatchPattern(pattern string, results []uint16) int {
-	var segments [maxURISegments]string
-	nSeg := parseURI(pattern, &segments)
-	if nSeg < 0 {
-		return 0
-	}
-
-	count := 0
-	mgr.trieMatchWalk(0, segments[:nSeg], 0, results, &count)
-	return count
-}
-
-// trieMatchWalk recursively matches pattern segments against trie nodes.
-func (mgr *KernelAttrManager) trieMatchWalk(nodeIdx uint16, segments []string, depth int, results []uint16, count *int) {
-	if depth >= len(segments) {
-		// All segments consumed — check if this node is a leaf.
-		node := mgr.trieNode(nodeIdx)
-		if node.AttrSlot != trieNone && *count < len(results) {
-			results[*count] = node.AttrSlot
-			*count++
-		}
-		return
-	}
-
-	seg := segments[depth]
-	node := mgr.trieNode(nodeIdx)
-
-	if seg == "*" {
-		// Wildcard: match all children at this level.
-		childIdx := node.FirstChild
-		for childIdx != trieNone {
-			mgr.trieMatchWalk(childIdx, segments, depth+1, results, count)
-			child := mgr.trieNode(childIdx)
-			childIdx = child.NextSibling
-		}
-	} else {
-		// Exact match.
-		child := mgr.findChild(nodeIdx, seg)
-		if child != trieNone {
-			mgr.trieMatchWalk(child, segments, depth+1, results, count)
-		}
-	}
-}
-
 // trieMatchPatternURIs finds all URIs matching a pattern with '*' wildcards.
 // Reconstructs full URIs by walking the trie and building the path.
 // Writes matched URIs into uris buffer, returns count.

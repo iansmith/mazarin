@@ -30,7 +30,7 @@ func BlockOnSlot(slotNum int32) uintptr
 
 // enableIRQsAndWait atomically enables interrupts and halts until next interrupt.
 // On AMD64: STI+HLT+CLI (STI shadow makes this atomic).
-// On ARM64: DAIFClr+WFI. On RISC-V: CSRSI+WFI+CSRCI.
+// On ARM64: WFI, then DAIFClr so the pending interrupt is taken, then DAIFSet.
 //
 //go:linkname enableIRQsAndWait main.EnableIRQsAndWait
 func enableIRQsAndWait()

@@ -1,7 +1,8 @@
 // constraint_kernel.go — Kernel-published attributes.
 //
-// The kernel creates attributes under attr:///kernel/... and updates them from
-// normal Go context (not nosplit). Shepherds discover these via the existing
+// The kernel creates attributes under attr:///kernel/... and writes them from
+// normal Go context, except the time attributes, which the timer top half
+// updates (TopHalfTickTimeUpdate, nosplit). Shepherds discover these via the existing
 // deref/WaitDirty infrastructure.
 //
 // KernelAttrCreate bypasses the syscall path (no ownership checks — Owner=0).
@@ -16,28 +17,12 @@ import (
 	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/ktime"
 	"mazzy/mazarin/vm/flat"
-	"sync/atomic"
 )
 
-// Slots for kernel-published attributes.
+// Slots of the time attributes, which TopHalfTickTimeUpdate rewrites.
 var (
 	slotTimeSeconds uint16
 	slotTimeNanos   uint16
-	slotScreenW     uint16
-	slotScreenH     uint16
-	slotDarkMode    uint16
-	slotCharWidth   uint16
-	slotCharHeight  uint16
-)
-
-// Slots for system/config attributes (set by PublishSystemAttributes/PublishBootConfigAttributes).
-var (
-	slotTimezone       uint16
-	slotRAMMB          uint16
-	slotCPUCount       uint16
-	slotKernelBudgetMB uint16
-	slotGoMemLimitMB   uint16
-	slotGCPercentage   uint16
 )
 
 // kernelAttrsPublished tracks whether PublishKernelAttributes has run.
@@ -185,19 +170,19 @@ func PublishKernelAttributes() {
 	}
 
 	// Screen dimensions.
-	slotScreenW, ok = KernelAttrCreate("attr:///kernel/int64/screen/width", flat.TypeI64)
+	widthSlot, ok := KernelAttrCreate("attr:///kernel/int64/screen/width", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/screen/width\n")
 		return
 	}
-	slotScreenH, ok = KernelAttrCreate("attr:///kernel/int64/screen/height", flat.TypeI64)
+	heightSlot, ok := KernelAttrCreate("attr:///kernel/int64/screen/height", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/screen/height\n")
 		return
 	}
 
 	// Dark mode toggle.
-	slotDarkMode, ok = KernelAttrCreate("attr:///kernel/bool/darkMode", flat.TypeBool)
+	darkModeSlot, ok := KernelAttrCreate("attr:///kernel/bool/darkMode", flat.TypeBool)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/bool/darkMode\n")
 		return
@@ -210,75 +195,42 @@ func PublishKernelAttributes() {
 
 	w := gpu.GetWidth()
 	h := gpu.GetHeight()
-	KernelAttrWriteI64(slotScreenW, int64(w))
-	KernelAttrWriteI64(slotScreenH, int64(h))
+	KernelAttrWriteI64(widthSlot, int64(w))
+	KernelAttrWriteI64(heightSlot, int64(h))
 
-	KernelAttrWriteBool(slotDarkMode, false)
+	KernelAttrWriteBool(darkModeSlot, false)
 
 	// Font metrics — AtkinsonHyperlegibleMono-Regular.otf at 16pt, 72 DPI, full hinting.
 	// charWidth=10, charHeight=19 (matches linux shepherd's font init output).
-	slotCharWidth, ok = KernelAttrCreate("attr:///kernel/int64/screen/charWidth", flat.TypeI64)
+	charWidthSlot, ok := KernelAttrCreate("attr:///kernel/int64/screen/charWidth", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/screen/charWidth\n")
 		return
 	}
-	slotCharHeight, ok = KernelAttrCreate("attr:///kernel/int64/screen/charHeight", flat.TypeI64)
+	charHeightSlot, ok := KernelAttrCreate("attr:///kernel/int64/screen/charHeight", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/screen/charHeight\n")
 		return
 	}
-	KernelAttrWriteI64(slotCharWidth, 10)
-	KernelAttrWriteI64(slotCharHeight, 19)
+	KernelAttrWriteI64(charWidthSlot, 10)
+	KernelAttrWriteI64(charHeightSlot, 19)
 
 	kernelAttrsPublished = true
 }
 
-// StartKernelAttrUpdaters initializes the tick-based time update state.
-// Actual updates happen via TickTimeUpdate() called from KernelIdleLoop,
-// and TopHalfTickTimeUpdate() called from ProcessDeadlinesTopHalf.
+// StartKernelAttrUpdaters arms the time updates that TopHalfTickTimeUpdate
+// makes from ProcessDeadlinesTopHalf.
 func StartKernelAttrUpdaters() {
 	if !kernelAttrsPublished {
 		return
 	}
-	timeUpdateLastTick = atomic.LoadUint64(&kirq.TimerIRQCount)
-	// MAZ-172: the time-attribute cadence has its own policy knob
-	// (time_update_hz) — it no longer inherits the preemption quantum.
-	timeUpdateThreshold = kirq.TimeUpdateTicks
 
-	// Set the counter-based interval for the top-half updates from the same
-	// knob: one update every 1/TimeUpdateHz seconds of wall-clock time.
+	// One update every 1/TimeUpdateHz seconds of wall-clock time. MAZ-172:
+	// the time-attribute cadence has its own policy knob (time_update_hz).
 	if kirq.SystemTimerFrequency > 0 {
 		topHalfUpdateInterval = kirq.SystemTimerFrequency / kirq.TimeUpdateHz
 		topHalfLastCounter = kirq.ReadCounterValue()
 	}
-}
-
-// timeUpdateLastTick / timeUpdateThreshold track when to write time attributes.
-var timeUpdateLastTick uint64
-var timeUpdateThreshold uint64
-
-// TickTimeUpdate checks if enough timer ticks have elapsed and, if so, writes
-// the time attributes. Called directly from KernelIdleLoop on
-// every iteration — no goroutine needed.
-//
-// Returns true if an update was performed (dirty notifications sent).
-func TickTimeUpdate() bool {
-	if !kernelAttrsPublished {
-		return false
-	}
-	currentTick := atomic.LoadUint64(&kirq.TimerIRQCount)
-	if currentTick-timeUpdateLastTick < timeUpdateThreshold {
-		return false
-	}
-	timeUpdateLastTick = currentTick
-
-	// Update time attributes. Seconds is change-gated internally;
-	// nanos always differs and propagates dirty notifications.
-	sec, nanos := ktime.GetTime()
-	KernelAttrWriteI64(slotTimeSeconds, int64(sec))
-	KernelAttrWriteI64(slotTimeNanos, int64(nanos))
-
-	return true
 }
 
 // topHalfLastCounter tracks the counter value at the last top-half time update.
@@ -352,28 +304,26 @@ func PublishSystemAttributes(ramMB, cpuCount, kernelBudgetMB uint64) {
 		return
 	}
 
-	var ok bool
-
-	slotRAMMB, ok = KernelAttrCreate("attr:///kernel/int64/system/ram_mb", flat.TypeI64)
+	ramSlot, ok := KernelAttrCreate("attr:///kernel/int64/system/ram_mb", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/system/ram_mb\n")
 		return
 	}
-	KernelAttrWriteI64(slotRAMMB, int64(ramMB))
+	KernelAttrWriteI64(ramSlot, int64(ramMB))
 
-	slotCPUCount, ok = KernelAttrCreate("attr:///kernel/int64/system/cpu_count", flat.TypeI64)
+	cpuSlot, ok := KernelAttrCreate("attr:///kernel/int64/system/cpu_count", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/system/cpu_count\n")
 		return
 	}
-	KernelAttrWriteI64(slotCPUCount, int64(cpuCount))
+	KernelAttrWriteI64(cpuSlot, int64(cpuCount))
 
-	slotKernelBudgetMB, ok = KernelAttrCreate("attr:///kernel/int64/system/kernel_budget_mb", flat.TypeI64)
+	budgetSlot, ok := KernelAttrCreate("attr:///kernel/int64/system/kernel_budget_mb", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/system/kernel_budget_mb\n")
 		return
 	}
-	KernelAttrWriteI64(slotKernelBudgetMB, int64(kernelBudgetMB))
+	KernelAttrWriteI64(budgetSlot, int64(kernelBudgetMB))
 
 }
 
@@ -384,29 +334,27 @@ func PublishBootConfigAttributes(tz string, goMemLimitMB, gcPercentage int) {
 		return
 	}
 
-	var ok bool
-
 	if tz != "" {
-		slotTimezone, ok = KernelAttrCreate("attr:///kernel/str/timezone", flat.TypeStr)
+		timezoneSlot, ok := KernelAttrCreate("attr:///kernel/str/timezone", flat.TypeStr)
 		if !ok {
 			klog.Errf("[attr] FAIL: kernel/str/timezone\n")
 		} else {
-			KernelAttrWriteStr(slotTimezone, tz)
+			KernelAttrWriteStr(timezoneSlot, tz)
 		}
 	}
 
-	slotGoMemLimitMB, ok = KernelAttrCreate("attr:///kernel/int64/system/go_mem_limit_mb", flat.TypeI64)
+	memLimitSlot, ok := KernelAttrCreate("attr:///kernel/int64/system/go_mem_limit_mb", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/system/go_mem_limit_mb\n")
 	} else {
-		KernelAttrWriteI64(slotGoMemLimitMB, int64(goMemLimitMB))
+		KernelAttrWriteI64(memLimitSlot, int64(goMemLimitMB))
 	}
 
-	slotGCPercentage, ok = KernelAttrCreate("attr:///kernel/int64/system/gc_percentage", flat.TypeI64)
+	gcSlot, ok := KernelAttrCreate("attr:///kernel/int64/system/gc_percentage", flat.TypeI64)
 	if !ok {
 		klog.Errf("[attr] FAIL: kernel/int64/system/gc_percentage\n")
 	} else {
-		KernelAttrWriteI64(slotGCPercentage, int64(gcPercentage))
+		KernelAttrWriteI64(gcSlot, int64(gcPercentage))
 	}
 
 }

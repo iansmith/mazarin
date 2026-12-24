@@ -39,17 +39,6 @@ func copyPagesFromUser(startVA uintptr, totalBytes int, l0PA uintptr) []byte {
 // unmapUserPages unmaps numPages contiguous pages starting at startVA from
 // the process owning l0PA, releases each page back to the buddy allocator,
 // and removes the span from the owning shepherd's span list.
-//
-// Bug B family instrumentation: same `[munmap:FREED]` log as SyscallMunmap
-// when an IPC-region (>= 0x500000000000) shared page returns to the buddy.
-// SyscallFreePages calls this for fontsvc's `mem.FreePages` on cache
-// pages, so without this branch the fontsvc-side releases would be invisible
-// to the cross-shepherd correlation.
-//
-// For large frees (numPages >= 64, e.g. fontsvc's 1024-page cache release)
-// we log entry, every 256-page progress checkpoint, and exit. If the loop
-// hangs in an iteration, the last progress log pinpoints the iteration and
-// the va/pa being processed when it stuck.
 func unmapUserPages(startVA uintptr, numPages int, l0PA uintptr, ownerSID proc.ShepherdId) {
 	for i := 0; i < numPages; i++ {
 		va := startVA + uintptr(i)*4096

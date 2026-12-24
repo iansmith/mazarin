@@ -8,15 +8,11 @@ import (
 
 // Futex call statistics for debugging fairness
 var (
-	FutexWaitCalls    uint64 // Total FUTEX_WAIT calls
 	FutexWaitBlocked  uint64 // Calls that blocked thread (switched to another)
-	FutexWaitEagain   uint64 // Calls that returned EAGAIN (same thread continues)
 	FutexWakeCalls    uint64 // Total FUTEX_WAKE calls
 	KernelSVCCount    uint64 // SVCs from kernel threads (TID < 10)
 	TotalSVCCount     uint64 // All SVCs from all threads
 	DbgFutexExplicitTimeout uint64 // Deadlines with explicit timeout
-	DbgLinuxFutexAddr       uint64 // Last futex address for linux shepherd debug
-	DbgLinuxFutexSyscallNum uint64 // Last syscall number from linux's main
 	shepherdSyscallCount      uint64 // Count of shepherd syscalls (for debug logging)
 	GCCountBySID            [16]uint64 // Per-shepherd GC cycle counter (indexed by PID)
 	NanosleepCallCount     uint64 // Total nanosleep calls (all threads)
@@ -24,26 +20,17 @@ var (
 	NanosleepRealSleepCount uint64 // Nanosleep calls that actually block
 	NanosleepDispatchedSID0 uint64 // Nanosleep dispatched for SID 0
 	NanosleepEarlyNull      uint64
-	NanosleepEarlyEfault    uint64
 	NanosleepEarlyReadFail  uint64
 	YieldCallCount     uint64     // Total sched_yield calls (all threads)
 	YieldSwitchCount   uint64     // Yields that actually found a thread to switch to
 	YieldNoReadyCount  uint64     // Yields that found no ready thread
 	SVCCountBySID      [32]uint64 // Per-SID SVC counter for diagnostics
 	// SID0 per-syscall-number counters for diagnosing kernel thread load.
-	SID0SyscallCounts [256]uint64 // indexed by syscall number (clamped to 255)
+	SID0SyscallCounts [256]uint64 // indexed by syscall number modulo 256
 	// Per-SysID counters for all shepherds (not SID 0).
 	SysIDCounts    [NumSyscallIDs]uint64 // indexed by SysID
 	SysIDDelegated [NumSyscallIDs]uint64 // delegated calls by SysID
 )
-
-// PrintFutexStats prints futex statistics for debugging
-func PrintFutexStats() (waitCalls, blocked, eagain, wakeCalls uint64) {
-	return atomic.LoadUint64(&FutexWaitCalls),
-		atomic.LoadUint64(&FutexWaitBlocked),
-		atomic.LoadUint64(&FutexWaitEagain),
-		atomic.LoadUint64(&FutexWakeCalls)
-}
 
 // TODO(ABI0): This file uses the tail-call stub workaround for SyscallFutex.
 // We should investigate why the compiler-generated ABI0 wrapper doesn't work
@@ -52,10 +39,8 @@ func PrintFutexStats() (waitCalls, blocked, eagain, wakeCalls uint64) {
 
 // Futex operations
 const (
-	FutexWait        = 0
-	FutexWake        = 1
-	FutexWaitPrivate = 128
-	FutexWakePrivate = 129
+	FutexWait = 0
+	FutexWake = 1
 )
 
 // syscallFutexInternal implements the futex(2) syscall
@@ -78,8 +63,6 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 
 	switch opMasked {
 	case FutexWait:
-		atomic.AddUint64(&FutexWaitCalls, 1)
-
 		// FUTEX_WAIT: Block until value changes or we're woken
 		// Check if value matches expected (spurious wakeup check)
 		// Read through kernel linear map (safe for SUM/PAN).
@@ -90,7 +73,6 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 		}
 
 		if currentVal != uint32(val) {
-			atomic.AddUint64(&FutexWaitEagain, 1)
 			return -11 // -EAGAIN: value already changed
 		}
 
@@ -142,7 +124,6 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 		}
 
 		// Value changed before we could block — retry the CAS.
-		atomic.AddUint64(&FutexWaitEagain, 1)
 		return -11 // -EAGAIN
 
 	case FutexWake:

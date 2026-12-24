@@ -121,7 +121,7 @@ func main() {
 	fmt.Printf("[fs] io_uring created: ringID=%d\n", ringID)
 
 	// 3. Allocate DMA scratch buffer for the fs shepherd's own block reads
-	//    (ext2 metadata, boot config, etc.). Self-targeted BlockSubmit.
+	//    (ext2 metadata, boot config, etc.). Self-targeted io_uring reads.
 	scratch, scratchErr := mem.AllocContiguous(scratchPages * 4096)
 	if scratchErr != nil {
 		fmt.Printf("[fs] AllocContiguous for scratch failed: %v\n", scratchErr)

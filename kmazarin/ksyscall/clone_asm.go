@@ -38,10 +38,6 @@ func ReapVforkTransient(tid int16) bool
 //go:nosplit
 func IsTransientVforkThread() bool
 
-// lookupVforkParent is provided by main package via go:linkname.
-// Looks up parent TID and reserved PID for a transient thread.
-func lookupVforkParent(transientTID int16) (parentTID int16, reservedPID int16)
-
 // wakeVforkParent is provided by main package via go:linkname.
 // Wakes the parent thread and clears the linkage entry.
 func wakeVforkParent(transientTID int16, result int64)

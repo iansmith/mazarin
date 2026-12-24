@@ -8,17 +8,13 @@ import (
 	"mazzy/kmazarin/proc"
 	"mazzy/shared/constants"
 	"sync/atomic"
-
-	"unsafe"
+	_ "unsafe" // for go:linkname
 )
 
 // getCPUCountForAffinity returns the number of CPUs that are online
 //
 //go:linkname getCPUCountForAffinity main.GetOnlineCPUCount
 func getCPUCountForAffinity() uint64
-
-// madviseDiagCount limits madvise userspace diagnostic log volume.
-var madviseDiagCount int32
 
 // ============================================================================
 // User Buffer Address Validation
@@ -80,12 +76,6 @@ func SyscallGettid(_, _, _, _, _, _ uint64) int64 {
 // SyscallSchedYield yields the processor to another ready thread
 // If no other threads are ready, returns immediately.
 //
-// CRITICAL: Must check m.locks before yielding. The Go runtime sets m.locks > 0
-// during critical sections (e.g., inside mallocgc, mspan.sweep). Yielding with
-// locks held allows another goroutine on the same M to see inconsistent allocator
-// state, causing mspan metadata corruption. This mirrors the check in the timer
-// IRQ preemption path (kirq/preempt_arm64.s).
-//
 //go:nosplit
 func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 	atomic.AddUint64(&YieldCallCount, 1)
@@ -96,9 +86,9 @@ func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 	// release the lock. The m.locks check is only appropriate for ASYNC
 	// (timer-driven) preemption, not voluntary yields.
 
-	// If thread 0 has pending kernel dispatch work (RunShepherd/Epoll/UringConnect),
-	// skip the OS-level thread switch. This lets Go's internal goroutine
-	// scheduler keep cycling through goroutines on M0 until the idle loop
+	// If thread 0 has pending kernel dispatch work (RunShepherd, UringConnect,
+	// CloneExec), skip the OS-level thread switch. This lets Go's internal
+	// goroutine scheduler keep cycling through goroutines on M0 until the idle loop
 	// goroutine (which relays worker requests) gets scheduled.
 	// Without this, goroutines on M0 doing SVC sched_yield cause thread 0
 	// to be context-switched away, starving the idle loop of CPU time and
@@ -120,39 +110,6 @@ func SyscallSchedYield(_, _, _, _, _, _ uint64) int64 {
 	}
 
 	return 0 // Success
-}
-
-// runtimeMLocks reads m.locks from the current goroutine's M structure.
-// Uses the same offsets as the timer IRQ preemption check in assembly.
-// Returns 0 if locks are not held (safe to yield), non-zero if held.
-//
-//go:nosplit
-func runtimeMLocks() int32 {
-	gmOff := kirq.PreemptGMOffset
-	mLocksOff := kirq.PreemptMLocksOffset
-
-	// If offsets aren't initialized yet (early boot), allow yield
-	if gmOff == 0 && mLocksOff == 0 {
-		return 0
-	}
-
-	// g pointer is in X28 (ARM64) / R14 (x86_64) / X27 (RISC-V)
-	// Read it via assembly helper linked from main package
-	gRaw := getGPointer()
-	if gRaw == 0 {
-		return 0
-	}
-	gPtr := uintptr(gRaw)
-
-	// g.m is at g + GMOffset
-	mPtr := *(*uintptr)(unsafe.Pointer(gPtr + gmOff))
-	if mPtr == 0 {
-		return 0
-	}
-
-	// m.locks is at m + MLocksOffset (int32)
-	locks := *(*int32)(unsafe.Pointer(mPtr + mLocksOff))
-	return locks
 }
 
 // SyscallSigaltstack is now in signal.go

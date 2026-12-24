@@ -56,11 +56,6 @@ func RestoreFromSignalFrame(threadPtr uintptr)
 //go:nosplit
 func WakeThreadForSignal(threadPtr uintptr)
 
-// GetThreadTID returns the TID of a thread.
-// Provided by main.getThreadTIDForKsyscall.
-//go:nosplit
-func GetThreadTID(threadPtr uintptr) int32
-
 // ReservedKernelTIDs returns the number of TIDs reserved for kernel threads.
 // Userspace must not target TIDs in [0, ReservedKernelTIDs).
 // Provided by main.reservedKernelTIDsForKsyscall.

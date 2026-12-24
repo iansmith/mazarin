@@ -13,7 +13,7 @@ const (
 	SysFreePages       = MazzySyscallBase + 2  // 0x1002 - Free previously allocated pages
 	SysAllocPages      = MazzySyscallBase + 3  // 0x1003 - Allocate pages for userspace
 	SysExit            = MazzySyscallBase + 4  // 0x1004 - Exit program
-	SysReap            = MazzySyscallBase + 5  // 0x1005 - Reap terminated program
+	// slot 5 freed (was SysReap — never implemented)
 	SysDebugPrint      = MazzySyscallBase + 6  // 0x1006 - Debug print arguments
 	SysGetFramebuffer  = MazzySyscallBase + 7  // 0x1007 - Get framebuffer info
 	// slot 8 freed (was SysWaitKernelAsync)
@@ -25,14 +25,14 @@ const (
 	// slot 14 freed (was SysSetTimerDeadline)
 	// slot 15 freed (was SysSetScanoutOffset)
 	SysTransferPages     = MazzySyscallBase + 16 // 0x1010 - Transfer pages between shepherds
-	SysMapSharedPage     = MazzySyscallBase + 17 // 0x1011 - Map shared page from another shepherd
+	// slot 17 freed (was SysMapSharedPage — owners push pages with SysSharePagesWithTarget)
 	// slot 18 freed (was SysLoadMaz — retired with mazdl/Phase 5)
 	SysUringConnect      = MazzySyscallBase + 19 // 0x1013 - Connect to target shepherd's IPC uring
 	SysUringSend         = MazzySyscallBase + 20 // 0x1014 - Send 128-byte message to target's ring
 	SysUringRecv         = MazzySyscallBase + 21 // 0x1015 - Block until message arrives on own ring
 	SysUringRelease      = MazzySyscallBase + 22 // 0x1016 - Release connection (decrement refcount)
 	SysRegisterSyscallHandler = MazzySyscallBase + 23 // 0x1017 - Register shepherd as handler for a SysID
-	SysDelegatedRecv          = MazzySyscallBase + 24 // 0x1018 - Receive a delegated syscall request
+	// slot 24 freed (was SysDelegatedRecv — handlers now use SysUringRecv)
 	SysSyscallReply           = MazzySyscallBase + 25 // 0x1019 - Reply to a delegated syscall
 	SysUartWrite              = MazzySyscallBase + 26 // 0x101A - Write to UART (non-blocking)
 	// slot 27 freed (was SysUartWriteDirect)
@@ -43,7 +43,7 @@ const (
 	SysRunShepherd            = MazzySyscallBase + 32 // 0x1020 - Create new shepherd from caller's pages
 	SysAttrCreate             = MazzySyscallBase + 33 // 0x1021 - Create attribute with URI
 	SysAttrWrite              = MazzySyscallBase + 34 // 0x1022 - Write value by slot index
-	SysAttrWriteURI           = MazzySyscallBase + 35 // 0x1023 - Write value by URI string
+	// slot 35 freed (was SysAttrWriteURI — attributes are written by slot)
 	SysAttrAddDep             = MazzySyscallBase + 36 // 0x1024 - Add single dependency edge
 	SysAttrUpdateDeps         = MazzySyscallBase + 37 // 0x1025 - Replace full dependency set
 	SysAttrRegisterQuery      = MazzySyscallBase + 38 // 0x1026 - Register find pattern, get query result slot
@@ -61,7 +61,7 @@ const (
 	SysSetCursor              = MazzySyscallBase + 51 // 0x1033 - Switch active cursor by ID
 	SysGetReady               = MazzySyscallBase + 52 // 0x1034 - Check if named shepherd is ready
 	// slots 53-54 freed (were RegisterDMAPool/UnregisterDMAPool)
-	SysBlockSubmit     = MazzySyscallBase + 55 // 0x1037 - Async block I/O submit (returns IOTag)
+	// slot 55 freed (was SysBlockSubmit — block I/O is submitted through io_uring)
 	// slot 56 freed (was SysReadFilePages — retired 2026-05-09, all file I/O now via fsclient IPC)
 	// slot 57 freed (was SysRegisterCompletionRing)
 	SysIOUringSetup           = MazzySyscallBase + 58 // 0x103A - Create io_uring instance (pin ring page)
@@ -73,7 +73,7 @@ const (
 	SysGetOwnExports          = MazzySyscallBase + 64 // 0x1040 - Serialize caller's ELF symbol table into user buffer (mazdl.RegisterHost)
 	SysReleaseDelegatePage    = MazzySyscallBase + 65 // 0x1041 - Release data page from pipe-buffered Write delegate (handler → kernel)
 	SysRegisterStdioWriteRing = MazzySyscallBase + 66 // 0x1042 - Set ring index for pipe-buffered Write delegation (Write fd<=2)
-	SysNetReadRxLatencyUs        = MazzySyscallBase + 67 // 0x1043 - Read kernel→net latency for an RX descIdx (MAZ-28 step 2)
+	// slot 67 freed (was SysNetReadRxLatencyUs — a MAZ-28 latency probe)
 	SysTransferDMAClump          = MazzySyscallBase + 68 // 0x1044 - Transfer one whole DMA clump to a target shepherd (MAZ-29 page handoff)
 	SysShareNetPageWithClient    = MazzySyscallBase + 69 // 0x1045 - Map caller's page into a client shepherd (MAZ-29 per-stream send ring)
 	SysUnshareFromTarget         = MazzySyscallBase + 70 // 0x1046 - Revoke caller's shared mapping from target shepherd (MAZ-53 Mode 2 Release)

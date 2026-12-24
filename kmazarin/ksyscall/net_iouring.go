@@ -19,7 +19,6 @@ import (
 	"mazzy/kmazarin/asm"
 	"mazzy/kmazarin/device/virtio"
 	netdev "mazzy/kmazarin/device/virtio/net"
-	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/proc"
 	"mazzy/shared/constants"
@@ -187,36 +186,4 @@ func handleNetSubmitTx(shepherd *proc.Shepherd, dev *netdev.VirtIONetDevice, sqe
 		dev.TxTagByDescIdx[descIdx] = txTag
 	}
 	return 0
-}
-
-// SyscallNetReadRxLatencyUs returns the IRQ→now latency in microseconds
-// for the given RX descriptor tag (MAZ-28 step 2). Net.elf calls this
-// right after dequeuing a CQE to compute IRQ→shepherd latency.
-//
-// arg0 = tag (RX descIdx, 0..127)
-//
-// Returns: latency in µs (0 if tag out of range or timestamp not yet
-// recorded). The race window with concurrent IRQs on the same slot is
-// accepted as documented in RxIRQTimestamps; for step 2's one-ARP-frame
-// test this can't hit.
-//
-//go:noinline
-func SyscallNetReadRxLatencyUs(arg0, _, _, _, _, _ uint64) int64 {
-	tag := uint16(arg0)
-	irqTs := netdev.ReadRxIRQTimestamp(tag)
-	if irqTs == 0 {
-		return 0
-	}
-	now := kirq.ReadCounterValue()
-	freq := kirq.SystemTimerFrequency
-	if freq == 0 || now <= irqTs {
-		return 0
-	}
-	deltaTicks := now - irqTs
-	// µs = ticks * 1e6 / freq. Multiply first; deltaTicks is small (sub-ms).
-	deltaUs := (deltaTicks * 1_000_000) / freq
-	if deltaUs > 0x7FFFFFFF {
-		return 0x7FFFFFFF
-	}
-	return int64(deltaUs)
 }
