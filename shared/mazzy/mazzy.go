@@ -23,7 +23,7 @@ const (
 	SysQueryInputDevices = MazzySyscallBase + 12 // 0x100C - Query available input devices
 	SysFlushFramebuffer  = MazzySyscallBase + 13 // 0x100D - Flush framebuffer region to display
 	// slot 14 freed (was SysSetTimerDeadline)
-	SysSetScanoutOffset  = MazzySyscallBase + 15 // 0x100F - Set scanout Y offset for hardware scrolling
+	// slot 15 freed (was SysSetScanoutOffset)
 	SysTransferPages     = MazzySyscallBase + 16 // 0x1010 - Transfer pages between shepherds
 	SysMapSharedPage     = MazzySyscallBase + 17 // 0x1011 - Map shared page from another shepherd
 	// slot 18 freed (was SysLoadMaz — retired with mazdl/Phase 5)

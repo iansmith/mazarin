@@ -27,9 +27,9 @@ var mazzySyscallTable = [74]SyscallHandler{
 	12: SyscallQueryInputDevices, // QueryInputDevices = 0x100C
 	13: SyscallFlushFramebuffer,  // FlushFramebuffer = 0x100D
 	// slot 14 freed (was SyscallSetTimerDeadline)
-	15: SyscallSetScanoutOffset, // SetScanoutOffset = 0x100F
-	16: SyscallTransferPages,    // TransferPages = 0x1010
-	17: SyscallMapSharedPage,    // MapSharedPage = 0x1011
+	// slot 15 freed (was SyscallSetScanoutOffset)
+	16: SyscallTransferPages, // TransferPages = 0x1010
+	17: SyscallMapSharedPage, // MapSharedPage = 0x1011
 	// slot 18 freed (was SyscallLoadMaz = 0x1012 — retired with mazdl/Phase 5)
 	19: SyscallUringConnect,           // UringConnect = 0x1013
 	20: SyscallUringSend,              // UringSend = 0x1014

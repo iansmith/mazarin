@@ -47,9 +47,9 @@ func Init() bool {
 		dispH = DisplayHeight
 	}
 
-	// Cap to what fits under framebuffer_max_mb (with 2x height for scrolling):
-	// maxBytes / 4 bytes-per-pixel / 2 (resource height) pixels.
-	maxPixels := framebufferMaxBytes / 4 / 2
+	// Cap to what fits under framebuffer_max_mb:
+	// maxBytes / 4 bytes-per-pixel.
+	maxPixels := framebufferMaxBytes / 4
 	// 64-bit comparison: a hypervisor-reported dispW*dispH can itself overflow
 	// uint32 before the cap loop runs, so widen both sides.
 	for uint64(dispW)*uint64(dispH) > uint64(maxPixels) {
@@ -60,9 +60,7 @@ func Init() bool {
 	klog.Logf("[VirtIO GPU] Using display resolution: %dx%d\n", dispW, dispH)
 
 	// Setup framebuffer at detected resolution @ 32bpp.
-	// Resource is 2x display height to enable hardware scrolling via SET_SCANOUT offset.
-	resourceHeight := dispH * 2
-	if !virtioGPUSetupFramebuffer(dispW, dispH, resourceHeight) {
+	if !virtioGPUSetupFramebuffer(dispW, dispH) {
 		return false
 	}
 
@@ -118,18 +116,6 @@ func UpdateDisplayUnbatched(x, y, width, height uint32) {
 	virtioGPUTransferToHost(x, y, width, height)
 	virtioGPUFlush(x, y, width, height)
 	unlockGPU()
-}
-
-// SetScanoutOffset changes the visible region's Y offset in the framebuffer.
-// This enables hardware-accelerated scrolling without copying pixels.
-// Safe to call concurrently — serialized by gpuLock.
-//
-//go:nosplit
-func SetScanoutOffset(yOffset uint32) bool {
-	lockGPU()
-	ok := virtioGPUSetScanoutOffset(yOffset)
-	unlockGPU()
-	return ok
 }
 
 // saveAndDisableIRQs / restoreIRQs are the canonical ksync primitives
@@ -433,10 +419,4 @@ func GetWidth() uint32 {
 //go:nosplit
 func GetHeight() uint32 {
 	return virtioGPUDevice.Height
-}
-
-// GetResourceHeight returns the total resource height in pixels.
-// This may be larger than the display height for scrolling support.
-func GetResourceHeight() uint32 {
-	return virtioGPUDevice.ResourceHeight
 }
