@@ -69,18 +69,6 @@ TEXT ·dcCIVACAsm(SB), NOSPLIT, $0-8
 	BYTE	$0x0F; BYTE	$0xAE; BYTE	$0x38	// CLFLUSH (AX)
 	RET
 
-// dcCVAUAsm - Clean Data Cache by VA to Point of Unification
-// x86_64: CLFLUSH (same as CIVAC on x86)
-TEXT ·dcCVAUAsm(SB), NOSPLIT, $0-8
-	MOVQ	va+0(FP), AX
-	BYTE	$0x0F; BYTE	$0xAE; BYTE	$0x38	// CLFLUSH (AX)
-	RET
-
-// icIVAUAsm - Invalidate Instruction Cache by VA
-// x86_64: No-op (x86 I-cache is coherent with D-cache)
-TEXT ·icIVAUAsm(SB), NOSPLIT, $0-8
-	RET
-
 // icIALLUAsm - Invalidate ALL Instruction Cache
 // x86_64: No-op (x86 I-cache is coherent with D-cache)
 TEXT ·icIALLUAsm(SB), NOSPLIT, $0-0

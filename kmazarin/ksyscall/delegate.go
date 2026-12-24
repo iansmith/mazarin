@@ -967,8 +967,7 @@ func flattenUserStringVec(arrayVA uintptr) ([][]byte, bool) {
 
 // packExecveDataPage flattens a child's execve(path, argv, envp) into one data
 // page, framed as a linuxabi.CloneExecParams blob (Filename = path, Argv/Envp =
-// the flattened vectors, Intent/Cwd empty — those are supplied by the handler
-// from the clone window). The page is mapped into the handler's address space.
+// the flattened vectors, Intent/Cwd empty). The page is mapped into the handler's address space.
 // Returns (PA, handlerVA, blobLen, errno); errno is 0 on success, a negative
 // errno on failure (EFAULT for unreadable args, E2BIG for an over-4 KB blob,
 // ENOMEM for allocation failure).
@@ -1299,7 +1298,7 @@ func SyscallReply(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 			if !mapOK {
 				klog.Errf("[mmap-verify] MAP FAIL PA=%x cVA=%x\n", uint64(info.DataPagePA), uint64(info.CallerBufVA))
 			} else {
-				// Mark as file-backed so CleanupShepherdPages Phase 1
+				// Mark as file-backed so CleanupShepherdPages
 				// skips this page. The handler (linux shepherd) still
 				// holds a live PTE; handleFlushReply releases the page
 				// after the handler has finished reading/writing.
@@ -1601,9 +1600,9 @@ func HasInFlightDelegateCallsAsCaller(pid int16) bool {
 
 // clearRetiredPagesForHandler clears retired-page bookkeeping for every slot
 // whose retired handler is pid. The underlying PA is NOT freed here —
-// CleanupShepherdPages reclaims it via the span walk. retiredLock excludes a
+// CleanupShepherdPages reclaims it via the page-table walk. retiredLock excludes a
 // concurrent stale-reply claim, which would otherwise double-free the page
-// (once here via the span walk, once via reclaimDataPage).
+// (once by that walk, once via reclaimDataPage).
 func clearRetiredPagesForHandler(pid int16) {
 	retiredLock.Lock()
 	for i := 0; i < MaxDelegateThreads; i++ {

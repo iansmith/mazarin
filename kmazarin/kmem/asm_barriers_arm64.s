@@ -75,22 +75,6 @@ TEXT ·dcCIVACAsm(SB), NOSPLIT, $0-8
 	WORD	$0xD50B7E20
 	RET
 
-// dcCVAUAsm - Clean Data Cache by VA to Point of Unification
-// This is needed before IC IVAU to ensure code is visible to instruction fetch
-// DC CVAU, X0 = 0xD50B7B20
-TEXT ·dcCVAUAsm(SB), NOSPLIT, $0-8
-	MOVD	va+0(FP), R0
-	WORD	$0xD50B7B20
-	RET
-
-// icIVAUAsm - Invalidate Instruction Cache by VA to Point of Unification
-// Ensures stale instructions are not fetched after code modification
-// IC IVAU, X0 = 0xD50B7520
-TEXT ·icIVAUAsm(SB), NOSPLIT, $0-8
-	MOVD	va+0(FP), R0
-	WORD	$0xD50B7520
-	RET
-
 // icIALLUAsm - Invalidate ALL Instruction Cache to Point of Unification
 // More aggressive than IC IVAU - invalidates everything
 // IC IALLU = 0xD508751F

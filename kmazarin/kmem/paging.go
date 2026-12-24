@@ -374,7 +374,7 @@ func WalkPageTable(va uintptr) uintptr {
 //
 //go:nosplit
 func HandlePageFault(faultAddr uintptr) bool {
-	// Cache shepherd/thread IDs for allocPTPage (avoids adding calls to nosplit chain)
+	// Cache the shepherd ID for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
 
 	// DEBUG: Print 'G' at absolute entry (before anything else)
@@ -567,7 +567,7 @@ var userPFCount uint64
 func HandleUserPageFault(faultAddr uintptr, isPermFault uint64) bool {
 	userPFCount++
 
-	// Cache shepherd/thread IDs for allocPTPage (avoids adding calls to nosplit chain)
+	// Cache the shepherd ID for allocPTPage (avoids adding calls to nosplit chain)
 	pfContextShepherdID = currentShepherdID()
 
 	// Repeat-fault detection: halt if same page faults repeatedly
@@ -759,7 +759,7 @@ func DemandMapUserPage(va uintptr, l0PA uintptr) uintptr {
 		return pa
 	}
 
-	// Set shepherd/thread context for AllocUserFrame tracking
+	// Set the shepherd context for AllocUserFrame tracking
 	pfContextShepherdID = currentShepherdID()
 
 	if !inAllocatedUserRegion(uint64(va)) {
@@ -1155,8 +1155,6 @@ func dsbSYAsm()
 func tlbiVAE1ISAsm(va uintptr)
 func isbSYAsm()
 func dcCIVACAsm(va uintptr)
-func dcCVAUAsm(va uintptr)
-func icIVAUAsm(va uintptr)
 func icIALLUAsm()
 
 func bzero4KAsm(ptr uintptr)
@@ -1211,6 +1209,8 @@ func IsbSY() {
 
 // zeroPageSlow zeros a 4KB page using regular stores.
 // This is slower than Bzero4K but more reliable for debugging.
+//
+//go:nosplit
 func zeroPageSlow(ptr uintptr) {
 	// Zero 4KB in 8-byte chunks (512 iterations)
 	p := (*[512]uint64)(unsafe.Pointer(ptr))
