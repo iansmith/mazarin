@@ -2,7 +2,7 @@
 //
 // Replaces the bump allocator in unified_pool.go with a proper buddy system
 // supporting allocation and deallocation of power-of-two page blocks.
-// Orders 0-11: 4KB (1 page) to 8MB (2048 pages).
+// Orders 0-14: 4KB (1 page) to 64MB (16384 pages).
 //
 // Free lists are intrusive: the first 8 bytes of each free block store
 // a pointer to the next free block (physical address), with 0 as sentinel.
@@ -691,7 +691,7 @@ type BuddyBuffer struct {
 
 // AllocBuffer allocates a contiguous buffer of at least size bytes from the
 // buddy allocator. The buffer is accessible via the linear map.
-// Returns nil if allocation fails or size exceeds 8MB.
+// Returns nil if allocation fails or size exceeds 64MB.
 func AllocBuffer(size uint64) *BuddyBuffer {
 	order := OrderForSize(size)
 	if order < 0 {

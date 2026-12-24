@@ -1,15 +1,12 @@
-// Phase 0 RED test for MAZ-77 (kernel → parent child-exit notification).
+// Tests for MAZ-77 (kernel → parent child-exit notification).
 //
 // These tests pin the contract of proc.BuildChildExitEvent — the pure,
 // host-testable helper that turns a dying child Shepherd + its raw exit
 // status into the NotificationEvent the kernel publishes to the parent's
 // ring (via KernelPublishProcessNotify in the kmazarin package).
 //
-// They FAIL on current code because BuildChildExitEvent does not exist yet
-// (compile error = RED). That is the point: the test locks the payload
-// contract before any threads.go wire-up is written. The threads.go call
-// site then becomes a thin, untestable-in-isolation adapter around this
-// pure function.
+// The threads.go call site is a thin, untestable-in-isolation adapter around
+// this pure function.
 //
 // Contract (from the ticket):
 //   - signature: BuildChildExitEvent(child *Shepherd, status int32)

@@ -507,8 +507,7 @@ func HandlePageFault(faultAddr uintptr) bool {
 
 	debugPrint('e') // DEBUG: about to map
 
-	// Map the page FIRST (before zeroing!)
-	// ZeroFrame accesses the VA, so the page must be mapped first.
+	// Map the page FIRST: the frame is zeroed through pageAddr below.
 	if !mapPage(pageAddr, frame) {
 		// DEBUG: M = Map failed
 		debugPrint('M')
@@ -517,9 +516,7 @@ func HandlePageFault(faultAddr uintptr) bool {
 	}
 	debugPrint('m') // DEBUG: mapped
 
-	// Zero the frame using the just-mapped VA (pageAddr), NOT via physAddr + KernelVAOffset!
-	// The frame pool physical memory isn't mapped at PA + KernelVAOffset.
-	// But pageAddr was just mapped to the physical frame, so we can zero via pageAddr.
+	// Zero the frame through pageAddr, the VA just mapped to it.
 	debugPrint('Z') // DEBUG: about to zero
 	debugPrint('[')
 	debugPrintHex(uint64(pageAddr))

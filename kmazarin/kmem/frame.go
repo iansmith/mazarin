@@ -61,9 +61,6 @@ func InitFrameAllocator() {
 // The frame is NOT zeroed - caller should use Bzero4K after mapping if needed.
 // Thread-safe via the unified pool's spinlock.
 //
-// The unified pool enforces a soft limit on kernel memory (default 64MB).
-// Exceeding the soft limit generates a warning but does not fail allocation.
-//
 // For userspace allocations, use AllocUserFrame() instead.
 //
 //go:nosplit

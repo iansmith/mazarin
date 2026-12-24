@@ -1,9 +1,7 @@
-// Phase 0 red tests for MAZ-69 (kernel PID allocator).
+// Tests for MAZ-69 (kernel PID allocator).
 //
-// These tests describe the expected post-implementation behavior of
-// PIDAllocator per the MAZ-68 + MAZ-73 design decisions. They fail
-// against the stub implementation in pid_allocator.go — that's the
-// point. The Phase B implementation agent's job is to make them pass.
+// These tests describe the behavior of PIDAllocator per the MAZ-68 + MAZ-73
+// design decisions.
 
 package proc
 

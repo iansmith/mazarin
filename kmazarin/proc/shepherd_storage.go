@@ -23,8 +23,8 @@ import "errors"
 
 // MaxLiveShepherds bounds the concurrent live shepherd count. Tunable —
 // start at 256 (well above the ~100 we expect from go-build-style peaks).
-// Storage cost: MaxLiveShepherds × sizeof(Shepherd) ≈ 256 × 4KB ≈ 1MB
-// (pre-MAZ-70; ~3MB post-MAZ-70). Acceptable for a kernel.
+// Storage cost: MaxLiveShepherds × sizeof(Shepherd) ≈ 256 × 30KB ≈ 7.5MB,
+// most of it the per-shepherd span table.
 const MaxLiveShepherds = 256
 
 // ErrShepherdSlotExhausted is returned by Allocate when all

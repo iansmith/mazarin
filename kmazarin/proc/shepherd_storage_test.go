@@ -1,8 +1,6 @@
-// Phase 0 red tests for MAZ-73 (sparse PID-keyed shepherd storage).
+// Tests for MAZ-73 (sparse PID-keyed shepherd storage).
 //
-// These tests describe the expected behavior of ShepherdStorage. They
-// fail against the stub implementation in shepherd_storage.go — that's
-// the point. The Phase B implementation agent's job is to make them pass.
+// These tests describe the behavior of ShepherdStorage.
 
 package proc
 
