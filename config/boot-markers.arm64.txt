@@ -59,6 +59,27 @@
 # xfertest, in the order its stages run
 [pipe2test] PASS
 [chdirtest] PASS
+[filetest] PASS append to one fd
+[filetest] PASS append from two fds
+[filetest] PASS truncate at open
+[filetest] PASS write then stat
+[filetest] PASS write then read at
+[filetest] PASS write then truncate
+[filetest] PASS write then second open
+[filetest] PASS exit without close
+[filetest] PASS stat from another process
+[filetest] PASS bad fd
+[filetest] PASS file flags
+[filetest] PASS lseek
+[filetest] PASS pipe
+[filetest] PASS close of a standard fd
+[filetest] PASS access
+[filetest] PASS renameat
+[filetest] PASS empty write
+[filetest] PASS getdents
+[filetest] PASS statfs
+[filetest] PASS empty path
+[filetest] PASS utimensat
 [fpregs] PASS preempt
 [fpregs] PASS fault
 [fpregs] PASS syscall

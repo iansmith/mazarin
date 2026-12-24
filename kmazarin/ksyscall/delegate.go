@@ -322,7 +322,7 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 	// --- File syscalls delegated to the linux shepherd ---
 
 	case sysid.Mkdirat, sysid.Unlinkat, sysid.Fchmodat,
-		sysid.Utimensat, sysid.Faccessat, sysid.Readlinkat:
+		sysid.Faccessat, sysid.Readlinkat:
 		// *at-family syscalls take dirfd in arg0 and pathname in arg1.
 		if arg1 != 0 {
 			pa, va, n := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
@@ -333,6 +333,39 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 			handlerDataVA = va
 			dataLen = uint32(n)
 		}
+
+	case sysid.Utimensat:
+		// utimensat(dirfd, path, times, flags): the data page is the path, a
+		// NUL and, when times is not NULL, its 32 bytes (two struct timespec).
+		// A NULL path (futimens) is sent as an empty one; the handler tells
+		// the two apart by arg1.
+		var pa, pathLen uintptr
+		var va, n uint64
+		if arg1 != 0 {
+			pa, va, n = allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			pathLen = uintptr(n)
+		} else {
+			pa, va = allocEmptyDataPage(handlerSID, handlerShepherd)
+		}
+		if pa == 0 {
+			return -12 // ENOMEM
+		}
+		end := pathLen + 1
+		if arg2 != 0 {
+			if end+utimensatTimesBytes > 4096 {
+				reclaimDataPage(pa, va, handlerSID, handlerShepherd)
+				return -36 // ENAMETOOLONG
+			}
+			page := unsafe.Slice((*byte)(unsafe.Pointer(kmem.MapPAToKernelScratch(pa))), 4096)
+			if !kmem.CopyFromUser(page[end:end+utimensatTimesBytes], uintptr(arg2), utimensatTimesBytes) {
+				reclaimDataPage(pa, va, handlerSID, handlerShepherd)
+				return -14 // EFAULT
+			}
+			end += utimensatTimesBytes
+		}
+		dataPagePA = pa
+		handlerDataVA = va
+		dataLen = uint32(end)
 
 	case sysid.Chdir:
 		// chdir(path): pathname is in arg0 (not arg1 — chdir is not an *at
@@ -365,42 +398,23 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 
 	case sysid.Renameat:
 		// renameat2: arg1 = oldpath, arg3 = newpath. Pack both paths
-		// into one data page as "oldpath\0newpath\0". The handler reads
-		// the old path from offset 0 and the new path from the byte
-		// after the first null. Arg0 stores the length of oldpath+null
-		// so the handler can find the split point.
+		// into one data page as "oldpath\0newpath\0". The dirfds stay in
+		// arg0 and arg2.
 		if arg1 != 0 && arg3 != 0 {
 			pa, va, oldLen := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
 			if pa == 0 {
 				return -12 // ENOMEM
 			}
-			// Append newpath after oldpath+null in the same page.
-			scratchVA := kmem.MapPAToKernelScratch(pa)
-			newOff := oldLen + 1 // skip past null terminator
-			maxNew := uintptr(4096) - uintptr(newOff)
-			newPageOff := uintptr(arg3) & 0xFFF
-			maxCopy := uintptr(4096) - newPageOff
-			if maxCopy > maxNew {
-				maxCopy = maxNew
-			}
-			dst := unsafe.Slice((*byte)(unsafe.Pointer(scratchVA+uintptr(newOff))), maxCopy)
-			kmem.CopyFromUser(dst, uintptr(arg3), int(maxCopy))
-			// Find newpath length.
-			var newLen uint64
-			for i := uintptr(0); i < maxCopy; i++ {
-				if dst[i] == 0 {
-					newLen = uint64(i)
-					break
-				}
-			}
-			if newLen == 0 && maxCopy > 0 && dst[0] != 0 {
-				newLen = uint64(maxCopy)
+			page := unsafe.Slice((*byte)(unsafe.Pointer(kmem.MapPAToKernelScratch(pa))), 4096)
+			newOff := oldLen + 1
+			n := copyCallerString(page[newOff:], uintptr(arg3))
+			if n < 0 {
+				reclaimDataPage(pa, va, handlerSID, handlerShepherd)
+				return n
 			}
 			dataPagePA = pa
 			handlerDataVA = va
-			dataLen = uint32(newOff + newLen + 1) // total: oldpath\0newpath\0
-			// Store oldpath+null length in arg0 so handler can split.
-			arg0 = newOff
+			dataLen = uint32(newOff) + uint32(n) + 1
 		}
 
 	case sysid.Execve:
@@ -762,9 +776,7 @@ func allocEmptyDataPage(handlerSID int16, handlerShepherd *proc.Shepherd) (uintp
 }
 
 // allocAndCopyCallerString allocates a data page and copies a null-terminated
-// string from the caller's address space into it. Copies up to the end of the
-// source page to avoid crossing into potentially unmapped memory.
-// The data page is pre-zeroed, guaranteeing null termination.
+// string from the caller's address space into it.
 // Returns (PA, handlerVA, stringLength).
 func allocAndCopyCallerString(handlerSID int16, handlerShepherd *proc.Shepherd, callerStrVA uintptr) (uintptr, uint64, uint64) {
 	pa := kmem.AllocPage(kmem.PageSharedIPC, handlerSID)
@@ -779,66 +791,8 @@ func allocAndCopyCallerString(handlerSID int16, handlerShepherd *proc.Shepherd, 
 	}
 	zeroPage(scratchVA)
 
-	// Copy the caller's null-terminated string into our scratch page.
-	// Two-phase to avoid faulting on an unmapped successor page when the
-	// string ends well inside its current page:
-	//   phase 1 — copy up to the end of the caller's current page; this is
-	//             always safe since we already faulted on it implicitly via
-	//             the syscall path.
-	//   phase 2 — if no null was found in phase 1, the string crosses a
-	//             page boundary. Continue copying into the rest of the
-	//             scratch page; CopyFromUser walks pages and returns false
-	//             on any unmapped page, in which case we report an error.
-	//
-	// Without phase 2 we silently truncated paths whose first null sits on
-	// the next page, producing a partial path string at the IPC layer.
-	// That manifested as bleve's `os.OpenFile(".../seg.zap", ...)` arriving
-	// at fs.maz as `/tmp/fti-N/bleve` (the prefix), which then resolved to
-	// the bleve directory's inode and produced spurious EISDIR/ENOENT.
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(scratchVA)), 4096)
-
-	firstChunk := uintptr(4096) - (callerStrVA & 0xFFF)
-	if firstChunk > 4096 {
-		firstChunk = 4096
-	}
-	if !kmem.CopyFromUser(dst[:firstChunk], callerStrVA, int(firstChunk)) {
-		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
-	}
-
-	// Find the null terminator to determine actual string length.
-	var strLen uint64
-	hasNull := false
-	for i := uintptr(0); i < firstChunk; i++ {
-		if dst[i] == 0 {
-			strLen = uint64(i)
-			hasNull = true
-			break
-		}
-	}
-
-	// Phase 2: string spans into the next page. Copy more, but bound to
-	// the scratch page (4 KB cap on path length, matching PATH_MAX-ish).
-	if !hasNull && firstChunk < 4096 {
-		secondChunk := uintptr(4096) - firstChunk
-		if !kmem.CopyFromUser(dst[firstChunk:firstChunk+secondChunk], callerStrVA+firstChunk, int(secondChunk)) {
-			// Successor page unmapped — caller passed a string that runs
-			// off the end of mapped memory without a terminator.
-			kmem.ReleasePageByPA(pa)
-			return 0, 0, 0
-		}
-		for i := firstChunk; i < firstChunk+secondChunk; i++ {
-			if dst[i] == 0 {
-				strLen = uint64(i)
-				hasNull = true
-				break
-			}
-		}
-	}
-
-	if !hasNull {
-		// String exceeded scratch page (≥4 KB without a null) — reject
-		// rather than passing an unterminated buffer.
+	strLen := copyCallerString(unsafe.Slice((*byte)(unsafe.Pointer(scratchVA)), 4096), callerStrVA)
+	if strLen < 0 {
 		kmem.ReleasePageByPA(pa)
 		return 0, 0, 0
 	}
@@ -854,7 +808,29 @@ func allocAndCopyCallerString(handlerSID int16, handlerShepherd *proc.Shepherd, 
 	}
 	handlerShepherd.Spans.Add(va, 4096)
 
-	return pa, va, strLen
+	return pa, va, uint64(strLen)
+}
+
+// copyCallerString copies the null-terminated string at va, terminator
+// included, into dst. It returns the length of the string, -EFAULT if the
+// caller cannot read all of it, or -ENAMETOOLONG if it does not fit.
+//
+// It copies up to the end of one page of the caller at a time, so the page
+// behind a string is never touched: it may be unmapped. A string that crosses
+// into the next page is copied whole.
+func copyCallerString(dst []byte, va uintptr) int64 {
+	for n := 0; n < len(dst); {
+		chunk := min(4096-int((va+uintptr(n))&0xFFF), len(dst)-n)
+		if !kmem.CopyFromUser(dst[n:n+chunk], va+uintptr(n), chunk) {
+			return -14 // EFAULT
+		}
+		for end := n + chunk; n < end; n++ {
+			if dst[n] == 0 {
+				return int64(n)
+			}
+		}
+	}
+	return -36 // ENAMETOOLONG
 }
 
 // execveMaxArgs bounds how many argv/envp entries the kernel flattens out of a
@@ -1376,6 +1352,10 @@ func prefaultOutputBuffer(bufVA uintptr, bufLen uintptr) {
 // pipe2FDBytes is the number of bytes pipe2 copies back to the caller's
 // pipefd[2] array: two int32 file descriptors.
 const pipe2FDBytes = 8
+
+// utimensatTimesBytes is the size of utimensat's times argument: two struct
+// timespec.
+const utimensatTimesBytes = 32
 
 func isCopyBackSyscall(id sysid.ID) bool {
 	switch id {

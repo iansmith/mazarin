@@ -66,7 +66,7 @@ func (fs *FileSystem) reclaimInode(inum uint32) error {
 	if err != nil {
 		return err
 	}
-	if err := fs.freeInodeBlocks(inode); err != nil {
+	if err := fs.freeAllBlocks(inode); err != nil {
 		return err
 	}
 	var zeroInode Inode

@@ -86,7 +86,7 @@ func TestParkSetSweepCollectsMatching(t *testing.T) {
 // and the ParkSet liveness filter is what keeps the dead shepherd's request
 // from being replied to.
 func TestParkSetAbandonedReaderSkippedAtWake(t *testing.T) {
-	r, w := New(0)
+	r, w := New()
 	s := NewParkSet()
 	deadRdr, liveRdr := &parkTok{"dead-sid-5"}, &parkTok{"live-sid-7"}
 	s.Park(deadRdr, 5)

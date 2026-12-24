@@ -46,6 +46,9 @@ const (
 	mountTmp                   // /tmp — ext2 on MemBlockDevice ramdisk (read-write)
 )
 
+// dev is the device number of the mount, the st_dev of its files.
+func (k mountKind) dev() uint64 { return uint64(k) + 1 }
+
 // mountTable tracks mounted filesystems and resolves paths to the correct one.
 type mountTable struct {
 	root   *ext2.FileSystem // / — ext2 on VirtIO block device (read-only)
@@ -127,7 +130,7 @@ func main() {
 		fmt.Printf("[fs] AllocContiguous for scratch failed: %v\n", scratchErr)
 		os.Exit(1)
 	}
-	fmt.Printf("[fs] DMA scratch allocated: %d pages at %p\n", scratchPages, scratch.Addr)
+	fmt.Printf("[fs] DMA scratch allocated: %d pages at %#x\n", scratchPages, scratch.Addr)
 	// 4. Create block device.
 	blkDev := newAsyncBlockDev(scratch.Addr, ioRing, ringID)
 	ipcSrv := newFsIPCServer()

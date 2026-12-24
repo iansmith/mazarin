@@ -22,20 +22,35 @@ const (
 	FSOpOpen     uint16 = 1  // open file → handle
 	FSOpClose    uint16 = 2  // close handle
 	FSOpRead     uint16 = 3  // read from handle → data area
-	FSOpWrite    uint16 = 4  // write data area → handle
+	FSOpWrite    uint16 = 4  // write data area → handle; Flags may hold FSWriteAppend
 	FSOpStat     uint16 = 5  // stat path → data area (128-byte stat buf)
 	FSOpFstat    uint16 = 6  // stat handle → data area
 	FSOpMkdir    uint16 = 7  // create directory
 	FSOpRemove   uint16 = 8  // remove file/dir
 	FSOpRename   uint16 = 9  // rename oldpath→newpath (both packed in data area)
 	FSOpReadDir  uint16 = 10 // read dirents → data area
-	FSOpAccess   uint16 = 11 // check file existence
+	FSOpAccess   uint16 = 11 // may path be used as Mode asks (faccessat bits)
 	FSOpSetMode  uint16 = 12 // chmod
-	FSOpSetTimes uint16 = 13 // utimens
+	FSOpSetTimes uint16 = 13 // set atime (Arg0) and mtime (Arg1) of path or handle
 	FSOpSync     uint16 = 14 // flush metadata
 	FSOpResolve  uint16 = 15 // resolve path → isDir + size
 	FSOpTruncate uint16 = 16 // truncate handle to size (Arg0)
+	FSOpStatfs   uint16 = 17 // struct statfs of the mount of path or handle → data area
 )
+
+// FSWriteAppend in Flags of an FSOpWrite has fs write at the end of the file
+// and not at Arg0. The response has the offset it chose in Result1.
+const FSWriteAppend uint32 = 1
+
+// FSTimeKeep as a time of an FSOpSetTimes leaves that time as it is. Other
+// values are seconds since 1970.
+const FSTimeKeep = ^uint64(0)
+
+// FileID is the number by which clients know an open file. The inode number
+// alone will not do: each mount has its own, and they repeat. dev is the st_dev
+// of the file, 1 for the root mount and 2 for /tmp. ext2 inode numbers here are
+// far below 1<<31.
+func FileID(dev uint64, inum uint32) uint32 { return uint32(dev&1)<<31 | inum }
 
 // FSIPCReqPayload is the payload for ProtoFSIPCReq messages.
 // Sent by any shepherd to request a file operation from fs.

@@ -50,15 +50,17 @@ type FSClient interface {
 	Close(handle uint32) error
 	Read(handle uint32, offset int64, buf []byte) (int, error)
 	Write(handle uint32, offset int64, data []byte) (int, error)
+	Append(handle uint32, data []byte) (n int, offset int64, err error)
 	Stat(path string, statBuf []byte) (int32, error)
 	Fstat(handle uint32, statBuf []byte) (int32, error)
 	Mkdir(path string, mode uint32) error
 	Remove(path string) error
 	Rename(oldPath, newPath string) error
 	ReadDir(handle uint32, startIdx int, buf []byte) (int, int, error)
-	Access(path string) error
+	Access(path string, mode uint32) error
 	SetMode(path string, mode uint32) error
-	SetTimes(path string) error
+	SetTimes(path string, handle uint32, atime, mtime uint64) error
+	Statfs(path string, handle uint32, buf []byte) error
 	Truncate(handle uint32, size int64) error
 	Sync() error
 	Resolve(path string) (isDir bool, size uint32, err error)
@@ -206,8 +208,8 @@ func (c *clientImpl) setPathLocked(path string) uint16 {
 
 // Open opens a file on the fs shepherd.
 // Returns (handle, inum, ftype, size, err). ftype: 1=file, 2=dir.
-// inum is the ext2 inode number, exposed so callers can key per-file
-// state by inode (matching Linux's VMA-survives-close semantic) rather
+// inum is the file's ipc.FileID, exposed so callers can key per-file
+// state by file (matching Linux's VMA-survives-close semantic) rather
 // than by the fd-side handle.
 func (c *clientImpl) Open(path string, flags, mode uint32) (handle uint32, inum uint32, ftype uint8, size uint32, err error) {
 	c.mu.Lock()
@@ -284,31 +286,34 @@ func (c *clientImpl) Read(handle uint32, offset int64, buf []byte) (int, error) 
 	return n, nil
 }
 
-// Write writes data to handle at offset. The data area copy and the IPC send
-// happen under c.mu so concurrent writers can't interleave.
+// Write writes data to handle at offset. It may write less than all of data;
+// the reason comes with the write of the rest.
 func (c *clientImpl) Write(handle uint32, offset int64, data []byte) (int, error) {
+	n, _, err := c.write(ipc.FSIPCReqPayload{Handle: handle, Arg0: uint64(offset)}, data)
+	return n, err
+}
+
+// Append is Write at the end of the file. fs picks the offset and returns it,
+// so appends from several clients do not overwrite each other.
+func (c *clientImpl) Append(handle uint32, data []byte) (n int, offset int64, err error) {
+	return c.write(ipc.FSIPCReqPayload{Handle: handle, Flags: ipc.FSWriteAppend}, data)
+}
+
+// write sends req, an FSOpWrite, with data. The data area copy and the IPC send
+// happen under c.mu so concurrent writers can't interleave.
+func (c *clientImpl) write(req ipc.FSIPCReqPayload, data []byte) (n int, offset int64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := len(data)
-	if n > c.dataLen {
-		n = c.dataLen
-	}
-	if n > 0 {
-		copy(c.dataArea()[:n], data[:n])
-	}
-	resp, err := c.callLocked(&ipc.FSIPCReqPayload{
-		Op:      ipc.FSOpWrite,
-		Handle:  handle,
-		Arg0:    uint64(offset),
-		DataLen: uint32(n),
-	})
+	req.Op = ipc.FSOpWrite
+	req.DataLen = uint32(copy(c.dataArea(), data))
+	resp, err := c.callLocked(&req)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if resp.Err != 0 {
-		return 0, ErrnoErr(resp.Err)
+		return 0, 0, ErrnoErr(resp.Err)
 	}
-	return int(resp.Result0), nil
+	return int(resp.Result0), int64(resp.Result1), nil
 }
 
 // Stat stats a path. The 128-byte stat buf is copied into statBuf under the
@@ -441,14 +446,16 @@ func (c *clientImpl) ReadDir(handle uint32, startIdx int, buf []byte) (int, int,
 	return n, int(resp.Result0), nil
 }
 
-// Access checks if a path exists.
-func (c *clientImpl) Access(path string) error {
+// Access checks that path exists and may be used as mode asks: 4 read, 2 write,
+// 1 execute, 0 for existence only.
+func (c *clientImpl) Access(path string, mode uint32) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	pathLen := c.setPathLocked(path)
 	resp, err := c.callLocked(&ipc.FSIPCReqPayload{
 		Op:      ipc.FSOpAccess,
 		PathLen: pathLen,
+		Mode:    mode,
 	})
 	if err != nil {
 		return err
@@ -478,21 +485,42 @@ func (c *clientImpl) SetMode(path string, mode uint32) error {
 	return nil
 }
 
-// SetTimes updates timestamps (no-op currently).
-func (c *clientImpl) SetTimes(path string) error {
+// SetTimes sets the access and modification times, in seconds since 1970, of
+// path, or of handle when path is empty. ipc.FSTimeKeep leaves a time as it is.
+func (c *clientImpl) SetTimes(path string, handle uint32, atime, mtime uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pathLen := c.setPathLocked(path)
-	resp, err := c.callLocked(&ipc.FSIPCReqPayload{
-		Op:      ipc.FSOpSetTimes,
-		PathLen: pathLen,
-	})
+	req := ipc.FSIPCReqPayload{Op: ipc.FSOpSetTimes, Handle: handle, Arg0: atime, Arg1: mtime}
+	if path != "" {
+		req.PathLen = c.setPathLocked(path)
+	}
+	resp, err := c.callLocked(&req)
 	if err != nil {
 		return err
 	}
 	if resp.Err != 0 {
 		return ErrnoErr(resp.Err)
 	}
+	return nil
+}
+
+// Statfs fills buf with the struct statfs (120 bytes) of the mount that has
+// path, or handle when path is empty.
+func (c *clientImpl) Statfs(path string, handle uint32, buf []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	req := ipc.FSIPCReqPayload{Op: ipc.FSOpStatfs, Handle: handle}
+	if path != "" {
+		req.PathLen = c.setPathLocked(path)
+	}
+	resp, err := c.callLocked(&req)
+	if err != nil {
+		return err
+	}
+	if resp.Err != 0 {
+		return ErrnoErr(resp.Err)
+	}
+	copy(buf, c.dataArea()[:resp.DataLen])
 	return nil
 }
 
@@ -579,6 +607,7 @@ func forceKeepMethods() {
 	_ = (*clientImpl).Close
 	_ = (*clientImpl).Read
 	_ = (*clientImpl).Write
+	_ = (*clientImpl).Append
 	_ = (*clientImpl).Stat
 	_ = (*clientImpl).Fstat
 	_ = (*clientImpl).Mkdir
@@ -588,6 +617,7 @@ func forceKeepMethods() {
 	_ = (*clientImpl).Access
 	_ = (*clientImpl).SetMode
 	_ = (*clientImpl).SetTimes
+	_ = (*clientImpl).Statfs
 	_ = (*clientImpl).Truncate
 	_ = (*clientImpl).Sync
 	_ = (*clientImpl).Resolve

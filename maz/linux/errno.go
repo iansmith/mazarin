@@ -22,6 +22,7 @@ const (
 	ENOSPC       int64 = -28
 	ESPIPE       int64 = -29
 	EROFS        int64 = -30
+	EFBIG        int64 = -27
 	ENAMETOOLONG int64 = -36
 	ENOSYS       int64 = -38
 	ENOTEMPTY    int64 = -39

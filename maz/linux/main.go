@@ -35,7 +35,8 @@ type delegateMsg struct {
 // readDataResponse is a pending read(0) request waiting for stdin input.
 type readDataResponse struct {
 	req       sys.SyscallRequest
-	callerSID int16 // tracked for death-cleanup refcounting
+	buf       []byte // where the input goes, never empty
+	callerSID int16  // tracked for death-cleanup refcounting
 }
 
 // deathNotification is a sentinel type sent through delegateCh when a shepherd
@@ -52,7 +53,8 @@ type stdinDecRefNotification struct {
 }
 
 // idleFlushNotification is sent through delegateCh when the kernel is about to
-// enter WFI (no ready threads). The delegate handler flushes one write buffer.
+// enter WFI (no ready threads). The delegate handler sends the pending writes
+// of one file.
 type idleFlushNotification struct{}
 
 // processNotification carries a kernel process-lifecycle event (child-exit,
@@ -134,6 +136,19 @@ func sidDecRef(sid int16) {
 	}
 }
 
+// dropStdinReads answers the waiting read(0) requests of a dead sid with 0 and
+// returns how many there were. The answer reaches nobody, but the kernel keeps
+// the data page of a request until it comes.
+func dropStdinReads(sid int16) int {
+	stale := reqQueue.RemoveWhere(func(rdr *readDataResponse) bool {
+		return rdr.callerSID == sid
+	})
+	for _, rdr := range stale {
+		rdr.req.Reply(0)
+	}
+	return len(stale)
+}
+
 // handleDeathNotification processes a death notification for a shepherd.
 // Drains any queued stdin reads for the dead SID (they'll never be fulfilled),
 // then checks if all I/O has drained. ACKs immediately if refcount<=1.
@@ -144,17 +159,11 @@ func handleDeathNotification(deadSID int16) {
 	sidStatesMu.Unlock()
 
 	// Drain queued stdin reads for the dead SID. These will never be
-	// fulfilled since the shepherd is gone. Reply with 0 (EOF) and
-	// decrement the refcount for each.
-	staleReads := reqQueue.RemoveWhere(func(rdr *readDataResponse) bool {
-		return rdr.callerSID == deadSID
-	})
-	for _, rdr := range staleReads {
-		rdr.req.Reply(0) // SyscallReply no-ops the wake for dead threads
-	}
+	// fulfilled since the shepherd is gone. Decrement the refcount for each.
+	staleReads := dropStdinReads(deadSID)
 
 	sidStatesMu.Lock()
-	st.refcount -= int32(len(staleReads)) // paired with sidIncRef in sysRead stdin branch
+	st.refcount -= int32(staleReads) // paired with sidIncRef in sysRead stdin branch
 	refcount := st.refcount
 	drained := refcount <= 1
 	if drained {
@@ -162,8 +171,8 @@ func handleDeathNotification(deadSID int16) {
 	}
 	sidStatesMu.Unlock()
 
-	if len(staleReads) > 0 {
-		fmt.Printf("[linux] drained %d stale stdin reads for SID %d\n", len(staleReads), deadSID)
+	if staleReads > 0 {
+		fmt.Printf("[linux] drained %d stale stdin reads for SID %d\n", staleReads, deadSID)
 	}
 
 	fmt.Printf("[linux] death notification for SID %d, refcount=%d\n", deadSID, refcount)
@@ -335,7 +344,7 @@ func startUringDelegateHandler(delegateCh chan any, stdoutCh chan sys.SyscallReq
 				sidDecRef(v.sid)
 
 			case idleFlushNotification:
-				handler.flushOneBuffer()
+				handler.pending.FlushOne()
 
 			case processNotification:
 				handler.handleProcessNotification(v.ev)
@@ -796,7 +805,9 @@ func MazarinMain() {
 	lineQueue := queue.New[[]byte]()
 	go func() {
 		for line := range readCh {
-			lineQueue.Enqueue(line)
+			if len(line) > 0 { // a reply without bytes would mean end of file
+				lineQueue.Enqueue(line)
+			}
 		}
 	}()
 
@@ -807,26 +818,45 @@ func MazarinMain() {
 	// one-deep Wake channel, and a signal that finds the channel full is
 	// covered by the pending one, whose receive comes after the item was added.
 	// Items left in one queue are paired when the other queue signals.
-	drain := func() {
-		for lineQueue.Len() > 0 {
-			// Take the request first: death cleanup removes requests from
-			// reqQueue on another goroutine. Only this goroutine takes lines.
-			rdr, ok := reqQueue.Dequeue()
-			if !ok {
-				return
-			}
-			line, _ := lineQueue.Dequeue()
-			fulfillRead(rdr, line)
-		}
-	}
 	for {
 		select {
 		case <-lineQueue.Wake():
-			drain()
 		case <-reqQueue.Wake():
-			drain()
 		}
+		drainStdin(lineQueue, reqQueue, isDying, fulfillRead)
 	}
+}
+
+// drainStdin gives typed input to waiting reads while there are both. A read
+// gets at most one line; what does not fit stays first in line for the next
+// read. A read of a dying shepherd gets nothing, so the input is not lost.
+//
+// Only one goroutine may call it: nobody else takes lines. Death cleanup takes
+// requests from reqs on another goroutine.
+func drainStdin(lines *queue.Queue[[]byte], reqs *queue.Queue[*readDataResponse], dying func(sid int16) bool, reply func(rdr *readDataResponse, n int)) {
+	for lines.Len() > 0 {
+		rdr, ok := reqs.Dequeue()
+		if !ok {
+			return
+		}
+		n := 0
+		if !dying(rdr.callerSID) {
+			line, _ := lines.Dequeue()
+			n = copy(rdr.buf, line)
+			if n < len(line) {
+				lines.PushFront(line[n:])
+			}
+		}
+		reply(rdr, n)
+	}
+}
+
+// isDying reports whether the shepherd's death notification has come.
+func isDying(sid int16) bool {
+	sidStatesMu.Lock()
+	defer sidStatesMu.Unlock()
+	st := sidStates[sid]
+	return st != nil && st.dying
 }
 
 // stdinDecRefCh carries SIDs back to the delegate handler goroutine for decRef.
@@ -834,16 +864,9 @@ func MazarinMain() {
 // handler goroutine for single-goroutine safety of sidStates.
 var stdinDecRefCh = make(chan int16, 32)
 
-// fulfillRead responds to a pending read(0) delegate request with the given line.
-// Sends the callerSID to stdinDecRefCh for the delegate handler to do sidDecRef.
-func fulfillRead(rdr *readDataResponse, line []byte) {
-	buf := rdr.req.DataBuf()
-	if buf == nil {
-		rdr.req.Reply(0)
-		stdinDecRefCh <- rdr.callerSID
-		return
-	}
-	n := copy(buf, line)
+// fulfillRead answers a pending read(0) that got n bytes and sends the
+// callerSID to stdinDecRefCh for the delegate handler to do sidDecRef.
+func fulfillRead(rdr *readDataResponse, n int) {
 	rdr.req.Reply(int64(n))
 	stdinDecRefCh <- rdr.callerSID
 }

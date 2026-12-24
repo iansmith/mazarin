@@ -14,13 +14,16 @@
 # Keep this list in step with config/startup.amd64.toml and with the PASS
 # lines the programs print. The x86_64 disk image carries the same test
 # programs as the ARM64 one (MAZ-277), so this list is
-# config/boot-markers.arm64.txt less two lines that x86_64 does not print:
+# config/boot-markers.arm64.txt less four lines that x86_64 does not print:
 #
 #   - `[constest] PASS survived console backpressure`: the stage asserts
 #     handler-context drops, which only the ARM64 console has; xfertest
 #     prints `[constest] SKIP` here.
 #   - `[fpregs] PASS signal`: xfertest prints `[fpregs] SKIP signal` here,
 #     because the x86_64 signal frame carries no XMM state (MAZ-283).
+#   - `[filetest] PASS exit without close` and `[filetest] PASS stat from
+#     another process`: xfertest prints `[filetest] SKIP` for both, because
+#     they start a child process and the amd64 kernel cannot (MAZ-157).
 #
 # As of 2026-12-24 an amd64 boot grades as failed, for two reasons that are
 # kernel gaps and not faults of the tests. The list below is what a good boot
@@ -67,6 +70,25 @@
 # xfertest, in the order its stages run
 [pipe2test] PASS
 [chdirtest] PASS
+[filetest] PASS append to one fd
+[filetest] PASS append from two fds
+[filetest] PASS truncate at open
+[filetest] PASS write then stat
+[filetest] PASS write then read at
+[filetest] PASS write then truncate
+[filetest] PASS write then second open
+[filetest] PASS bad fd
+[filetest] PASS file flags
+[filetest] PASS lseek
+[filetest] PASS pipe
+[filetest] PASS close of a standard fd
+[filetest] PASS access
+[filetest] PASS renameat
+[filetest] PASS empty write
+[filetest] PASS getdents
+[filetest] PASS statfs
+[filetest] PASS empty path
+[filetest] PASS utimensat
 [fpregs] PASS preempt
 [fpregs] PASS fault
 [fpregs] PASS syscall
