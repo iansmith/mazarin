@@ -251,15 +251,6 @@ func DoCloneExecWork(req *proc.CloneExecRequest) int64 {
 	}
 	p.Spans.Add(loadedProc.StackBase, 64*1024)
 
-	// Link the child into the parent's child list. Best-effort: an overflow
-	// (parent already has MaxChildrenPerShepherd live children) leaves the
-	// child running but unattached — wait4 won't observe it. MAZ-78/79
-	// revisits this once the child lifecycle is fully wired.
-	if aerr := req.CallerShepherd.AddChild(newPID); aerr != nil {
-		klog.Errf("[CloneExec] WARN: AddChild(parent=%d child=%d) failed: %v\n",
-			req.CallerShepherd.PID, newPID, aerr)
-	}
-
 	// On vfork success (MAZ-127): wake the parked parent with the child PID.
 	// The transient thread (current thread) is reaped (never returns to userspace).
 	// On non-vfork paths (boot), this is a no-op (no reserved PID or parent linkage).

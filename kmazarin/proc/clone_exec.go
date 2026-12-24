@@ -14,8 +14,7 @@
 //
 //   - The buffered intent is COPIED into the new child Shepherd's
 //     long-term storage (Shepherd.StartupIntent, Shepherd.StartupCwd,
-//     etc.). Those fields use fixed arrays per kernel "no heap" discipline,
-//     matching the existing Environ / Children pattern.
+//     etc.). Those fields use fixed arrays per kernel "no heap" discipline.
 //
 // Application discipline:
 //
@@ -90,8 +89,8 @@ type CloneExecRequest struct {
 	CallerL0PA  uintptr // caller's L0 page table root for the user-page walk
 
 	// --- Parent identity ---
-	// Kernel wires new child's ParentPID = CallerShepherd.PID and calls
-	// CallerShepherd.AddChild(newPID).
+	// The kernel sets the new child's ParentPID to ParentSID, or to
+	// CallerShepherd.PID when ParentSID is 0.
 	CallerShepherd *Shepherd
 
 	// --- Stack setup ---
@@ -126,7 +125,7 @@ type CloneExecRequest struct {
 	// is 0 (boot / linux delegate itself). DoCloneExecWork passes this as the
 	// child's ParentPID so that EventChildExit reaches the correct shepherd and
 	// wait4 can complete. Distinct from CallerShepherd which is always the linux
-	// delegate (used only for page-table walks and AddChild bookkeeping).
+	// delegate (used for page-table walks and the exec-complete event).
 	ParentSID ShepherdId
 
 	// --- Diagnostics ---
