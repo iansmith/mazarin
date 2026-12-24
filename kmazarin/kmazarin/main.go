@@ -678,9 +678,9 @@ func simpleMain() {
 	if kernelCfg.KernelTickRate > 0 || kernelCfg.PreemptIntervalMs > 0 || kernelCfg.TimeUpdateHz > 0 {
 		kirq.InitPreemptConfig(kernelCfg.KernelTickRate, kernelCfg.PreemptIntervalMs, kernelCfg.TimeUpdateHz)
 	}
-	klog.Logf("[timing] tick=%dHz quantum=%dms (%d ticks) time-update=%dHz (%d ticks)\n",
+	klog.Logf("[timing] tick=%dHz quantum=%dms (%d ticks) time-update=%dHz\n",
 		kirq.KernelTickRate, kirq.PreemptAfterTicks*kirq.TickIntervalMs,
-		kirq.PreemptAfterTicks, kirq.TimeUpdateHz, kirq.TimeUpdateTicks)
+		kirq.PreemptAfterTicks, kirq.TimeUpdateHz)
 
 	// Re-enable IRQs and timer for ongoing scheduling
 	EnableIRQs()
@@ -722,8 +722,7 @@ func simpleMain() {
 	// before KernelIdleLoop since the workers need normal goroutine stacks.
 	initKernelWorkers()
 
-	// Start kernel attribute updaters (time update goroutine).
-	// Time updates are driven by kirq.TimerIRQCount + kirq.TimeUpdateTicks.
+	// Start the kernel time-attribute updates, made from the timer top half.
 	ksyscall.StartKernelAttrUpdaters()
 	SetupTopHalfTimeUpdate()
 
