@@ -35,12 +35,15 @@ func openTestFont(t *testing.T, dc *DrawContextImpl, family string, size int32) 
 }
 
 // inkBounds is the bounding box of the pixels at least half covered.
-func inkBounds(dc *DrawContextImpl) image.Rectangle {
+func inkBounds(dc *DrawContextImpl) image.Rectangle { return boundsOfAlpha(dc, 128) }
+
+// boundsOfAlpha is the bounding box of the pixels of at least alpha least.
+func boundsOfAlpha(dc *DrawContextImpl, least uint8) image.Rectangle {
 	im := dc.im
 	var r image.Rectangle
 	for y := im.Rect.Min.Y; y < im.Rect.Max.Y; y++ {
 		for x := im.Rect.Min.X; x < im.Rect.Max.X; x++ {
-			if alphaAt(dc, x, y) >= 128 {
+			if alphaAt(dc, x, y) >= least {
 				r = r.Union(image.Rect(x, y, x+1, y+1))
 			}
 		}

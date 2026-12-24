@@ -199,11 +199,7 @@ func TestProjectiveNearPlaneClipClip(t *testing.T) {
 	dc.DrawRectangle(10, 10, 80, 80)
 	dc.Clip()
 	// An opaque image covering local [0,100)², drawn through the clip.
-	im := image.NewRGBA(image.Rect(0, 0, 100, 100))
-	for i := range im.Pix {
-		im.Pix[i] = 255
-	}
-	dc.DrawImage(im, 0, 0)
+	dc.DrawImage(whiteSquare(100), 0, 0)
 	checkNearPlaneSquare(t, dc)
 }
 
