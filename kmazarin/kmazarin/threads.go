@@ -1551,18 +1551,9 @@ func SaveThread0AndYield() uint64 {
 	// context switches that prevent forward progress during early boot.
 	// Without this check, the futex overlay's yield-after-spin triggers
 	// full save/restore cycles even though the thread should just retry.
-	gmOff := kirq.PreemptGMOffset
-	mLocksOff := kirq.PreemptMLocksOffset
-	if gmOff != 0 || mLocksOff != 0 { // offsets initialized
-		gRaw := GetGRegister()
-		if gRaw != 0 {
-			mPtr := *(*uintptr)(unsafe.Pointer(uintptr(gRaw) + gmOff))
-			if mPtr != 0 {
-				locks := *(*int32)(unsafe.Pointer(mPtr + mLocksOff))
-				if locks != 0 {
-					return 0
-				}
-			}
+	if gRaw := GetGRegister(); gRaw != 0 {
+		if locks := kirq.MLocksPtr(uintptr(gRaw)); locks != nil && *locks != 0 {
+			return 0
 		}
 	}
 

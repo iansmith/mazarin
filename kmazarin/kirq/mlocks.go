@@ -8,7 +8,7 @@ import "unsafe"
 //go:nosplit
 func MLocksPtr(g uintptr) *int32 {
 	gmOff, mLocksOff := PreemptGMOffset, PreemptMLocksOffset
-	if g == 0 || (gmOff == 0 && mLocksOff == 0) {
+	if g == 0 || gmOff == 0 || mLocksOff == 0 {
 		return nil
 	}
 	m := *(*uintptr)(unsafe.Pointer(g + gmOff))
