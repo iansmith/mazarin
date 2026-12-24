@@ -8,9 +8,9 @@ import (
 )
 
 // runCloneExecRaceSelfTest is a boot-gated diagnostic (MAZ-112) that proves the
-// clone_exec intent-visibility race window is closed: a child created by
+// clone_exec startup-state race window is closed: a child created by
 // CreateCloneExecThread has its race-sensitive startup state (ParentPID +
-// buffered intent + chdir target) populated the MOMENT it becomes schedulable,
+// stdio redirect mask) populated the MOMENT it becomes schedulable,
 // not afterward.
 //
 // Enabled via the kernel.toml `clone_exec_race_test` flag; OFF by default so
@@ -25,7 +25,7 @@ import (
 //	AFTER the child is enqueued to the ready queue, still under schedulerLock —
 //	exactly the instant the child first becomes schedulable. The self-test
 //	installs a SchedulerFunc whose StateCheck reads back the child's
-//	ParentPID / NumStartupIntent / StartupCwdLen at that instant.
+//	ParentPID / StdioRedirectMask at that instant.
 //	  - POST-FIX (SetStartupState runs before enqueue): fields populated → PASS.
 //	  - PRE-FIX (fields set by the lock-free scan after the create call): zero
 //	    at the hook → FAIL.
@@ -58,18 +58,15 @@ func runCloneExecRaceSelfTest() {
 	// (delta==0, no leak) on the measured cycle.
 	pass := res.observed &&
 		res.gotParentPID == cloneExecRaceParentPID &&
-		res.gotNumIntent == cloneExecRaceNumIntent &&
-		res.gotCwdLen == cloneExecRaceCwdLen &&
 		res.gotStdioMask == cloneExecRaceStdioMask &&
 		res.delta == 0
 
 	if pass {
-		klog.Criticalf("[CR]", "[clone-exec-race] PASS — fields populated before enqueue (parent=%d nIntent=%d cwdLen=%d stdioMask=%d) delta=%d\n",
-			res.gotParentPID, res.gotNumIntent, res.gotCwdLen, res.gotStdioMask, res.delta)
+		klog.Criticalf("[CR]", "[clone-exec-race] PASS — fields populated before enqueue (parent=%d stdioMask=%d) delta=%d\n",
+			res.gotParentPID, res.gotStdioMask, res.delta)
 	} else {
-		klog.Criticalf("[CR]", "[clone-exec-race] FAIL — observed=%v parent=%d(want %d) nIntent=%d(want %d) cwdLen=%d(want %d) stdioMask=%d(want %d) delta=%d\n",
+		klog.Criticalf("[CR]", "[clone-exec-race] FAIL — observed=%v parent=%d(want %d) stdioMask=%d(want %d) delta=%d\n",
 			res.observed, res.gotParentPID, cloneExecRaceParentPID,
-			res.gotNumIntent, cloneExecRaceNumIntent, res.gotCwdLen, cloneExecRaceCwdLen,
 			res.gotStdioMask, cloneExecRaceStdioMask, res.delta)
 	}
 }
@@ -85,8 +82,6 @@ const (
 	cloneExecRaceStackVA = uintptr(0x4001_0000)
 
 	cloneExecRaceParentPID proc.ShepherdId = proc.MinPID + 7
-	cloneExecRaceNumIntent uint32          = 2    // len(intent) below
-	cloneExecRaceCwdLen    uint32          = 25   // len(cwd) below
 	cloneExecRaceStdioMask uint8           = 0b01 // fd 1 redirected (MAZ-149)
 )
 
@@ -94,8 +89,6 @@ const (
 type cloneExecRaceResult struct {
 	observed     bool            // did the StateCheck hook fire?
 	gotParentPID proc.ShepherdId // child ParentPID read at the hook
-	gotNumIntent uint32          // child NumStartupIntent read at the hook
-	gotCwdLen    uint32          // child StartupCwdLen read at the hook
 	gotStdioMask uint8           // child StdioRedirectMask read at the hook (MAZ-149)
 	delta        int64           // free-frame delta across the balanced window (0 == no leak)
 }
@@ -141,15 +134,6 @@ func runCloneExecRaceCycle() cloneExecRaceResult {
 		return res
 	}
 
-	// The intent + cwd the child should be created with. Non-empty so the
-	// readback can distinguish populated (PASS) from unset (FAIL). Lengths are
-	// pinned by the cloneExecRaceNumIntent / cloneExecRaceCwdLen constants.
-	intent := []proc.CloneExecIntentOp{
-		{Kind: proc.IntentDup3, Arg0: 3, Arg1: 1, Arg2: 0},
-		{Kind: proc.IntentClose, Arg0: 4},
-	}
-	cwd := []byte("/clone-exec-race-selftest")
-
 	// --- Install a SchedulerFunc whose StateCheck reads the child's
 	// race-sensitive fields at the instant it becomes schedulable. ---
 	selftestSF := NormalSchedulerFunc // copy real DAIF primitives
@@ -165,8 +149,6 @@ func runCloneExecRaceCycle() cloneExecRaceResult {
 			}
 			res.observed = true
 			res.gotParentPID = p.ParentPID
-			res.gotNumIntent = p.NumStartupIntent
-			res.gotCwdLen = p.StartupCwdLen
 			res.gotStdioMask = p.StdioRedirectMask
 			return false // found it
 		})
@@ -176,7 +158,7 @@ func runCloneExecRaceCycle() cloneExecRaceResult {
 	// No reserved PID for this test (0 = allocate fresh, non-vfork path).
 	childTID, childPID := createCloneExecThreadImpl(&selftestSF,
 		uint64(cloneExecRaceEntryVA), uint64(cloneExecRaceStackVA),
-		childL0PA, cloneExecRaceParentPID, 0, intent, cwd, cloneExecRaceStdioMask)
+		childL0PA, cloneExecRaceParentPID, 0, cloneExecRaceStdioMask)
 
 	// --- Reap the real child so frame / PID / TID counts stay balanced. The
 	// child must be plucked from the ready queue BEFORE its slot is released so

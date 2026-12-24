@@ -183,13 +183,7 @@ func InitUnifiedPool() {
 	// as bootstrap pages and marked as used.
 	InitPageDescriptors(globalPool.initialNext, globalPool.end)
 
-	// Initialize the page tracker's PA->slot index array (MAZ-163), same
-	// bump allocator and PFN scheme as PageDescriptor above, so its pages
-	// are also counted as bootstrap pages by GetBumpAllocatedPages() below.
-	InitPageTrackerIndex(globalPool.initialNext, globalPool.end)
-
-	// Count how many pages the bump allocator used (PageDescriptor + page
-	// tracker index arrays)
+	// Count how many pages the bump allocator used (PageDescriptor array)
 	bootstrapPages := GetBumpAllocatedPages()
 
 	// MAZ-139: the g0/exc stacks are mapped at KernelStacksVirtBase
@@ -294,18 +288,6 @@ func GetBumpAllocatedPages() uint64 {
 	return uint64(globalPool.next-globalPool.initialNext) / PageSize
 }
 
-// TransitionToBuddy is a no-op retained for backward compatibility.
-// The buddy allocator is now initialized eagerly in InitUnifiedPool().
-//
-//go:nosplit
-func TransitionToBuddy() {
-	// Buddy is initialized in InitUnifiedPool(). If somehow called before
-	// pool init, trigger it now.
-	if atomic.LoadUint32(&buddyAlloc.initialized) == 0 {
-		InitUnifiedPool()
-	}
-}
-
 // PoolStats contains accounting information about the unified pool.
 type PoolStats struct {
 	TotalPages      uint64
@@ -333,14 +315,4 @@ func GetPoolStats() PoolStats {
 		UserPTPages:     buddyAlloc.userPTPages,
 		KernelSoftLimit: globalPool.kernelSoftLimit,
 	}
-}
-
-// SetKernelSoftLimit sets the soft limit for kernel allocations (in pages).
-// Default is 16384 pages (64MB).
-//
-//go:nosplit
-func SetKernelSoftLimit(pages uint64) {
-	globalPool.lock.Lock()
-	globalPool.kernelSoftLimit = pages
-	globalPool.lock.Unlock()
 }

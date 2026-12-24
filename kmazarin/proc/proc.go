@@ -44,14 +44,13 @@ type Shepherd struct {
 
 	// Per-process userspace memory management.
 	// BumpPointer is the next VA to hand out. Zero means uninitialized;
-	// lazily set to userMmapStart on first mmap call.
+	// lazily set to kmem.UserMmapStart on first mmap call.
 	BumpPointer uint64
 
 	// IPCBumpPointer is a separate bump pointer for cross-shepherd VA
 	// allocations (IPC data pages, mailbox pages, shared pages, mmap page
-	// fill). Uses a different VA range (ipcDataVAStart) to avoid collisions
-	// with Go's heap allocator, which also allocates from userMmapStart.
-	// Zero means uninitialized.
+	// fill). Uses a different VA range (ipcDataVAStart) from BumpPointer so the
+	// two cannot hand out the same VA. Zero means uninitialized.
 	IPCBumpPointer uint64
 
 	// Spans tracks reserved VA ranges for this process (mmap hint reservations,
@@ -141,42 +140,9 @@ type Shepherd struct {
 	// in one of these ranges, the kernel reads file data and maps it read-only.
 	FileMappings [MaxFileMappings]FileMapping
 
-	// MAZ-70: Linux-emulation process bookkeeping. Empty / zero for boot-time
-	// kernel-launched shepherds; populated for forked Linux processes. Methods
-	// to manipulate these fields live in shepherd_state.go.
-
 	// ParentPID is the PID of this process's parent. 0 means no parent
 	// (boot-time launched shepherd).
 	ParentPID ShepherdId
-
-	// Children holds the PIDs of this shepherd's live children.
-	// Manipulate via AddChild / RemoveChild; iterate via EachChild.
-	// The slot ordering is implementation-defined.
-	Children    [MaxChildrenPerShepherd]ShepherdId
-	NumChildren int32
-
-	// Zombie + ExitStatus implement Linux-style zombie reaping. While
-	// Zombie is true, the shepherd has exited but the parent has not yet
-	// called wait4 — ExitStatus is the recorded exit code.
-	Zombie     bool
-	ExitStatus int32
-
-	// Environ + EnvironLen hold the raw environ block (null-separated
-	// bytes) for use at the next execve. Manipulate via SetEnviron /
-	// GetEnviron.
-	Environ    [MaxEnvironBytes]byte
-	EnvironLen uint32
-
-	// MAZ-75: buffered in-child intent from clone_exec. Set by the kernel
-	// during DoCloneExecWork; consumed and cleared by the new shepherd's
-	// startup stub (landed via MAZ-78/79) BEFORE exec'ing the target ELF.
-	// Empty / zero for shepherds spawned outside clone_exec (boot-time
-	// launched, etc.). See kmazarin/proc/clone_exec.go for the type defs
-	// and the storage-vs-application split.
-	StartupIntent    [MaxStartupIntentOps]CloneExecIntentOp
-	NumStartupIntent uint32
-	StartupCwd       [MaxStartupCwdBytes]byte
-	StartupCwdLen    uint32
 
 	// StdioRedirectMask (MAZ-149) — per-process stdio redirect flag: bit 0 =
 	// fd 1 redirected away from the console, bit 1 = fd 2. Computed by the

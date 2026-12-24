@@ -4,7 +4,7 @@ package ksyscall
 //
 // When a file-backed mapping is munmap'd (or the shepherd dies), the kernel
 // sends MmapPageFlush IPC rounds to the linux shepherd. Each round:
-//  1. Handler flushes dirty pages to ext2 (first round only)
+//  1. Handler writes the mapping's cached pages to ext2
 //  2. Handler removes up to 511 page cache entries, writes VAs to response page
 //  3. Kernel unmaps those handler-side PTEs
 //  4. If count == 511, kernel sends another round

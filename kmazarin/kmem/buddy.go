@@ -2,7 +2,7 @@
 //
 // Replaces the bump allocator in unified_pool.go with a proper buddy system
 // supporting allocation and deallocation of power-of-two page blocks.
-// Orders 0-11: 4KB (1 page) to 8MB (2048 pages).
+// Orders 0-14: 4KB (1 page) to 64MB (16384 pages).
 //
 // Free lists are intrusive: the first 8 bytes of each free block store
 // a pointer to the next free block (physical address), with 0 as sentinel.
@@ -269,16 +269,6 @@ func buddyRemoveFree(order int) uintptr {
 	return pa
 }
 
-// BuddyAlloc allocates a contiguous block of 2^order pages.
-// Returns the physical address of the block, or 0 on failure.
-// Counts as PageKernelHeap for accounting. Use BuddyAllocTyped for explicit type.
-// Thread-safe.
-//
-//go:nosplit
-func BuddyAlloc(order int) uintptr {
-	return BuddyAllocTyped(order, PageKernelHeap, 0)
-}
-
 // BuddyAllocTyped allocates a contiguous block of 2^order pages with type tracking.
 // The pageType and owner parameters control accounting and PageDescriptor population.
 // owner=0 for kernel, 1-31 for shepherd-owned pages.
@@ -427,16 +417,6 @@ func SerialHex16(v uint64) {
 	}
 }
 
-// BuddyFree returns a block of 2^order pages starting at pa to the allocator.
-// Counts as PageKernelHeap for per-type accounting. Use BuddyFreeTyped for explicit type.
-// Attempts to merge with the buddy if it is also free.
-// Thread-safe.
-//
-//go:nosplit
-func BuddyFree(pa uintptr, order int) {
-	BuddyFreeTyped(pa, order, PageKernelHeap)
-}
-
 // BuddyFreeTyped returns a block of 2^order pages starting at pa to the allocator,
 // decrementing the correct per-type counter (mirror of BuddyAllocTyped).
 // Attempts to merge with the buddy if it is also free.
@@ -447,11 +427,6 @@ func BuddyFreeTyped(pa uintptr, order int, pageType PageType) {
 	if order < 0 || order >= MaxOrder {
 		return
 	}
-
-	// Captured before the merge loop below can reassign pa to a merged
-	// buddy's (lower) address — the tracker record we need to shed was
-	// filed under the ORIGINAL pa, not whatever this block merges into.
-	originalPA := pa
 
 	pagesFreed := uint64(1) << uint(order)
 
@@ -531,23 +506,6 @@ func BuddyFreeTyped(pa uintptr, order int, pageType PageType) {
 	}
 
 	buddyAlloc.lock.Unlock()
-
-	// MAZ-163: shed the page tracker's record for this PA. BuddyFreeTyped is
-	// the common path every free eventually reaches (releasePageByPA,
-	// FreeBuffer, munmap.go, mmap.go's error-unwind), so enqueuing the
-	// deferred untrack here — rather than at each individual call site —
-	// gives the tracker exactly one shed point. This function is
-	// //go:nosplit on the SyscallMunmap -> munmapClump -> BuddyFreeTyped
-	// IRQ-off chain, so it must NOT call UntrackPage directly (splittable,
-	// O(n) scan under trackerLock — see page_tracker.go's doc comment).
-	// QueueDeferredRecord is nosplit and lock-free; the SAME ring as every
-	// TrackPage enqueue, deliberately — FIFO ordering across one ring is
-	// what keeps a PA's track/untrack/re-track sequence correctly ordered
-	// (see deferred.go's header comment for why a separate ring broke this).
-	QueueDeferredRecord(DeferredPageRecord{
-		Op: DeferredOpUntrack,
-		PA: originalPA,
-	})
 }
 
 // buddyRemoveSpecific removes a specific PA from a free list.
@@ -662,12 +620,24 @@ func PagesByType() [PageTypeCount]uint64 {
 	return result
 }
 
-// LogMemStats prints a full memory breakdown to the serial console.
-// Includes pool totals, per-type counts, and per-SID counts.
-// Safe to call from normal (non-IRQ) context. No heap allocation.
-func LogMemStats() {
-	SerialPuts("[kmem:stats]")
-	logPageBreakdownUART()
+// LogMemoryStats logs the outstanding pages by group, from the per-type
+// counters, which count every page of a multi-page block. "user" is the five
+// PageUser* types; "other" is every type not named on the line.
+func LogMemoryStats() {
+	byType := PagesByType()
+	var total uint64
+	for _, n := range byType {
+		total += n
+	}
+	heap := byType[PageKernelHeap]
+	kernelPT := byType[PageKernelPT]
+	user := byType[PageUserText] + byType[PageUserROData] + byType[PageUserData] +
+		byType[PageUserHeap] + byType[PageUserStack]
+	userPT := byType[PageUserPT]
+	fileBuf := byType[PageFileBuffer]
+	klog.Logf("[kmem] pages: total=%d kernelHeap=%d kernelPT=%d user=%d userPT=%d fileBuf=%d other=%d\n",
+		total, heap, kernelPT, user, userPT, fileBuf,
+		total-heap-kernelPT-user-userPT-fileBuf)
 }
 
 // KernelPageFaultCount returns the number of successful kernel page faults.
@@ -703,7 +673,7 @@ type BuddyBuffer struct {
 
 // AllocBuffer allocates a contiguous buffer of at least size bytes from the
 // buddy allocator. The buffer is accessible via the linear map.
-// Returns nil if allocation fails or size exceeds 8MB.
+// Returns nil if allocation fails or size exceeds 64MB.
 func AllocBuffer(size uint64) *BuddyBuffer {
 	order := OrderForSize(size)
 	if order < 0 {
@@ -725,17 +695,6 @@ func AllocBuffer(size uint64) *BuddyBuffer {
 		Size:  size,
 		Type:  PageFileBuffer,
 	}
-}
-
-// FreeBuffer returns a buddy-allocated buffer to the allocator.
-//
-// MAZ-163: BuddyFreeTyped now enqueues the untrack itself; do not add a
-// second call here.
-func FreeBuffer(buf *BuddyBuffer) {
-	if buf == nil {
-		return
-	}
-	BuddyFreeTyped(buf.PA, buf.Order, buf.Type)
 }
 
 // Bytes returns a []byte slice backed by the buddy-allocated buffer.

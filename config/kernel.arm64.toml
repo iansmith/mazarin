@@ -38,10 +38,6 @@ preempt_interval_ms = 100
 # Time-attribute update rate in Hz (clock refresh etc.). Its own policy knob
 # (MAZ-172) - no longer coupled to the preemption quantum.
 time_update_hz = 10
-# Stage-5 A/D-bit sweep (clock-algorithm reference scan). OFF until page
-# replacement lands (MAZ-171): with swap stubs-only it had no consumer and
-# burned ~49 points of a host core keeping the kernel from ever idling.
-ad_scan_enabled = false
 
 # Serial output
 # When true, userspace stdout/stderr is routed only through the linux shepherd
@@ -56,9 +52,9 @@ suppress_kernel_serial = false
 # default — flip to true to re-run the verification.
 kmem_leak_test = false
 
-# MAZ-112: run the clone_exec intent-visibility race self-test at boot. Creates
+# MAZ-112: run the clone_exec startup-state race self-test at boot. Creates
 # a real clone_exec child and checks its race-sensitive startup state
-# (ParentPID + buffered intent + chdir target) is already populated the moment
+# (ParentPID + stdio redirect mask) is already populated the moment
 # the child becomes schedulable, then reaps the child. Logs [clone-exec-race]
 # PASS (window closed) or FAIL (fields observed unset). OFF by default — flip to
 # true to re-run the verification.
@@ -71,9 +67,3 @@ clone_exec_race_test = false
 # Verified non-regressive via an HVF boot (boots to GUI, selftest OK). Flip to
 # true to re-validate the arm64 savers after a context change.
 ctx_marshal_test = false
-
-# MAZ-163: run the page tracker shed-on-free self-test at boot. Verifies
-# TrackedPageCount() returns to baseline after alloc/free cycles and that
-# saturating past MaxTrackedPages produces zero "page tracker full" warnings.
-# OFF by default — flip to true to re-run the verification.
-page_tracker_test = false

@@ -204,8 +204,7 @@ func LaunchFromMemory(elfData []byte, name string) int64 {
 	CreateUserspaceThread(loadedProc.EntryPoint, loadedProc.StackTop, processL0PA)
 
 	// Cache symbol table, highest VA, filename, allocate IPC uring ring, and
-	// register all kernel-allocated VA ranges in Spans so CleanupShepherdPages
-	// Phase 1 correctly reclaims ELF, stack, framebuffer, and constraint pages.
+	// register the ELF and stack VA ranges in Spans.
 	proc.Shepherds.ForEach(func(p *proc.Shepherd) bool {
 		if p.PageTableL0PA != processL0PA {
 			return true // keep iterating
@@ -225,9 +224,8 @@ func LaunchFromMemory(elfData []byte, name string) int64 {
 			p.Spans.Add(loadedProc.SegmentSpans[j].VA, loadedProc.SegmentSpans[j].Size)
 		}
 		p.Spans.Add(loadedProc.StackBase, 64*1024)
-		// UserFramebufferVA and UserConstraintPagesVA intentionally not in Spans —
-		// both are global shared system-lifetime resources; freeing them on one
-		// shepherd's death double-frees for the rest. See runshepherd.go.
+		// UserFramebufferVA and UserConstraintPagesVA are not added to Spans.
+		// See runshepherd.go.
 
 		return false // stop iteration — found our shepherd
 	})
@@ -718,8 +716,8 @@ func loadSegment(elfData []byte, phdr *elf64Phdr, l0PA uintptr) ([]uintptr, erro
 		}
 	}
 
-	// BSS (memsz > filesz) is automatically zeroed by AllocAndMapUserPage
-	// No explicit zeroing needed - DC ZVA already cleared the pages
+	// BSS (memsz > filesz) needs no explicit zeroing:
+	// AllocAndMapUserPageWithL0 zeroed each page.
 
 	// Clean the data cache for all pages we wrote to.
 	// This ensures the data is visible to userspace when it reads via TTBR0.

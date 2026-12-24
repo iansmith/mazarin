@@ -5,16 +5,10 @@ import (
 	"testing"
 )
 
-// MAZ-120 Phase 0 — spec-locking RED tests for the host-testable core of the
+// MAZ-120 — spec-locking tests for the host-testable core of the
 // execve→clone_exec integration: the argv/envp wire-format roundtrip used by
 // the SyscallCloneExec SVC transport, and the env-merge policy the kernel
 // stack layout must enforce.
-//
-// These tests are RED today because the helpers they exercise
-// (PackArgv/UnpackArgv/MergeExecEnv) do not exist yet — exactly the
-// compile-failure RED signal used by clone_exec_test.go's spec-lock tests.
-// They will turn GREEN once MAZ-120 implements the helpers and routes the SVC
-// transport + setupUserStack through them.
 //
 // Scope note: the real SVC entry, delegate packing, maz/linux dispatch, and
 // the in-child stack write are kernel-only (package ksyscall is not host-

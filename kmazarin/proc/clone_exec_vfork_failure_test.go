@@ -2,17 +2,12 @@ package proc
 
 import "testing"
 
-// MAZ-129 Phase 0 — red tests for the vfork-failure-wake routing contract.
+// MAZ-129 — tests for the vfork-failure-wake routing contract.
 //
-// DoCloneExecWork currently wakes the vfork parent only on the SUCCESS path.
-// On failure (bad ELF, OOM, etc.) it returns errno early and run()'s generic
-// wakeBlockedThread fires on the transient thread — the parked parent is never
-// woken and hangs indefinitely.
-//
-// The fix introduces IsVforkCall() on CloneExecRequest so DoCloneExecWork can
-// check at every early-return site whether it must route the wake to the parent.
-// These tests lock in the detection contract; they are RED today because
-// IsVforkCall() does not exist.
+// run()'s generic wakeBlockedThread fires on the transient thread, so when a
+// vfork clone_exec fails (bad ELF, OOM, etc.) DoCloneExecWork must route the
+// wake to the parked parent itself, or the parent hangs. It calls IsVforkCall()
+// at each early return to decide. These tests lock in that detection contract.
 
 // TestIsVforkCallDetectsVforkSubmission verifies that a request with both
 // ReservedPID and TransientTID set is identified as a vfork clone_exec — the

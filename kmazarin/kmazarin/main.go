@@ -163,7 +163,7 @@ func init() {
 
 	// NOTE: IRQs are NOT enabled yet - GIC must be initialized first (in main)
 	// NOTE: Buddy allocator is now initialized eagerly in InitUnifiedPool()
-	// (Stage 2 of memory overhaul). No TransitionToBuddy() call needed.
+	// (Stage 2 of memory overhaul).
 
 }
 
@@ -655,15 +655,7 @@ func simpleMain() {
 		RestoreIRQs(savedDAIF)
 	}
 
-	// MAZ-163 page tracker shed-on-free self-test. Gated by config; OFF by
-	// default. Same quiescent-window rationale as the kmem leak test above.
-	if kernelCfg.PageTrackerTest {
-		savedDAIF := SaveAndDisableIRQs()
-		runPageTrackerSelfTest()
-		RestoreIRQs(savedDAIF)
-	}
-
-	// MAZ-112 clone_exec intent-visibility race self-test. Gated by config; OFF
+	// MAZ-112 clone_exec startup-state race self-test. Gated by config; OFF
 	// by default. Same quiescent-window rationale as the kmem leak test above:
 	// run IRQ-off before launchEmbeddedFS while only thread 0 exists, so the
 	// synthetic child is created and reaped without the scheduler ever running
@@ -715,9 +707,6 @@ func simpleMain() {
 	if kernelCfg.KernelBudgetMB > 0 {
 		kmem.SetKernelBudgetMB(kernelCfg.KernelBudgetMB)
 	}
-
-	// A/D-bit sweep gate (MAZ-171): off unless config asks for it.
-	adScanEnabled = kernelCfg.ADScanEnabled
 
 	// Suppress serial echo of userspace stdout/stderr if configured.
 	if kernelCfg.SuppressSerialStdioCopy {

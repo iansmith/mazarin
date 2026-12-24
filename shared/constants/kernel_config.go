@@ -28,13 +28,6 @@ type KernelConfig struct {
 	PreemptIntervalMs int `toml:"preempt_interval_ms"`
 	TimeUpdateHz      int `toml:"time_update_hz"`
 
-	// ADScanEnabled turns on the periodic A/D-bit sweep (the Stage-5 "clock"
-	// reference-bit scan in KernelIdleLoop). OFF by default (MAZ-171): with
-	// swap I/O stubs-only the sweep has no consumer, and it was burning ~49
-	// points of a host core walking page tables. Flip on when Stage-5 page
-	// replacement actually lands.
-	ADScanEnabled bool `toml:"ad_scan_enabled"`
-
 	// Serial output
 	SuppressSerialStdioCopy bool `toml:"suppress_serial_stdio_copy"`
 	SuppressKernelSerial    bool `toml:"suppress_kernel_serial"`
@@ -46,11 +39,11 @@ type KernelConfig struct {
 	// teardown-primitive verification.
 	KmemLeakTest bool `toml:"kmem_leak_test"`
 
-	// CloneExecRaceTest runs the MAZ-112 clone_exec intent-visibility race
+	// CloneExecRaceTest runs the MAZ-112 clone_exec startup-state race
 	// self-test at boot (before launching shepherds, while the system is
 	// quiescent). It creates a real clone_exec child and, at the moment the
 	// child becomes schedulable, reads back its race-sensitive startup state
-	// (ParentPID + buffered intent + chdir target), then reaps the child. It
+	// (ParentPID + stdio redirect mask), then reaps the child. It
 	// logs [clone-exec-race] PASS when the fields are already populated
 	// (window closed) or FAIL when they are observed unset. OFF by default;
 	// enable only to verify the race fix.
@@ -65,13 +58,6 @@ type KernelConfig struct {
 	// enable in test/CI configs. (MAZ-139 removed the dead SaveCurrentThreadContext
 	// + the global xmmSaveArea; the test now drives the per-frame saver only.)
 	CtxMarshalTest bool `toml:"ctx_marshal_test"`
-
-	// PageTrackerTest runs the MAZ-163 page tracker shed-on-free self-test at
-	// boot (same quiescent window as the other diagnostics above). Verifies
-	// TrackedPageCount() returns to baseline after alloc/free cycles and that
-	// saturating past MaxTrackedPages produces zero "page tracker full"
-	// warnings. OFF by default; enable only for tracker verification.
-	PageTrackerTest bool `toml:"page_tracker_test"`
 }
 
 // DefaultFramebufferMaxMB is the framebuffer cap (megabytes) used when the kernel

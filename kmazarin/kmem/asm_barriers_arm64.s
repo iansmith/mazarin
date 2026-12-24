@@ -67,35 +67,12 @@ TEXT ·readTTBR0EL1(SB), NOSPLIT, $0-8
 	MOVD	R0, ret+0(FP)
 	RET
 
-// readTTBR1EL1 - Read TTBR1_EL1 register
-// Returns the physical address of the TTBR1 L0 table
-TEXT ·readTTBR1EL1(SB), NOSPLIT, $0-8
-	MRS	TTBR1_EL1, R0
-	MOVD	R0, ret+0(FP)
-	RET
-
 // dcCIVACAsm - Clean and Invalidate Data Cache by VA to PoC
 // Ensures page table entry is written to memory (visible to hardware walker)
 TEXT ·dcCIVACAsm(SB), NOSPLIT, $0-8
 	MOVD	va+0(FP), R0
 	// DC CIVAC, X0 = 0xD50B7E20
 	WORD	$0xD50B7E20
-	RET
-
-// dcCVAUAsm - Clean Data Cache by VA to Point of Unification
-// This is needed before IC IVAU to ensure code is visible to instruction fetch
-// DC CVAU, X0 = 0xD50B7B20
-TEXT ·dcCVAUAsm(SB), NOSPLIT, $0-8
-	MOVD	va+0(FP), R0
-	WORD	$0xD50B7B20
-	RET
-
-// icIVAUAsm - Invalidate Instruction Cache by VA to Point of Unification
-// Ensures stale instructions are not fetched after code modification
-// IC IVAU, X0 = 0xD50B7520
-TEXT ·icIVAUAsm(SB), NOSPLIT, $0-8
-	MOVD	va+0(FP), R0
-	WORD	$0xD50B7520
 	RET
 
 // icIALLUAsm - Invalidate ALL Instruction Cache to Point of Unification
@@ -108,15 +85,6 @@ TEXT ·icIALLUAsm(SB), NOSPLIT, $0-0
 // ============================================================================
 // DC ZVA - Fast Page Zeroing
 // ============================================================================
-
-// dcZVAAsm - Zero a single cache line using DC ZVA instruction
-// This is the fastest way to zero memory on ARM64.
-// addr must be cache-line aligned (typically 64 bytes).
-// DC ZVA, X0 = 0xD50B7420
-TEXT ·dcZVAAsm(SB), NOSPLIT, $0-8
-	MOVD	addr+0(FP), R0
-	WORD	$0xD50B7420
-	RET
 
 // bzero4KAsm - Zero a 4KB page using DC ZVA
 // Assumes 64-byte cache lines (standard ARM64).
@@ -132,56 +100,11 @@ bzero_loop:
 	CBNZ	R1, bzero_loop
 	RET
 
-// bzeroNAsm - Zero n bytes starting at ptr using DC ZVA where possible
-// ptr must be 8-byte aligned, n must be a multiple of 8.
-// Uses DC ZVA for 64-byte-aligned chunks, regular stores for remainder.
-TEXT ·bzeroNAsm(SB), NOSPLIT, $0-16
-	MOVD	ptr+0(FP), R0
-	MOVD	n+8(FP), R1
-	// Check if ptr is 64-byte aligned for DC ZVA fast path
-	MOVD	R0, R2
-	AND	$63, R2
-	CBNZ	R2, bzeroN_small
-bzeroN_zva:
-	CMP	$64, R1
-	BLT	bzeroN_small
-	WORD	$0xD50B7420	// DC ZVA, X0
-	ADD	$64, R0
-	SUB	$64, R1
-	B	bzeroN_zva
-bzeroN_small:
-	CMP	$8, R1
-	BLT	bzeroN_done
-	MOVD	ZR, (R0)
-	ADD	$8, R0
-	SUB	$8, R1
-	B	bzeroN_small
-bzeroN_done:
-	RET
-
 // writeTTBR0Asm - Write to TTBR0_EL1 register
 // Used for switching to a new process's page tables
 TEXT ·writeTTBR0Asm(SB), NOSPLIT, $0-8
 	MOVD	val+0(FP), R0
 	MSR	R0, TTBR0_EL1
-	RET
-
-// atS1E0R - Address Translation Stage 1 EL0 Read
-// Performs hardware page table walk for the given VA as if accessed from EL0
-// Returns the PAR_EL1 value which contains the translated PA (or fault info)
-// PAR_EL1 format on success (bit 0 = 0):
-//   bits 47:12 = PA[47:12]
-//   bits 11:0 = attributes
-// PAR_EL1 format on failure (bit 0 = 1):
-//   bits 6:1 = FST (fault status)
-TEXT ·atS1E0R(SB), NOSPLIT, $0-16
-	MOVD	va+0(FP), R0
-	// AT S1E0R, X0 = 0xD5087800 + (0b000 << 16) + (0b100 << 12) + (0b011 << 8) + (0b000 << 5) + 0
-	// Encoding: 1101_0101_0000_1000_0111_1000_0000_0000 = 0xD5087800
-	WORD	$0xD5087800
-	ISB	$15		// Ensure AT completes before reading PAR
-	MRS	PAR_EL1, R0
-	MOVD	R0, ret+8(FP)
 	RET
 
 // dcCleanInvalidateAll - Clean and Invalidate entire D-cache

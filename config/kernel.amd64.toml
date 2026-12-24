@@ -27,15 +27,13 @@ kernel_tick_rate = 330
 preempt_interval_ms = 100
 # Time-attribute update rate in Hz, decoupled from the quantum (MAZ-172)
 time_update_hz = 10
-# Stage-5 A/D-bit sweep - OFF until page replacement lands (MAZ-171)
-ad_scan_enabled = false
 
 # Serial output
 suppress_serial_stdio_copy = false
 suppress_kernel_serial = false
 
 # Diagnostics
-# MAZ-112: run the clone_exec intent-visibility race self-test at boot. See
+# MAZ-112: run the clone_exec startup-state race self-test at boot. See
 # kernel.arm64.toml for the full rationale. OFF by default. (The x86_64 build is
 # blocked on a separate nosplit-overflow bug, so this flag is plumbed for parity
 # but not currently exercisable on amd64.)
@@ -51,7 +49,3 @@ clone_exec_race_test = false
 # Left ON as the DoD#2 value-flow regression guard (catches a wrong-source rewiring
 # that presence/clobber checks can't see).
 ctx_marshal_test = true
-
-# MAZ-163: run the page tracker shed-on-free self-test at boot. See
-# kernel.arm64.toml for the full rationale. OFF by default.
-page_tracker_test = false

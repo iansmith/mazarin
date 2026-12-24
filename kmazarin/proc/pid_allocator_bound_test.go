@@ -1,4 +1,4 @@
-// Phase 0 red tests for MAZ-150 (wire in the monotonic proc.PIDAllocator).
+// Tests for MAZ-150 (wire in the monotonic proc.PIDAllocator).
 //
 // The kernel allocates every shepherd/child PID from PIDAllocator over
 // [MinPID, MaxPID]. Several kernel-side arrays — notifyQueues
@@ -11,8 +11,7 @@
 // bound the live count, not the PID value, so they don't constrain MaxPID.)
 //
 // Option A (Ian, 2026-07-04): cap MaxPID to MaxLiveShepherds-1 so raw-PID indexing
-// stays valid without widening the arrays. These tests fail on the current code
-// (MaxPID = 4095) and pass once the cap lands.
+// stays valid without widening the arrays.
 //
 // MAZ-152 (Option C) slot-maps those arrays and will deliberately lift this bound
 // (restoring MaxPID = 4095); update these tests as part of that work.

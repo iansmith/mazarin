@@ -9,14 +9,6 @@ import (
 // other packages (kirq, ksyscall, kmem). These are excluded during test builds
 // to avoid conflicting with stub implementations.
 
-// getRuntimeConfigForKmem provides runtime config to kmem package via linkname
-//
-//go:linkname getRuntimeConfigForKmem mazzy/kmazarin/kmem.getRuntimeConfig
-//go:nosplit
-func getRuntimeConfigForKmem() any {
-	return getFullConfig()
-}
-
 // getRuntimeConfigForKsyscall provides runtime config to ksyscall package via linkname
 //
 //go:linkname getRuntimeConfigForKsyscall mazzy/kmazarin/ksyscall.getRuntimeConfig

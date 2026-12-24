@@ -152,7 +152,6 @@ func (q *StaticQueue[T]) Pluck(value T) bool {
 }
 
 // Size returns the current number of elements in the queue (not including holes).
-// Implements Sizer interface.
 //
 //go:nosplit
 func (q *StaticQueue[T]) Size() int {

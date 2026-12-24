@@ -168,7 +168,7 @@ func InitConstraintPages() bool {
 	atomic.StoreUint32(&constraintState.initialized, 1)
 
 	// Pin the base page of the constraint block so that per-shepherd cleanup
-	// (both the Spans-based Phase 1 path and the freeLeaves=true Phase 2 path)
+	// (the page-table walk)
 	// cannot release it. Constraint pages are a system-lifetime shared resource
 	// and must survive all shepherd deaths.
 	if desc := GetPageDescriptor(pa); desc != nil {
@@ -208,15 +208,6 @@ func GetConstraintPageKernelVA() uintptr {
 	return pa + constants.KernelVAOffset
 }
 
-// MapUserConstraintPages maps the constraint shared pages read-only into the
-// current shepherd's address space at the fixed VA.
-// Must be called after TTBR0 has been switched to the shepherd's page table.
-//
-//go:nosplit
-func MapUserConstraintPages() bool {
-	return MapUserConstraintPagesWithL0(0)
-}
-
 // MapUserConstraintPagesWithL0 maps the constraint shared pages read-only
 // using an explicit L0 page table PA. If l0PA is 0, reads from TTBR0.
 //
@@ -235,7 +226,7 @@ func MapUserConstraintPagesWithL0(l0PA uintptr) bool {
 		pagePA := pa + i*PageSize
 		// ELF_PF_R = read-only, normal cacheable memory.
 		if !mapUserPageWithL0(pageVA, pagePA, ELF_PF_R, l0PA) {
-			serial.RawUARTPuts("[kmem] MapUserConstraintPages: failed at page ")
+			serial.RawUARTPuts("[kmem] MapUserConstraintPagesWithL0: failed at page ")
 			serial.RawUARTHex64(uint64(i))
 			serial.RawUARTPuts("\r\n")
 			return false

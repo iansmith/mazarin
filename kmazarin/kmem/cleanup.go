@@ -1,20 +1,14 @@
 // cleanup.go - Shepherd page cleanup on exit (Linux exit_mmap() equivalent)
 //
 // When the last thread of a shepherd exits, CleanupShepherdPages reclaims all
-// physical pages owned by that shepherd:
+// physical pages owned by that shepherd. It walks the whole userspace half of
+// the page table (L0→L3) bottom-up, releases every process-owned leaf page and
+// then the page-table pages (L3, L2, L1 tables and the L0 root). The page table
+// is the record of what the process has mapped, so no VA list is needed.
 //
-//  Phase 1: Walk the shepherd's Spans (VMA list) and for each VA range walk
-//           the user page tables to find and free every mapped leaf page.
-//
-//  Phase 2: Walk the full page table hierarchy (L0→L3) bottom-up and free
-//           intermediate page table pages (L3, L2, L1 tables + L0 root).
-//           Leaf pages are NOT freed here — Phase 1 handles all leaf pages.
-//           The releasePageByPA RefCount guard catches any overlap, but we
-//           skip leaf freeing entirely to avoid redundant work.
-//
-// Both phases use PageDescriptor refcounting: releasePageByPA decrements
-// RefCount and frees (returns to buddy) only when it reaches zero, so
-// shared pages (IPC, future Stage 6) are handled correctly.
+// Release goes through PageDescriptor refcounting: releasePageByPA decrements
+// RefCount and returns the page to the buddy allocator only when it reaches
+// zero, so shared pages are handled correctly.
 //
 // Design reference: design/MEMORY_OVERHAUL.md Stage 4
 
@@ -27,21 +21,19 @@ import (
 )
 
 // CleanupShepherdPages frees all physical pages belonging to the given shepherd.
-// Called from releaseShepherdSchedLockHeld() after TLB shootdown, before the
-// shepherd struct is zeroed.
+// l0PA is the physical address of the shepherd's L0 page table. The caller has
+// already done the TLB shootdown for the shepherd's ASID.
 //
-// spans must point to the shepherd's LockedSpanGroup (read before zeroing the struct).
-// l0PA is the physical address of the shepherd's L0 page table.
-// freeLeaves controls whether Phase 2 also walks L3 entries to free leaf (data) pages.
-// Normal path: false (Phase 1 Spans walk already frees all leaves).
-// Deferred path: true (Spans are empty; Phase 2 must free leaves itself).
-func CleanupShepherdPages(shepherdID proc.ShepherdId, spans *proc.LockedSpanGroup, l0PA uintptr, freeLeaves bool) {
+// PD_FILE_BACKED pages are not released: they are dual-mapped with a handler
+// shepherd that still has a live PTE, and handleFlushReply releases them once
+// the handler finishes flushing.
+func CleanupShepherdPages(shepherdID proc.ShepherdId, l0PA uintptr) {
 	if l0PA == 0 {
 		return // No page table allocated (e.g., shepherd that never ran)
 	}
 
-	// CRITICAL: On x86_64/RISC-V, the current CR3/SATP may still point to the
-	// dying shepherd's page table (syscall entry doesn't change CR3). Phase 2
+	// CRITICAL: On x86_64, the current CR3 may still point to the
+	// dying shepherd's page table (syscall entry doesn't change CR3). The walk
 	// frees the shepherd's L0/PDPT pages — if CR3 still points to them, any TLB
 	// miss after the free would walk through freed/reused pages → triple fault.
 	// Switch to the kernel's own page table before freeing anything.
@@ -52,63 +44,21 @@ func CleanupShepherdPages(shepherdID proc.ShepherdId, spans *proc.LockedSpanGrou
 		SwitchTTBR0WithASID(kernelL0PA, 0)
 	}
 
-	// Phase 1: Walk Spans (our VMA list) to find all mapped VA regions and
-	// free their leaf pages. Fast path: skips sparse (unmapped) ranges.
-	// PD_FILE_BACKED pages are skipped: they are dual-mapped with a handler
-	// shepherd that still has a live PTE. handleFlushReply releases them once
-	// the handler finishes flushing. Releasing here would cause the handler
-	// to write through a stale PTE into a reused page.
-	spans.ForEach(func(start, length uint64) {
-		end := start + length
-		for va := uintptr(start); va < uintptr(end); va += PageSize {
-			pa := WalkUserPageTableWithL0(va, l0PA)
-			if pa == 0 {
-				continue // Not mapped yet (demand paging)
-			}
-			if desc := GetPageDescriptor(pa); desc != nil && (desc.Flags&PD_FILE_BACKED) != 0 {
-				continue // Handler still holds a live PTE; defer to handleFlushReply
-			}
-			releasePageByPA(pa)
-		}
-	})
-
-	// Phase 2: Walk the full page table hierarchy bottom-up and reclaim EVERY
-	// process-owned leaf page plus the intermediate page-table pages.
-	//
-	// LEAK FIX: we always free leaves here (freeLeaves=true) and use the teardown
-	// skip-rules (teardown=true). The old normal path passed freeLeaves=false on
-	// the assumption that Phase 1 (the Spans walk) had already freed all leaves —
-	// but the demand-paged user mmap / Go-heap region is tracked by the per-shepherd
-	// BumpPointer, NOT in Spans, so it was never added there. Result: every shepherd
-	// that died via the normal (non-deferred) path leaked its entire heap. Harmless
-	// for long-lived shepherds; fatal under fork/exec churn (forkexectest spawns and
-	// reaps children, each leaking tens of MB → buddy OOM, ~597K UserHeap pages).
-	//
-	// The page table is the authoritative record of what this process has mapped, so
-	// walking it reclaims the heap regardless of Spans coverage or the owner tag on
-	// the descriptor. teardown=true makes the leaf walk skip shared/pinned frames
-	// (framebuffer, constraint block — RefCount<=0 or PD_PINNED) and force-free the
-	// process-private PT pages (which are auto-pinned as PageKernelPT when built on
-	// the kernel worker). Phase 1 above is now redundant but harmless: any leaf it
-	// freed is RefCount<=0 by the time the leaf walk reaches it and is skipped.
-	walkAndFreePageTablePages(l0PA, true, true)
-	_ = freeLeaves // retained for ABI/call-site compatibility; reclamation is now unconditional
+	walkAndFreePageTablePages(l0PA)
 }
 
-// releasePTPage frees a page-table page. When unpin is true it first clears
-// PD_PINNED on the page so a process page table built on the kernel worker —
-// whose PT pages get typed PageKernelPT (because pfContextShepherdID==0) and
-// therefore auto-pinned by SetPageDescriptor — can still be reclaimed. This is
-// safe only for page-table pages reached by walking a *process* L0: on ARM64
-// those are entirely process-private (TTBR0 is user-only), and on x86_64/RISC-V
-// the walk already skips kernel-shared L1 entries (platformIsSharedKernelL1).
-// Leaf frames are released via releasePageByPA, which still honors PD_PINNED, so
-// genuinely pinned leaves (framebuffer, constraint shared block) stay protected.
-func releasePTPage(pa uintptr, unpin bool) bool {
-	if unpin {
-		if desc := GetPageDescriptor(pa); desc != nil {
-			ClearPageDescriptorFlags(desc, PD_PINNED)
-		}
+// releasePTPage frees a page-table page. It first clears PD_PINNED, because a
+// process page table built on the kernel worker has its PT pages typed
+// PageKernelPT (pfContextShepherdID==0) and therefore auto-pinned by
+// SetPageDescriptor. This is safe only for page-table pages reached by walking
+// a *process* L0: on ARM64 those are entirely process-private (TTBR0 is
+// user-only), and on x86_64 the walk skips kernel-shared L1 entries
+// (platformIsSharedKernelL1). Leaf frames are released via releasePageByPA,
+// which still honors PD_PINNED, so pinned leaves (framebuffer, constraint
+// shared block) stay protected.
+func releasePTPage(pa uintptr) bool {
+	if desc := GetPageDescriptor(pa); desc != nil {
+		ClearPageDescriptorFlags(desc, PD_PINNED)
 	}
 	return releasePageByPA(pa)
 }
@@ -176,8 +126,8 @@ func releasePageByPA(pa uintptr) bool {
 	}
 
 	// RefCount reached zero — capture type/order, clear the descriptor inline
-	// (NOT via ClearPageDescriptor, which takes pageDescLock itself — the
-	// spinlock is not reentrant), then release the lock before the buddy free.
+	// while pageDescLock is still held, then release the lock before the buddy
+	// free.
 	pageType := desc.Type
 	order := int(desc.Order)
 	desc.PA = 0
@@ -193,24 +143,14 @@ func releasePageByPA(pa uintptr) bool {
 }
 
 // walkAndFreePageTablePages walks the userspace half of the L0→L3 page table
-// hierarchy bottom-up and frees intermediate page table pages (L3, L2, L1
-// tables and the L0 root). When freeLeaves is true, also walks L3 entries and
-// frees each leaf (data) page before freeing the L3 table itself — used by the
-// deferred cleanup path where Phase 1 Spans walk freed nothing.
-//
-// When teardown is true (FreeProcessPageTable / process-teardown path):
-//   - intermediate/L0 page-table pages are force-freed even if PD_PINNED (see
-//     releasePTPage) — worker-built process PT pages get auto-pinned as
-//     PageKernelPT and must still be reclaimed; and
-//   - the freeLeaves walk frees only genuinely process-owned leaves, silently
-//     skipping shared/mapped-in frames (framebuffer, constraint block) rather
-//     than routing them through releasePageByPA (which would spam UNDERFLOW).
-//
-// When teardown is false (shepherd-exit via CleanupShepherdPages), behavior is
-// unchanged: PT pages honor PD_PINNED and every leaf goes through releasePageByPA.
+// hierarchy bottom-up, releasing every process-owned leaf page and then the
+// intermediate page-table pages (L3, L2, L1 tables and the L0 root). Shared or
+// mapped-in frames (framebuffer, constraint block) are skipped silently: they
+// have RefCount<=0 or PD_PINNED, and routing them through releasePageByPA would
+// spam the UNDERFLOW detector.
 //
 // Returns the total number of PT pages freed.
-func walkAndFreePageTablePages(l0PA uintptr, freeLeaves bool, teardown bool) int {
+func walkAndFreePageTablePages(l0PA uintptr) int {
 	freed := 0
 
 	l0VA := paToVA(l0PA)
@@ -220,7 +160,7 @@ func walkAndFreePageTablePages(l0PA uintptr, freeLeaves bool, teardown bool) int
 
 	// Walk only the userspace half:
 	//   ARM64:        all 512 L0 entries (TTBR0 is entirely userspace)
-	//   x86_64/RISC-V: only 256 entries (upper half [256-511] is kernel)
+	//   x86_64: only 256 entries (upper half [256-511] is kernel)
 	maxEntry := platformUserL0MaxEntry()
 
 	for i := 0; i < maxEntry; i++ {
@@ -243,10 +183,10 @@ func walkAndFreePageTablePages(l0PA uintptr, freeLeaves bool, teardown bool) int
 			if isBlockEntry(l1e, 1) {
 				continue // 1GB block mapping (should not appear in userspace)
 			}
-			// On x86_64/RISC-V, L0[0]'s L1 table has entries shared with
-			// the kernel (PDPT[1] on x86_64, L2[1+] on RISC-V). These
-			// point to kernel PD/PT pages used by ALL shepherds. Freeing
-			// them destroys kernel mappings and causes triple faults.
+			// On x86_64, L0[0]'s L1 table has an entry shared with the
+			// kernel (PDPT[1]). It points to kernel PD/PT pages used by ALL
+			// shepherds. Freeing them destroys kernel mappings and causes
+			// triple faults.
 			if i == 0 && platformIsSharedKernelL1(j) {
 				continue
 			}
@@ -267,77 +207,61 @@ func walkAndFreePageTablePages(l0PA uintptr, freeLeaves bool, teardown bool) int
 				}
 
 				l3PA := pteExtractPA(l2e)
-				// When freeLeaves is true (deferred-cleanup path), walk
-				// L3 entries and free each leaf page before freeing the
-				// L3 table. On the normal path Phase 1 already freed all
-				// leaves via Spans, so we skip this to avoid redundant work.
-				if freeLeaves {
-					l3VA := paToVA(l3PA)
-					if l3VA != 0 {
-						for l := 0; l < 512; l++ {
-							l3ep := (*uint64)(unsafe.Pointer(l3VA + uintptr(l)*8))
-							l3e := *l3ep
-							if pteIsValid(l3e) {
-								leafPA := pteExtractPA(l3e)
-								desc := GetPageDescriptor(leafPA)
-								if desc != nil && (desc.Flags&PD_FILE_BACKED) != 0 {
-									continue // Handler still holds PTE; defer to handleFlushReply
-								}
-								if teardown {
-									// Process-teardown path: free only genuinely
-									// process-owned leaves. Shared/mapped-in frames
-									// (framebuffer, constraint block) are mapped by VA
-									// into the process but not owned by it — they have
-									// RefCount<=0 or PD_PINNED. Skip them silently;
-									// routing them through releasePageByPA would spam the
-									// UNDERFLOW bug-detector (the framebuffer alone is
-									// thousands of frames) without freeing anything.
-									if desc == nil || desc.RefCount <= 0 || (desc.Flags&PD_PINNED) != 0 {
-										continue
-									}
-								}
-								// [MAZ-195] Unmap BEFORE release: never free a page
-								// while any address space — even this dying one —
-								// still holds a valid PTE to it. Skipped entries
-								// (FILE_BACKED, shared/pinned) stay intact: their
-								// pages are not released here, and handleFlushReply
-								// owns the FILE_BACKED lifecycle. TLB is already
-								// covered by the per-ASID shootdown before cleanup;
-								// the dsbSY per table below makes the zero-stores
-								// visible before the table itself is released.
-								*l3ep = 0
-								releasePageByPA(leafPA)
+				l3VA := paToVA(l3PA)
+				if l3VA != 0 {
+					for l := 0; l < 512; l++ {
+						l3ep := (*uint64)(unsafe.Pointer(l3VA + uintptr(l)*8))
+						l3e := *l3ep
+						if pteIsValid(l3e) {
+							leafPA := pteExtractPA(l3e)
+							desc := GetPageDescriptor(leafPA)
+							if desc != nil && (desc.Flags&PD_FILE_BACKED) != 0 {
+								continue // Handler still holds PTE; defer to handleFlushReply
 							}
+							// Free only process-owned leaves (see the function doc).
+							if desc == nil || desc.RefCount <= 0 || (desc.Flags&PD_PINNED) != 0 {
+								continue
+							}
+							// [MAZ-195] Unmap BEFORE release: never free a page
+							// while any address space — even this dying one —
+							// still holds a valid PTE to it. Skipped entries
+							// (FILE_BACKED, shared/pinned) stay intact: their
+							// pages are not released here, and handleFlushReply
+							// owns the FILE_BACKED lifecycle. TLB is already
+							// covered by the per-ASID shootdown before cleanup;
+							// the dsbSY per table below makes the zero-stores
+							// visible before the table itself is released.
+							*l3ep = 0
+							releasePageByPA(leafPA)
 						}
-						dsbSY()
 					}
+					dsbSY()
 				}
 
 				// Free the L3 page table page itself.
-				if zeroParentAndRelease(l2VA, k, l3PA, teardown) {
+				if zeroParentAndRelease(l2VA, k, l3PA) {
 					freed++
 				}
 			}
 			dsbSY()
 			// Free the L2 page table page itself.
-			if zeroParentAndRelease(l1VA, j, l2PA, teardown) {
+			if zeroParentAndRelease(l1VA, j, l2PA) {
 				freed++
 			}
 		}
 		dsbSY()
 		// Free the L1 page table page itself. LOAD-BEARING precondition:
 		// the caller must have switched TTBR0/CR3 off this table first
-		// (both callers do — cleanup.go:49-53, teardown.go:54-58). On
-		// x86_64 zeroing a live L0 entry here would otherwise be an
-		// instant triple fault on the next TLB miss; a future caller
-		// that skips the switch is the hazard.
-		if zeroParentAndRelease(l0VA, i, l1PA, teardown) {
+		// (both callers do). On x86_64 zeroing a live L0 entry here would
+		// otherwise be an instant triple fault on the next TLB miss; a future
+		// caller that skips the switch is the hazard.
+		if zeroParentAndRelease(l0VA, i, l1PA) {
 			freed++
 		}
 	}
 	dsbSY()
 	// Free the L0 root page itself (no parent entry to clear).
-	if releasePTPage(l0PA, teardown) {
+	if releasePTPage(l0PA) {
 		freed++
 	}
 
@@ -351,7 +275,7 @@ func walkAndFreePageTablePages(l0PA uintptr, freeLeaves bool, teardown bool) int
 // zeroing in the walk above, and it applies even when releasePTPage
 // declines to free (the parent table is itself torn down moments later).
 // Callers batch visibility with one dsbSY per table.
-func zeroParentAndRelease(parentVA uintptr, idx int, childPA uintptr, teardown bool) bool {
+func zeroParentAndRelease(parentVA uintptr, idx int, childPA uintptr) bool {
 	*(*uint64)(unsafe.Pointer(parentVA + uintptr(idx)*8)) = 0
-	return releasePTPage(childPA, teardown)
+	return releasePTPage(childPA)
 }

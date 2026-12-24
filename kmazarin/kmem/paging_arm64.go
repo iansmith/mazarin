@@ -41,9 +41,6 @@ const (
 // ARM64 TTBR0 format: [63:48]=ASID, [47:1]=PA, [0]=CnP
 func readTTBR0EL1() uintptr
 
-// readTTBR1EL1 reads the raw TTBR1_EL1 register value.
-func readTTBR1EL1() uintptr
-
 // readCurrentL0PA reads the current user-space L0 page table PA from TTBR0_EL1.
 // Masks out the ASID in the upper 16 bits.
 //
@@ -169,22 +166,6 @@ func makeUserDevicePTE(pa uintptr) uint64 {
 func makeKernelDevicePTE(pa uintptr) uint64 {
 	return uint64(pa) | PTE_VALID | PTE_TABLE | PTE_AF |
 		PTE_ATTR_DEVICE | PTE_AP_RW_EL1 | PTE_EXEC_NEVER
-}
-
-// makeFileBufferPTE creates a leaf PTE for kernel file buffer pages.
-// ARM64: Same as kernel page PTE (normal memory, RW EL1, no execute).
-//
-//go:nosplit
-func makeFileBufferPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
-// makeKernelScratchPTE creates a leaf PTE for kernel scratch mapping pages.
-// ARM64: Same as kernel page PTE (normal memory, RW EL1, no execute, inner shareable).
-//
-//go:nosplit
-func makeKernelScratchPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
 }
 
 // pteIsValid returns true if the PTE is valid/present.
@@ -418,7 +399,6 @@ func walkPageTable(va uintptr) uintptr {
 }
 
 // DumpInstructionPageFault is a no-op on ARM64.
-// The RISC-V version walks Sv48 page tables for diagnostic output.
 func DumpInstructionPageFault(va uintptr) {
 }
 
@@ -456,18 +436,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 		flags |= PF_Execute
 	}
 
-	// Accessed: AF bit 10
-	if pte&PTE_AF != 0 {
-		flags |= PF_Accessed
-	}
-
-	// Dirty: ARM64 without FEAT_HAFDBS has no hardware dirty bit.
-	// For now, report dirty if the page is writable (conservative).
-	// Stage 5 will implement software dirty tracking via the AP bit trick.
-	if flags.Has(PF_Write) {
-		flags |= PF_Dirty
-	}
-
 	// Device: MAIR index in bits [4:2]. Index 1 = device-nGnRnE.
 	attrIdx := (pte >> 2) & 0x7
 	if attrIdx == 1 {
@@ -480,61 +448,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 	}
 
 	return flags
-}
-
-// platformFlagsToUserPTE converts arch-neutral PTEFlags to a native ARM64
-// leaf PTE for userspace pages.
-//
-//go:nosplit
-func platformFlagsToUserPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | PTE_VALID | PTE_TABLE | PTE_AF |
-		PTE_ATTR_NORMAL | PTE_SH_INNER | PTE_NG
-
-	if flags.Has(PF_Write) {
-		pte |= PTE_AP_RW_ALL
-	} else {
-		pte |= PTE_AP_RO_ALL
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= PTE_UXN
-	}
-	// Always set PXN — kernel should not execute user code
-	pte |= PTE_PXN
-
-	if flags.Has(PF_Device) {
-		// Override attribute to device-nGnRnE
-		pte &^= 0x7 << 2 // clear AttrIdx
-		pte |= PTE_ATTR_DEVICE
-	}
-
-	return pte
-}
-
-// platformFlagsToKernelPTE converts arch-neutral PTEFlags to a native ARM64
-// leaf PTE for kernel pages.
-//
-//go:nosplit
-func platformFlagsToKernelPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | PTE_VALID | PTE_TABLE | PTE_AF |
-		PTE_ATTR_NORMAL | PTE_SH_INNER
-
-	if flags.Has(PF_Write) {
-		pte |= PTE_AP_RW_EL1
-	} else {
-		pte |= PTE_AP_RO_EL1
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= PTE_EXEC_NEVER
-	}
-
-	if flags.Has(PF_Device) {
-		pte &^= 0x7 << 2
-		pte |= PTE_ATTR_DEVICE
-	}
-
-	return pte
 }
 
 // platformReadPTEAt walks the ARM64 page table for va and returns the leaf PTE.
@@ -660,46 +573,6 @@ func platformWritePTEAt(va uintptr, newPTE uint64) bool {
 	return true
 }
 
-// platformClearAccessed clears the AF (Access Flag, bit 10) on the PTE for va.
-// Returns whether the flag was set before clearing.
-// NOTE: Clearing AF will cause an Access Flag fault on next access. Only use
-// this for page replacement scanning where the fault handler will re-set AF.
-//
-//go:nosplit
-func platformClearAccessed(va uintptr) (wasAccessed bool) {
-	pte, level, ok := platformReadPTEAt(va)
-	if !ok || level != 3 {
-		return false
-	}
-
-	wasAccessed = pte&PTE_AF != 0
-	if wasAccessed {
-		newPTE := pte &^ PTE_AF
-		platformWritePTEAt(va, newPTE)
-		tlbiVAE1IS(va)
-		dsbSY()
-	}
-	return wasAccessed
-}
-
-// platformClearDirty clears the dirty state for the PTE at va.
-// ARM64 without FEAT_HAFDBS has no hardware dirty bit, so this is a no-op.
-//
-// TODO(Stage 5 deferred): Implement software dirty tracking via the "AP bit
-// permission trick": map writable pages as read-only (AP=11), catch the
-// permission fault on first write in the page fault handler, set a software
-// dirty flag in PageDescriptor, and remap as writable (AP=01). This requires
-// changes to makeUserPagePTE (initial RO mapping), HandleUserPageFault
-// (permission fault → set dirty + remap RW), and this function (clear dirty
-// = set page back to RO). Only needed when swap is implemented — dirty pages
-// must be written back before eviction. Since swap I/O is stubs-only, deferred.
-// See also page_scanner.go architecture note.
-//
-//go:nosplit
-func platformClearDirty(va uintptr) (wasDirty bool) {
-	return false
-}
-
 // platformFlushTLBPage invalidates TLB entries for a single VA.
 //
 //go:nosplit
@@ -707,13 +580,6 @@ func platformFlushTLBPage(va uintptr) {
 	tlbiVAE1IS(va)
 	dsbSY()
 	isbSY()
-}
-
-// platformFlushTLBASID invalidates all TLB entries for a given ASID.
-//
-//go:nosplit
-func platformFlushTLBASID(asid uint16) {
-	TlbiASIDE1IS(asid)
 }
 
 // platformUserL0MaxEntry returns how many L0 entries are userspace.

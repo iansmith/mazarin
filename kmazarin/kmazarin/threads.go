@@ -179,14 +179,6 @@ var timerNoSwitchCount uint64
 // kirq.TimerIRQHandlerAsm on ARM64 and TimerIRQHandlerCanPreempt on x86_64.
 var scanTimerCount uint64
 
-// scanLastTick records the scanTimerCount value at the last A/D bit scan.
-var scanLastTick uint64
-
-// adScanEnabled gates the periodic A/D-bit sweep in KernelIdleLoop. Set once
-// from kernel config (ad_scan_enabled, default false — MAZ-171) in simpleMain
-// before the idle loop starts; read-only after that.
-var adScanEnabled bool
-
 // excStackTopForSyscall is the kernel exception stack top address — BOOT
 // WINDOW ONLY. It is NOT the live syscall-entry stack top: after
 // copyGDTToOwnedBuffer splits the stack and arms the rotations, the live top
@@ -537,8 +529,8 @@ func (t *Thread) Id() int32 {
 }
 
 // threadLookupByTID does a direct linear scan of the backing arrays to find a thread by TID.
-// This avoids the generic StaticList.FindByIdAll which uses an indirect Id() call
-// that adds 48 bytes to the nosplit stack chain.
+// It includes the reserved slots, and it makes no indirect Id() call, which
+// would add 48 bytes to the nosplit stack chain.
 //
 //go:nosplit
 func threadLookupByTID(tid int32) *Thread {
@@ -1154,8 +1146,8 @@ func ProcessDeadlinesTopHalf() {
 	// violation below fires, this is the PC of the code that was running when the
 	// timer hit — i.e. the holder of schedulerLock with IRQs enabled.
 	interruptedPC := readELR_EL1()
-	// Increment arch-universal scan counter (used by KernelIdleLoop A/D scan).
-	// This is the only call site that fires on all 3 architectures.
+	// Count timer interrupts; processDeadlinesPostLock times its periodic work
+	// by this count.
 	cnt := atomic.AddUint64(&scanTimerCount, 1)
 	savedDAIF := SaveAndDisableIRQs()
 	// INVARIANT: schedulerLock is only ever held in an IRQ-masked, non-preemptible
@@ -1545,14 +1537,6 @@ func KernelIdleLoop() {
 		// Bottom-half goroutines get CPU time via Go's async preemption or
 		// when they're woken by channel sends and scheduled by the runtime.
 
-		// Bridge the page-tracking flag to its bottom-half channel: the
-		// producer sets an atomic flag, the send here wakes the goroutine.
-		if atomic.SwapUint32(&kmem.PageTrackingPending, 0) == 1 {
-			select {
-			case pageTrackingEventChan <- struct{}{}:
-			default:
-			}
-		}
 		// Flush any pending console ring data to userspace.
 		if softIRQConsole != nil {
 			softIRQConsole.CheckPendingWake()
@@ -1562,44 +1546,6 @@ func KernelIdleLoop() {
 		// ProcessDeadlinesTopHalf (timer ISR, 10Hz). The idle loop no longer
 		// writes time attributes — doing so here would double-fire dirty
 		// propagation and exceed the intended 10Hz cadence.
-
-		// Periodic A/D bit scan. Clears hardware Accessed bits on all mapped
-		// userspace pages and propagates Dirty state into PageDescriptors.
-		// This is the "clock" algorithm reference-bit sweep — foundation for
-		// page replacement.
-		//
-		// GATED OFF by default (MAZ-171, config ad_scan_enabled): with swap
-		// I/O stubs-only the sweep has no consumer, and measurement showed it
-		// consuming ~49 points of a host core (96.7% -> 48.0% steady state
-		// with the sweep off) while keeping thread 0 perpetually runnable so
-		// the machine never idled. Flip the config on when Stage-5 page
-		// replacement lands — and make the sweep table-direct first (walk
-		// each L3 table once, clear A bits through the PTE pointer in hand)
-		// rather than re-enabling this per-VA form.
-		//
-		// scanTimerCount is incremented in ProcessDeadlinesTopHalf (called
-		// from the timer top-half), i.e. once per kernel tick. The sweep
-		// interval is expressed in wall-clock terms and derived from the
-		// tick rate (MAZ-172 discipline — the old literal 300 silently
-		// meant 0.9 s at 330 Hz and 1.8 s at 165 Hz).
-		if adScanEnabled {
-			const scanIntervalMs = 900
-			// Floor 1 (the same guard every derived tick count in
-			// kirq.InitPreemptConfig carries): a tick rate below ~2 Hz would
-			// truncate to 0 and make the sweep fire on every iteration.
-			scanIntervalTicks := kirq.KernelTickRate * scanIntervalMs / 1000
-			if scanIntervalTicks < 1 {
-				scanIntervalTicks = 1
-			}
-			currentTick := atomic.LoadUint64(&scanTimerCount)
-			if currentTick-scanLastTick >= scanIntervalTicks {
-				scanLastTick = currentTick
-				proc.Shepherds.ForEach(func(p *proc.Shepherd) bool {
-					kmem.ScanAccessedBits(p.PID)
-					return true
-				})
-			}
-		}
 
 		// Process deadlines with IRQs disabled (critical section)
 		savedDAIF := SaveAndDisableIRQs()
@@ -2342,7 +2288,7 @@ func threadExitImpl(sf *SchedulerFunc) uintptr {
 // morestack-in-critical-section that re-opens preemption and deadlocks the timer
 // top-half against schedulerLock. Instead the death path records L0PA here (O(1),
 // under the lock) and the actual reclamation runs later on thread 0's growable,
-// lockless idle-loop stack via CleanupShepherdPages(freeLeaves=true).
+// lockless idle-loop stack via CleanupShepherdPages.
 //
 // NeedsAck distinguishes the two drain triggers:
 //   - NeedsAck=true: the dying shepherd had in-flight delegate DMA as CALLER, so
@@ -2397,10 +2343,8 @@ func CompleteDeferredCleanup(deadSID int16) {
 		}
 		// Safety net: reclaim any delegate call entries that SyscallReply didn't clear.
 		ksyscall.CleanupRemainingDelegateCallsForCaller(deadSID)
-		// Free all the dead shepherd's pages. freeLeaves=true causes Phase 2 to
-		// walk L3 entries and free leaf pages (Spans is empty in deferred path).
-		var emptySpans proc.LockedSpanGroup
-		kmem.CleanupShepherdPages(e.SID, &emptySpans, e.L0PA, true)
+		// Free all the dead shepherd's pages.
+		kmem.CleanupShepherdPages(e.SID, e.L0PA)
 		e.InUse = false
 		return
 	}
@@ -2443,10 +2387,8 @@ func DrainDeferredCleanups() {
 		if !found {
 			return
 		}
-		// Reclaim outside the lock (growable stack). Spans is empty: freeLeaves=true
-		// walks the page table and frees every leaf + PT page.
-		var emptySpans proc.LockedSpanGroup
-		kmem.CleanupShepherdPages(sid, &emptySpans, l0PA, true)
+		// Reclaim outside the lock (growable stack).
+		kmem.CleanupShepherdPages(sid, l0PA)
 	}
 }
 
@@ -2460,8 +2402,7 @@ func FlushAllDeferredCleanups() {
 			continue
 		}
 		ksyscall.CleanupRemainingDelegateCallsForCaller(int16(e.SID))
-		var emptySpans proc.LockedSpanGroup
-		kmem.CleanupShepherdPages(e.SID, &emptySpans, e.L0PA, true)
+		kmem.CleanupShepherdPages(e.SID, e.L0PA)
 		e.InUse = false
 	}
 }
@@ -2657,7 +2598,7 @@ func terminateShepherdImpl(sf *SchedulerFunc, pid ShepherdId, status int64, defe
 // enabling aggressive ASID reuse to expose bugs.
 //
 // When deferPages is true (two-phase death protocol), page cleanup is deferred:
-// L0PA and Spans are saved into a DeferredCleanupEntry and CleanupShepherdPages
+// L0PA is saved into a DeferredCleanupEntry and CleanupShepherdPages
 // is skipped. The linux shepherd will ACK via SysDeathAck to trigger cleanup.
 //
 //go:nosplit
@@ -2678,7 +2619,7 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 	ksyscall.CleanupShepherdDMAClumps(shepherd)
 
 	// Read l0PA BEFORE Release zeros the shepherd struct.
-	// CleanupShepherdPages needs these to walk the page tables.
+	// CleanupShepherdPages needs it to walk the page tables.
 	l0PA := shepherd.PageTableL0PA
 
 	// Defer ALL page reclamation off this schedulerLock critical section (see
@@ -2700,10 +2641,7 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 		// this deferral change exists to avoid. Bump a non-yielding atomic counter;
 		// DrainDeferredCleanups emits it off-lock.
 		atomic.AddUint32(&deferredRingFullCount, 1)
-		// Use the live &shepherd.Spans pointer (NOT a stack-local LockedSpanGroup —
-		// that struct is ~24KB and would blow this nosplit function's 792-byte stack
-		// budget). freeLeaves=true reclaims everything via the page-table walk anyway.
-		kmem.CleanupShepherdPages(pid, &shepherd.Spans, l0PA, true)
+		kmem.CleanupShepherdPages(pid, l0PA)
 	}
 
 	// A shepherd that dies with the test-only map failure injection armed
@@ -2733,15 +2671,14 @@ func CreateUserspaceThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr) i
 }
 
 // CreateCloneExecThread creates the child thread for a clone_exec, populating
-// its race-sensitive startup state (parent identity + buffered intent + chdir
-// target) UNDER schedulerLock, BEFORE the child is enqueued to the ready queue.
+// its race-sensitive startup state (parent identity + stdio redirect mask)
+// UNDER schedulerLock, BEFORE the child is enqueued to the ready queue.
 //
 // MAZ-112: CreateUserspaceThread enqueues the child (State=ThreadReady) before
 // returning, so the child is schedulable immediately. The clone_exec worker
-// (DoCloneExecWork) previously populated ParentPID / StartupIntent / StartupCwd
-// AFTER the create call, via a lock-free scan — leaving a window where a
-// consumer racing the child's first instruction could observe them unset
-// (MAZ-113 is the future reader). Folding the population into the locked
+// (DoCloneExecWork) previously populated ParentPID AFTER the create call, via
+// a lock-free scan — leaving a window where a consumer racing the child's first
+// instruction could observe it unset. Folding the population into the locked
 // critical section here closes that window. Returns the child TID and PID so
 // the caller needn't re-find the new shepherd by its L0 page-table address.
 //
@@ -2751,8 +2688,8 @@ func CreateUserspaceThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr) i
 // run under schedulerLock.
 //
 //go:nosplit
-func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, intent []proc.CloneExecIntentOp, cwd []byte, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
-	return createCloneExecThreadImpl(&NormalSchedulerFunc, entryPoint, stackPtr, pageTableL0PA, parentPID, reservedPID, intent, cwd, stdioRedirectMask)
+func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
+	return createCloneExecThreadImpl(&NormalSchedulerFunc, entryPoint, stackPtr, pageTableL0PA, parentPID, reservedPID, stdioRedirectMask)
 }
 
 // createCloneExecThreadImpl is the shared internal implementation behind both
@@ -2762,16 +2699,16 @@ func CreateCloneExecThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr, p
 //
 // SetStartupState is called after Shepherds.Allocate and before
 // enqueueReadySchedLockHeld, so the race-sensitive fields are visible the
-// moment the child becomes schedulable. SetStartupState is nosplit and copies
-// only into fixed arrays — no heap allocation in the lock-held region. For the
-// boot-launched path (parentPID=0, nil intent/cwd) it is a no-op on the freshly
-// zeroed slot.
+// moment the child becomes schedulable. SetStartupState is nosplit and stores
+// two scalars — no heap allocation in the lock-held region. For the
+// boot-launched path (parentPID=0, mask=0) it is a no-op on the freshly zeroed
+// slot.
 //
 // reservedPID (MAZ-127) is the child PID reserved at vfork clone time (0 = none).
 // If non-zero, adopt the reserved PID instead of allocating a fresh one.
 //
 //go:nosplit
-func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, intent []proc.CloneExecIntentOp, cwd []byte, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
+func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr, parentPID ShepherdId, reservedPID ShepherdId, stdioRedirectMask uint8) (tid int16, pid ShepherdId) {
 	// BEGIN CRITICAL SECTION - protect all scheduling data structures:
 	// shepherdIdAllocator, proc.Shepherds, threadList, the ready queue
 	savedDAIF := sf.DisableAndSaveDAIF()
@@ -2807,7 +2744,7 @@ func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, p
 	// child is enqueued and becomes schedulable. The stdio redirect mask
 	// (MAZ-149) rides along — SyscallWrite reads it on the child's very first
 	// write, so it must be visible before enqueue.
-	p.SetStartupState(parentPID, intent, cwd, stdioRedirectMask)
+	p.SetStartupState(parentPID, stdioRedirectMask)
 
 	// Allocate thread slot from static list (panics if exhausted)
 	_, t := threadList.Allocate()
@@ -2857,14 +2794,14 @@ func createCloneExecThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, p
 
 // createUserspaceThreadImpl is the internal implementation with sf for testing.
 // A boot-launched shepherd carries no clone_exec startup state, so this
-// delegates to createCloneExecThreadImpl with an empty parent / intent / cwd /
-// redirect mask — SetStartupState(0, nil, nil, 0) is a no-op on the freshly
+// delegates to createCloneExecThreadImpl with no parent and no redirect mask —
+// SetStartupState(0, 0) is a no-op on the freshly
 // zeroed Shepherd slot, so the resulting thread is identical to the
 // pre-MAZ-112 path (boot shepherds keep console stdio).
 //
 //go:nosplit
 func createUserspaceThreadImpl(sf *SchedulerFunc, entryPoint, stackPtr uint64, pageTableL0PA uintptr) int16 {
-	tid, _ := createCloneExecThreadImpl(sf, entryPoint, stackPtr, pageTableL0PA, 0, 0, nil, nil, 0)
+	tid, _ := createCloneExecThreadImpl(sf, entryPoint, stackPtr, pageTableL0PA, 0, 0, 0)
 	return tid
 }
 
@@ -3619,7 +3556,7 @@ func ThreadWakeSleeper(sf *SchedulerFunc, tidParam uintptr) {
 	savedDAIF := sf.DisableAndSaveDAIF()
 	schedulerLock.Lock()
 
-	// Find thread by TID - use FindByIdAll to include kernel threads
+	// Find thread by TID, kernel threads included
 	t := threadLookupByTID(int32(tid))
 	if t == nil {
 		schedulerLock.Unlock()

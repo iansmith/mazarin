@@ -1,9 +1,4 @@
-// Phase-0 spec-lock tests for the canonical clone_exec intent encoding
-// (MAZ-118). These pin the single-source-of-truth contract that
-// kmazarin/proc imports. They mirror the invariants the proc-side
-// TestCloneExec* tests used to assert locally — now they assert them on the
-// shared definition, and the proc side inherits them by importing (see proc's
-// TestProcIntentOpIsLinuxabiAlias).
+// Spec-lock tests for the clone_exec intent encoding (MAZ-118).
 
 package linuxabi
 
@@ -27,8 +22,7 @@ func TestIntentKindsAreDistinct(t *testing.T) {
 }
 
 // TestIntentNoneIsZeroValue — a zero-initialized op must read as IntentNone
-// so the kernel's zeroed trailing StartupIntent slots are not mistaken for
-// real ops.
+// so a zeroed op is not mistaken for a real one.
 func TestIntentNoneIsZeroValue(t *testing.T) {
 	var op IntentOp
 	if op.Kind != IntentNone {
@@ -36,22 +30,10 @@ func TestIntentNoneIsZeroValue(t *testing.T) {
 	}
 }
 
-// TestIntentOpSize — size is part of the contract; the kernel's per-Shepherd
-// StartupIntent array budget assumes 16-byte ops.
+// TestIntentOpSize — size is part of the params wire format.
 func TestIntentOpSize(t *testing.T) {
 	const want = 16
 	if got := unsafe.Sizeof(IntentOp{}); got != want {
 		t.Errorf("sizeof(IntentOp) = %d, want %d", got, want)
-	}
-}
-
-// TestCapsMatchKernelBudget — the caps are the values the kernel re-checks;
-// they are pinned here so a change is a deliberate, reviewed edit.
-func TestCapsMatchKernelBudget(t *testing.T) {
-	if MaxStartupIntentOps != 16 {
-		t.Errorf("MaxStartupIntentOps = %d, want 16", MaxStartupIntentOps)
-	}
-	if MaxStartupCwdBytes != 256 {
-		t.Errorf("MaxStartupCwdBytes = %d, want 256", MaxStartupCwdBytes)
 	}
 }

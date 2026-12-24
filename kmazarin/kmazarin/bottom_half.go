@@ -533,22 +533,9 @@ func topHalfTabletHandler() {
 // ============================================================================
 
 var (
-	pageTrackingEventChan = make(chan struct{}, 1)
-	epochStatusChan       = make(chan struct{}, 1) // Epoch status request from timer top-half
-	pageAuditChan         = make(chan struct{}, 1) // Page audit request from timer top-half (~30s)
+	epochStatusChan = make(chan struct{}, 1) // Epoch status request from timer top-half
+	pageAuditChan   = make(chan struct{}, 1) // Page audit request from timer top-half (~30s)
 )
-
-// ============================================================================
-// Page Tracking Bottom Half
-// ============================================================================
-
-// pageTrackingBottomHalf drains the deferred page record queue and
-// inserts entries into the page tracker. Runs in normal Go context.
-func pageTrackingBottomHalf() {
-	for range pageTrackingEventChan {
-		kmem.ProcessDeferredRecords()
-	}
-}
 
 // SetupUartSoftIRQ records the UART IRQ number so NonTimerIRQTopHalf
 // can recognize it and drain the PL011 FIFO directly.
@@ -582,9 +569,7 @@ func epochStatusBottomHalf() {
 
 // pageAuditBottomHalf calls kmem.LogPageAudit in safe Go context.
 // Bridged from processDeadlinesPostLock via pageAuditChan every ~30s.
-// Also drives kmem.LogMemoryStats (MAZ-163) on the same cadence — the page
-// tracker's first live consumer, surfacing per-type counts alongside the
-// deferred-queue overflow count so a leak-reintroducing drop is visible.
+// It also logs the page totals (kmem.LogMemoryStats) on the same cadence.
 func pageAuditBottomHalf() {
 	for range pageAuditChan {
 		kmem.LogPageAudit()
@@ -608,7 +593,6 @@ func pageAuditBottomHalf() {
 // StartBottomHalfProcessors starts all bottom half processor goroutines.
 // Must be called during initialization, BEFORE enabling interrupts.
 func StartBottomHalfProcessors() {
-	go pageTrackingBottomHalf()
 	go epochStatusBottomHalf()
 	go pageAuditBottomHalf()
 }

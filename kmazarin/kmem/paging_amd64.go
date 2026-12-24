@@ -193,22 +193,6 @@ func makeKernelDevicePTE(pa uintptr) uint64 {
 	return uint64(pa) | X86_PTE_PRESENT | X86_PTE_RW | X86_PTE_NX
 }
 
-// makeFileBufferPTE creates a leaf PTE for kernel file buffer pages.
-// x86_64: Same as kernel page PTE (Present + RW + NX).
-//
-//go:nosplit
-func makeFileBufferPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
-// makeKernelScratchPTE creates a leaf PTE for kernel scratch mapping pages.
-// x86_64: Same as kernel page PTE (Present + RW + NX).
-//
-//go:nosplit
-func makeKernelScratchPTE(pa uintptr) uint64 {
-	return makeKernelPagePTE(pa)
-}
-
 // pteIsValid returns true if the PTE is present.
 //
 //go:nosplit
@@ -311,7 +295,6 @@ func walkPageTable(va uintptr) uintptr {
 const PTE_ADDR_MASK_2MB = 0x0000FFFFFFFE0000
 
 // DumpInstructionPageFault is a no-op on x86_64.
-// The RISC-V version walks Sv48 page tables for diagnostic output.
 func DumpInstructionPageFault(va uintptr) {
 }
 
@@ -342,16 +325,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 		flags |= PF_Execute
 	}
 
-	// Accessed: bit 5
-	if pte&(1<<5) != 0 {
-		flags |= PF_Accessed
-	}
-
-	// Dirty: bit 6
-	if pte&(1<<6) != 0 {
-		flags |= PF_Dirty
-	}
-
 	// Device: PCD bit 4 (Page Cache Disable) indicates uncacheable
 	if pte&(1<<4) != 0 {
 		flags |= PF_Device
@@ -363,42 +336,6 @@ func platformPTEToFlags(pte uint64) PTEFlags {
 	}
 
 	return flags
-}
-
-// platformFlagsToUserPTE converts arch-neutral PTEFlags to a native x86_64
-// leaf PTE for userspace pages.
-//
-//go:nosplit
-func platformFlagsToUserPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | X86_PTE_PRESENT | X86_PTE_USER
-
-	if flags.Has(PF_Write) {
-		pte |= X86_PTE_RW
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= X86_PTE_NX
-	}
-
-	return pte
-}
-
-// platformFlagsToKernelPTE converts arch-neutral PTEFlags to a native x86_64
-// leaf PTE for kernel pages.
-//
-//go:nosplit
-func platformFlagsToKernelPTE(pa uintptr, flags PTEFlags) uint64 {
-	pte := uint64(pa) | X86_PTE_PRESENT
-
-	if flags.Has(PF_Write) {
-		pte |= X86_PTE_RW
-	}
-
-	if !flags.Has(PF_Execute) {
-		pte |= X86_PTE_NX
-	}
-
-	return pte
 }
 
 // platformReadPTEAt walks the x86_64 page table for va and returns the leaf PTE.
@@ -498,59 +435,12 @@ func platformWritePTEAt(va uintptr, newPTE uint64) bool {
 	return true
 }
 
-// platformClearAccessed clears the Accessed bit (bit 5) on the PTE for va.
-// Returns whether the flag was set before clearing.
-//
-//go:nosplit
-func platformClearAccessed(va uintptr) (wasAccessed bool) {
-	pte, level, ok := platformReadPTEAt(va)
-	if !ok || level != 3 {
-		return false
-	}
-
-	wasAccessed = pte&(1<<5) != 0
-	if wasAccessed {
-		newPTE := pte &^ (1 << 5)
-		platformWritePTEAt(va, newPTE)
-		// INVLPG to ensure TLB picks up the change
-		tlbiVAE1IS(va)
-	}
-	return wasAccessed
-}
-
-// platformClearDirty clears the Dirty bit (bit 6) on the PTE for va.
-// Returns whether the flag was set before clearing.
-//
-//go:nosplit
-func platformClearDirty(va uintptr) (wasDirty bool) {
-	pte, level, ok := platformReadPTEAt(va)
-	if !ok || level != 3 {
-		return false
-	}
-
-	wasDirty = pte&(1<<6) != 0
-	if wasDirty {
-		newPTE := pte &^ (1 << 6)
-		platformWritePTEAt(va, newPTE)
-		tlbiVAE1IS(va)
-	}
-	return wasDirty
-}
-
 // platformFlushTLBPage invalidates TLB entries for a single VA.
 // x86_64: INVLPG instruction (via tlbiVAE1ISAsm which does INVLPG).
 //
 //go:nosplit
 func platformFlushTLBPage(va uintptr) {
 	tlbiVAE1IS(va)
-}
-
-// platformFlushTLBASID invalidates all TLB entries for a given ASID.
-// x86_64: No per-ASID invalidation — reload CR3 (full TLB flush).
-//
-//go:nosplit
-func platformFlushTLBASID(asid uint16) {
-	TlbiASIDE1IS(asid)
 }
 
 // platformUserL0MaxEntry returns how many L0 (PML4) entries are userspace.

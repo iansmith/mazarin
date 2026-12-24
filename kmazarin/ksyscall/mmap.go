@@ -16,9 +16,13 @@ import (
 // Per-process bump pointers and span groups live in proc.Shepherd (proc package),
 // accessed via proc.CurrentShepherd(). Physical memory is only used when pages
 // are actually faulted in.
-const (
-	userMmapEnd = 0x0000700000000000 // 112TB - plenty of VA space
-)
+// The bump region's bounds are kmem.UserMmapStart and kmem.UserMmapEnd.
+
+// ipcDataVAStart is the starting VA for cross-shepherd IPC allocations (data
+// pages mapped into a target shepherd by the kernel for IPC, mmap page fill,
+// mailbox, shared pages, etc.). It is separate from the mmap bump region so
+// that the two allocators cannot hand out the same VA.
+const ipcDataVAStart = 0x0000500000000000
 
 // Userspace framebuffer mapping constants.
 // The framebuffer is mapped at a fixed VA for all shepherds to allow UI rendering.
@@ -90,7 +94,7 @@ func SyscallMmap(addr, length, prot, flags, fd, offset uint64) int64 {
 	// Handle MAP_FIXED: must return the exact address or fail
 	// MAP_FIXED can overwrite existing mappings (dangerous but that's the semantics)
 	if isMapFixed && addr != 0 {
-		if isUserspace && addr >= userMmapStart && addr+alignedLength <= userMmapEnd {
+		if isUserspace && addr >= kmem.UserMmapStart && addr+alignedLength <= kmem.UserMmapEnd {
 			// Check if this MAP_FIXED overlaps any file mapping
 			checkMapFixedFileOverlap(addr, alignedLength)
 			// Real Linux MAP_FIXED semantics: atomically replace any existing mapping.
@@ -122,7 +126,7 @@ func SyscallMmap(addr, length, prot, flags, fd, offset uint64) int64 {
 		}
 	} else if isUserspace && addr < 0x0000800000000000 {
 		// Userspace request without MAP_FIXED
-		if addr != 0 && addr >= userMmapStart && addr+alignedLength <= userMmapEnd {
+		if addr != 0 && addr >= kmem.UserMmapStart && addr+alignedLength <= kmem.UserMmapEnd {
 			// Try to honor the hint if it doesn't overlap existing spans
 			result = tryReserveHint(addr, alignedLength)
 			if result == 0 {
@@ -293,11 +297,11 @@ func mmapENOMEM(path byte, addr, length uint64) {
 func GetUserMmapAllocEnd() uint64 {
 	p := proc.CurrentShepherd()
 	if p == nil {
-		return userMmapStart
+		return kmem.UserMmapStart
 	}
 	v := atomic.LoadUint64(&p.BumpPointer)
 	if v == 0 {
-		return userMmapStart
+		return kmem.UserMmapStart
 	}
 	return v
 }
@@ -317,9 +321,9 @@ func userBumpAlloc(size uint64) uint64 {
 	for {
 		currentPtr := atomic.LoadUint64(&p.BumpPointer)
 
-		// Lazy initialization: first allocation starts at userMmapStart
+		// Lazy initialization: first allocation starts at kmem.UserMmapStart
 		if currentPtr == 0 {
-			atomic.CompareAndSwapUint64(&p.BumpPointer, 0, userMmapStart)
+			atomic.CompareAndSwapUint64(&p.BumpPointer, 0, kmem.UserMmapStart)
 			continue
 		}
 
@@ -331,7 +335,7 @@ func userBumpAlloc(size uint64) uint64 {
 		}
 
 		// Check for wrap-around AND exceeding end
-		if nextPtr < currentPtr || nextPtr > userMmapEnd {
+		if nextPtr < currentPtr || nextPtr > kmem.UserMmapEnd {
 			return 0 // Out of VA space
 		}
 
@@ -369,7 +373,7 @@ func bumpAllocForShepherd(p *proc.Shepherd, size uint64) uint64 {
 		nextPtr := currentPtr + aligned
 
 		// Check for wrap-around AND exceeding end
-		if nextPtr < currentPtr || nextPtr > userMmapEnd {
+		if nextPtr < currentPtr || nextPtr > kmem.UserMmapEnd {
 			return 0 // Out of VA space
 		}
 
