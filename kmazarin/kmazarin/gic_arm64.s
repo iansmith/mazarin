@@ -2,8 +2,8 @@
 #include "textflag.h"
 
 // GIC-400 (GICv2) register offsets
-// NOTE: Using PHYSICAL addresses because high-memory GIC mapping has issues
-// The GIC device driver (gicv2.go) also uses physical addresses for the same reason
+// These are low (TTBR0) addresses, unlike the driver's (gicv2.go). Only
+// EnableGIC uses them, and nothing calls it.
 #define GICD_BASE	0x08000000
 #define GICC_BASE	0x08010000
 
@@ -79,8 +79,8 @@ TEXT ·ReadCntfrqEl0(SB), NOSPLIT, $0-8
 
 // RearmTimerNow re-arms the virtual timer to fire after ~10ms
 TEXT ·RearmTimerNow(SB), NOSPLIT, $0
-	// CRITICAL: Disable timer FIRST to clear any pending state from Cardinal
-	// This matches Cardinal's timerInit() pattern: disable, set TVAL, enable
+	// Disable the timer first to clear any pending state left by firmware.
+	// Pattern: disable, set TVAL, enable.
 	MOVD	$0, R0
 	// MSR CNTV_CTL_EL0, X0
 	// CNTV_CTL_EL0 = S3_3_C14_C3_1 (op0=3, op1=3, CRn=14, CRm=3, op2=1)

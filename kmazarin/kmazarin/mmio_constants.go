@@ -2,7 +2,7 @@
 package main
 
 // MMIO device addresses (QEMU virt machine)
-// These are mapped to high memory by Cardinal before jumping to Kmazarin.
+// These are mapped to high memory by diplomat before jumping to Kmazarin.
 // Physical addresses are in the 0x08000000-0x10000000 range,
 // mapped to high memory (0xFFFFFFFF00000000 + physical).
 //
@@ -34,7 +34,6 @@ func IsHighMemory(addr uintptr) bool {
 }
 
 // IsLowMemory checks if an address is in the low-memory region (TTBR0).
-// After Cardinal unmapping, any low-memory access will fault.
 //
 //go:nosplit
 func IsLowMemory(addr uintptr) bool {

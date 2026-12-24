@@ -90,10 +90,10 @@ var (
 
 // TimerRearmTicks is the number of raw timer ticks for one kernel tick
 // (TickIntervalMs). Set by InitPreemptConfig() from timer frequency.
-// Exported for assembly access (used by preempt_arm64.s, preempt_riscv64.s).
+// Exported for assembly access (used by preempt_arm64.s).
 // Note: These defaults are never used at runtime — InitPreemptConfig()
 // is called before the timer is enabled (EnableTimerIRQ).
-var TimerRearmTicks uint64 = 40000 // Default: 4ms at 10MHz (RISC-V)
+var TimerRearmTicks uint64 = 40000 // Default: 4ms at 10MHz
 
 // ThreadPreemptTicks is the number of raw timer ticks before forcing a
 // thread preemption (PreemptIntervalMs). Set by InitPreemptConfig().

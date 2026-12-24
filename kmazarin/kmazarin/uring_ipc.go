@@ -28,9 +28,10 @@ const uringSendBlockDeadlineMs = 10
 // Multiple producers write via SysUringSend; a single consumer reads via
 // SysUringRecv. The kernel holds a per-ring spinlock for producer serialization.
 //
-// Ring pages are kernel-owned and mapped into the owning shepherd's address
-// space for the consumer to read directly. Producers write via the kernel
-// (SysUringSend copies the message from the sender's user VA into the ring).
+// Ring pages are kernel-owned and reached through kernel scratch mappings;
+// they are not mapped into any shepherd's address space. SysUringSend copies
+// a message from the sender's buffer into the ring, and SysUringRecv copies
+// it out into the receiver's buffer.
 
 // nextUringID is the monotonically incrementing uring ID counter.
 // 0 = invalid, assigned IDs start at 1.
@@ -45,7 +46,7 @@ var nextUringID uint64 = 1
 // free the ring pages between a producer's liveness check and its 128-byte
 // copy, scribbling IPC message bytes into a page already reallocated to
 // another shepherd's heap — the MAZ-15 corruption. BlockedTID/BlockedPtr and
-// the sender-blocking fields remain schedulerLock-protected (unchanged).
+// the sender-blocking fields are schedulerLock-protected.
 type UringIPCSlot struct {
 	KVA              [ipc.UringIPCPagesNeeded]uintptr // kernel VAs for the 3 ring pages (StateLock)
 	PA               [ipc.UringIPCPagesNeeded]uintptr // physical addresses for cleanup (StateLock)
@@ -68,7 +69,7 @@ type UringConnection struct {
 	TargetSID     int16 // whose ring the caller can send to
 	TargetRingIdx uint8 // which ring on the target (0, 1, or 2)
 	RefCount      int32
-	TargetRingKVA uintptr // KVA of target's ring page 0 (for fast send path)
+	TargetRingKVA uintptr // KVA of target's ring page 0; written, never read
 }
 
 const maxUringConnections = 128
@@ -99,7 +100,7 @@ func init() {
 // ============================================================================
 
 // AllocUringIPCRing allocates 3 pages for a shepherd's IPC ring and
-// maps them into both kernel scratch space and the shepherd's address space.
+// maps them into kernel scratch space only.
 // ringIdx selects which ring slot (0 = default, 1-2 = additional).
 // Called from DoRunShepherdWork (heap-safe, on thread 0).
 func AllocUringIPCRing(shepherd *proc.Shepherd, ringIdx int) bool {
@@ -276,9 +277,9 @@ func DoUringConnectWork(req *UringConnectWorkRequest) int64 {
 // ============================================================================
 
 // ringSlotKVA returns the kernel VA of slot[index] in the ring.
-// The ring layout is: 128-byte header at page 0 offset 0, then slots starting
-// at offset 128. Slots 0-31 are on page 0 (offsets 0x80-0x1000),
-// slots 32-63 span pages 1-2.
+// The ring layout is: 128-byte header at page 0 offset 0, then 64 slots of
+// 128 bytes starting at offset 128. Slots 0-30 are on page 0, slots 31-62 on
+// page 1 and slot 63 on page 2.
 //
 //go:nosplit
 func ringSlotKVA(slot *UringIPCSlot, index uint32) uintptr {
@@ -520,8 +521,9 @@ func wakeBlockedReceiverSchedLockHeld(slot *UringIPCSlot) *Thread {
 }
 
 // wakeBlockedSenderSchedLockHeld wakes a sender parked on slot's blocked-
-// sender hook (Scenario B drain-wake). REQUIRES schedulerLock held.
-// Returns the woken thread's context pointer (0 if no sender was blocked).
+// sender hook, after a drain. REQUIRES schedulerLock held.
+// Returns the woken thread's context pointer, or 0 if no sender was blocked or
+// its wake was parked.
 //
 //go:nosplit
 func wakeBlockedSenderSchedLockHeld(slot *UringIPCSlot) uintptr {
@@ -564,14 +566,10 @@ func KernelWriteToRing(targetSID int16, msg *ipc.UringIPCMsg) (int64, uintptr) {
 var _ [unsafe.Sizeof(proc.NotificationEvent{})]byte = [unsafe.Sizeof(ipc.ProcessNotification{})]byte{}
 
 // KernelPublishProcessNotify delivers a process-lifecycle event from the
-// kernel to a target shepherd's default uring ring (MAZ-71). Used to wake
-// wait4 / raise SIGCHLD / handle Pdeathsig in the linux shepherd; future
-// callers may target other shepherds (e.g. a debug-monitor).
+// kernel to a target shepherd's default uring ring (MAZ-71).
 //
-// Returns silently if targetSID is unknown — the caller (typically the
-// scheduler under schedulerLock) cannot do anything useful with the error,
-// and dropping is safer than panicking inside the critical section. The
-// scheduling-aware caller in MAZ-77 will log via klog when it cares.
+// Returns (0, 0) if targetSID is unknown. It takes schedulerLock (through
+// KernelWriteToRing), so the caller must not hold it.
 //
 // Direct memcpy of the proc event into the wire payload relies on the
 // compile-time layout assertion above.
@@ -691,7 +689,7 @@ func BlockForUringRecv(shepherdIdx int, ringIdx int, bufPtr uint64) uintptr {
 	if shepherdIdx >= 0 && shepherdIdx < proc.MaxLiveShepherds && ringIdx >= 0 && ringIdx < ipc.MaxRingsPerShepherd {
 		prev := (*Thread)(unsafe.Pointer(uringIPCSlots[shepherdIdx][ringIdx].BlockedPtr))
 		if prev != nil && prev.State == ThreadBlockedUringRecv {
-			// No rewind, as before: prev's receive returns the EAGAIN it
+			// No rewind: prev's receive returns the EAGAIN it
 			// blocked with and its caller retries.
 			wakeOrPark(prev, WakeKindNoMutate) // MAZ-204
 		}
@@ -824,10 +822,10 @@ func CleanupUringIPCForShepherd(sid int16) {
 			slot.BlockedTID = -1
 			slot.BlockedPtr = 0
 		}
-		// Also wake any sender parked on this slot — receiver is gone, so
-		// the sender will get -ESRCH on its retry instead of waiting for a
-		// drain that will never come. Set deadline-expired so the rewind
-		// path skips re-blocking and surfaces the error directly.
+		// Also wake any sender parked on this slot: no drain will come.
+		// Setting deadline-expired makes the rewound call return EAGAIN
+		// instead of blocking again. A later send finds the ring dead or
+		// gone and gets ESRCH.
 		if slot.BlockedSenderTID >= 0 {
 			t := (*Thread)(unsafe.Pointer(slot.BlockedSenderPtr))
 			if t != nil && t.State == ThreadBlockedUringSend {
@@ -856,8 +854,8 @@ func CleanupUringIPCForShepherd(sid int16) {
 	}
 
 	// 3. Free connections FROM the dead shepherd (we can no longer Release them).
-	// Also free connections TO the dead shepherd (peers will Release later,
-	// but the connection is useless now — sends will fail with ESRCH).
+	// For connections TO the dead shepherd, only drop its ring's refcount.
+	// The connection stays InUse until the caller releases it.
 	for i := range uringConnections {
 		conn := &uringConnections[i]
 		if !conn.InUse {
@@ -886,9 +884,9 @@ func CleanupUringIPCForShepherd(sid int16) {
 			conn.TargetRingIdx = 0
 			conn.TargetRingKVA = 0
 		} else if conn.TargetSID == sid {
-			// Connection TO the dead shepherd. Mark it dead so sends fail.
-			// Don't free the connection — the caller owns it and will Release.
-			// But decrement our ring's refcount now.
+			// Connection TO the dead shepherd. It is not marked or freed here;
+			// the caller owns it and will Release it, which decrements the
+			// ring's refcount a second time.
 			ringIdx := conn.TargetRingIdx
 			if ringIdx < ipc.MaxRingsPerShepherd {
 				slot := &uringIPCSlots[sid][ringIdx]

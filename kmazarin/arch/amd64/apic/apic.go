@@ -239,9 +239,7 @@ func (a *APIC) initHardware() {
 	}
 }
 
-// DispatchIRQ is called from the x86_64 exception handler when an
-// external interrupt is received. It calls the registered handler
-// and sends EOI.
+// DispatchIRQ calls the registered handler and sends EOI. Nothing calls it.
 //
 //go:nosplit
 func (a *APIC) DispatchIRQ(vector uint32) {

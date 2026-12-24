@@ -516,16 +516,14 @@ rsp0_rotate_done:
 	MOVQ	AX, ·interruptedRIP(SB)
 
 	// MAZ-135/MAZ-136/MAZ-139 DoD#2: capture the interrupted thread's live kernel
-	// TLS-g BEFORE any handler overwrites [kmazarinFSBase-8] with the handler g0
-	// (syscall :403, timer :930, device :1023). For a kernel-mode exception this
-	// is the interrupted kernel goroutine's curg — even in the systemstack exit
-	// window where frame R14 is the stale g0. The kernel-mode branch of
-	// SaveContextFromFrame reads this instead of frame R14, so a preempted kernel
-	// thread resumes with a faithful dual-home g. We stash it into THIS level's
-	// per-frame extension slot (const_excFrameTLSGOff(SP); SP is still the lowered
-	// extension here) — it used to be a single global that a nested exception's
-	// entry would clobber between this capture and the read, so per-frame storage
-	// is the fix: each nesting level keeps its own. (User-mode exceptions also
+	// TLS-g BEFORE any handler overwrites [kmazarinFSBase-8] with the handler g0.
+	// For a kernel-mode exception this is the interrupted code's TLS g, which in
+	// the systemstack exit window is the goroutine while frame R14 is the stale
+	// g0. The kernel-mode branch of SaveContextFromFrame uses this slot only when
+	// gLooksValid accepts it (which passes g0 but not a heap goroutine g), and
+	// frame R14 otherwise. We stash it into THIS level's per-frame extension slot
+	// (const_excFrameTLSGOff(SP); SP is still the lowered extension here), so a
+	// nested exception cannot overwrite it. (User-mode exceptions also
 	// write this slot with an irrelevant value — unused; the user branch reads
 	// [savedExcFSBase-8]. Ring-0 read of mapped kernel memory.)
 	// Guard the zero-base window: during early Go runtime init (before
@@ -634,7 +632,7 @@ handle_syscall:
 	// halting on p==0 alone false-fires there (it did, on ARM64, right
 	// after the kernel jump). Only p==0 AND mcache0==0 is the real fault.
 	//
-	// Offsets g.m=48 / m.p=208 are disasm-pinned to Go 1.26.2 (same as the
+	// Offsets g.m=48 / m.p=208 are read from a Go 1.26.2 disassembly (same as the
 	// GMP diagnostic dump). DX = g0; AX/DX are dead (the dispatch reloads
 	// its args from the frame below). NOTE: does NOT cover the GC-STW
 	// mcache-mid-flush window where p!=0 — that is MAZ-140. amd64 reaches
@@ -662,13 +660,13 @@ syscall_mpok:
 
 syscall_skip_g_setup:
 	// Save ELR (RIP) and SPSR (RFLAGS) for clone
-	MOVQ	128(BP), R13		// RIP from frame (callee-saved scratch)
+	MOVQ	128(BP), R13		// RIP from frame
 	GO_CALL_1_0(·SetSyscallELR, R13)
 
 	MOVQ	144(BP), R13		// RFLAGS from frame
 	GO_CALL_1_0(·SetSyscallSPSR, R13)
 
-	// Save callee-saved registers for clone on AMD64.
+	// Save the registers clone needs on AMD64.
 	// Standard Go runtime's clone keeps mp(R13), gp(R9), fn(R12) in registers
 	// instead of storing on child stack (like ARM64 does).
 	MOVQ	88(BP), R13		// R12 (fn) from frame
@@ -724,11 +722,11 @@ no_sigreturn:
 syscall_fsbase_unchanged:
 	// Check if context switch needed
 	GO_CALL_0_1(·GetSyscallSwitchTarget)
-	// AX = switch target (0 or -1 = no switch)
+	// AX = switch target (0 = no switch)
 	CMPQ	AX, $0
 	JLE	syscall_no_switch
 
-	MOVQ	AX, R12			// save target in callee-saved R12
+	MOVQ	AX, R12			// save target in R12
 
 	// Context switch: DoContextSwitch(framePtr, targetPtr) uintptr
 	MOVQ	BP, DI			// frame pointer = GPR frame base (anchored)
@@ -776,7 +774,7 @@ handle_page_fault:
 pf_skip_fsbase_setup:
 
 	// Read CR2 for fault address
-	MOVQ	CR2, R13		// save in callee-saved R13
+	MOVQ	CR2, R13		// save in R13
 
 	GO_CALL_1_1(·HandlePageFaultAsm, R13)
 
@@ -841,7 +839,7 @@ pf_skip_fsbase_setup:
 	MOVB	$'T', AX; OUTB
 	MOVB	$'K', AX; OUTB
 	MOVB	$'=', AX; OUTB
-	MOVQ	152(BP), R12		// faulting RSP (callee-saved)
+	MOVQ	152(BP), R12		// faulting RSP
 	MOVQ	0(R12), R15; CALL pf_print_hex16(SB)
 	MOVW	$0x3F8, DX; MOVB $' ', AX; OUTB
 	MOVQ	8(R12), R15; CALL pf_print_hex16(SB)
@@ -888,7 +886,8 @@ pf_restore_xmm_return:
 
 try_user_pf_handler:
 	// Not handled by kernel — try userspace handler
-	// R13 still has fault address (callee-saved, preserved across GO_CALL)
+	// R13 is still taken to hold the fault address. Go does not promise to
+	// preserve it across HandlePageFaultAsm; this relies on the compiled code.
 	// Compute isPermFault from page fault error code: bit 0 (P) set → protection fault
 	// (page present but wrong permissions), not a missing-page translation fault.
 	MOVQ	120(BP), R12   // error code from exception frame
@@ -903,7 +902,7 @@ try_user_pf_handler:
 	CMPQ	AX, $0
 	JLE	pf_restore_xmm_return	// no switch needed, return normally
 
-	MOVQ	AX, R12			// save target in callee-saved R12
+	MOVQ	AX, R12			// save target in R12
 
 	// Context switch: DoContextSwitch(framePtr, targetPtr) uintptr
 	MOVQ	BP, DI			// frame pointer = GPR frame base (anchored)
@@ -1109,7 +1108,7 @@ pf_cs2:	OUTB
 	MOVB	$'T', AX; OUTB
 	MOVB	$'K', AX; OUTB
 	MOVB	$'=', AX; OUTB
-	MOVQ	152(BP), R12		// R12 = faulting RSP (callee-saved)
+	MOVQ	152(BP), R12		// R12 = faulting RSP
 	MOVQ	0(R12), R15
 	CALL	pf_print_hex16(SB)
 	MOVW	$0x3F8, DX
@@ -1231,7 +1230,7 @@ pf_cs2:	OUTB
 	// fault (`test %al,(%rsi)` with RSI=0 in mallocgcSmallNoscan): m.p == 0
 	// with runtime.mcache0 already cleared by procresize, vs m.p != 0 with
 	// a nil p.mcache. Field offsets g.m=48, m.p=208, p.mcache=56 are
-	// disasm-verified against THIS pinned toolchain's (Go 1.26.2)
+	// read from a Go 1.26.2 disassembly of
 	// mallocgcSmallNoscan — diagnostics-only, do not build logic on them.
 	// Walked only when the frame's g is the kernel g0, so every load stays
 	// inside known-mapped kernel data. Values are read at dump time, i.e.
@@ -1328,7 +1327,7 @@ pf_user_fault:
 	MOVQ	DX, -8(AX)
 	MOVQ	DX, R14
 
-	// Save exception frame pointer and extract fault info into callee-saved regs.
+	// Extract fault info into R13, R12 and BX.
 	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
 	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
 	MOVQ	$14, R13		// excInfo = vector 14 (page fault)
@@ -1339,6 +1338,8 @@ pf_user_fault:
 	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
 	// SP/LR/register values from ThreadContext, causing the Go runtime's
 	// stack traceback to read garbage and throw "unknown caller pc".
+	// Go preserves none of R13, R12 or BX across this call. As compiled it
+	// overwrites BX, so the handler receives a wrong faultPC.
 	GO_CALL_1_0(·SaveContextFromFrame, BP)
 
 	// Call HandleUnhandledExceptionAsm(vector=14, CR2, RIP)
@@ -1378,7 +1379,7 @@ handle_timer_irq:
 	MOVQ	152(BP), R11		// spEl0 (RSP from frame)
 	GO_CALL_4_0(·TimerIRQHandler, R8, R9, R10, R11)
 
-	// Process deadline-based wakeups (matching ARM64/RISC-V timer handlers).
+	// Process deadline-based wakeups (as ARM64 does).
 	// Without this, deadline-based goroutine wakeups (nanosleep, timers)
 	// never fire, stalling the scheduler and blocking sysmon.
 	GO_CALL_0_0(·ProcessDeadlinesTopHalf)
@@ -1413,7 +1414,7 @@ handle_timer_irq:
 timer_preempt_allowed:
 timer_preempt_check:
 
-	// Check NeedsThreadPreempt flag (matching ARM64 pattern at exceptions_arm64.s:985).
+	// Check NeedsThreadPreempt flag.
 	// TimerIRQHandler sets this flag (via timerIRQHandlerInternal) when the
 	// current thread's preemption deadline has expired. Without this guard,
 	// every timer tick would unconditionally preempt — causing a hot bounce
@@ -1422,11 +1423,6 @@ timer_preempt_check:
 	TESTL	AX, AX
 	JZ	irq_exception_return
 
-	// NOTE: m.locks check removed for userspace thread preemption.
-	// Each shepherd runs in its own address space with isolated Go runtime state.
-	// Context-switching freezes and restores the full CPU state atomically —
-	// the shepherd resumes exactly where it was interrupted, locks intact.
-	// Ring 0 (kernel) preemption was already filtered out above.
 	// Clear NeedsThreadPreempt flag
 	MOVL	$0, mazzy∕kmazarin∕kirq·NeedsThreadPreempt(SB)
 
@@ -1438,7 +1434,7 @@ timer_preempt_check:
 	TESTQ	R12, R12
 	JZ	irq_exception_return
 
-	// Increment context switch counter (matches ARM64 exceptions_arm64.s:1549)
+	// Increment context switch counter
 	LEAQ	·timerCtxSwitchCount(SB), AX
 	INCQ	(AX)
 
@@ -1459,7 +1455,7 @@ handle_device_irq:
 	MOVQ	DX, R14			// Set R14 to kernel g for ABIInternal calls
 
 	// Store IOAPIC input number (vector - 32) in topHalfIRQNum.
-	// This matches the convention used by ARM64 (GIC SPI) and RISC-V (PLIC source):
+	// ARM64 does the same with its GIC interrupt ID:
 	// Go code sees the same IRQ number that devices registered with.
 	MOVQ	SI, AX
 	SUBQ	$32, AX
@@ -1778,14 +1774,13 @@ fripF:	OUTB
 	MOVQ	DX, -8(AX)
 	MOVQ	DX, R14
 
-	// Save exception frame pointer and extract fault info into callee-saved regs.
+	// Extract fault info into R13, R12 and BX.
 	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
 	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
 	// MAZ-139 DoD#2: source the vector from THIS level's per-frame slot (not the
 	// global currentVector, which a nested exception in the handler clobbers before
 	// this read). vectorFromFrame reads the slot stashed at dispatch; g0 is set up
-	// above, so the GO_CALL is safe. R13/R12/RBX are callee-saved across the
-	// SaveContextFromFrame call below.
+	// above, so the GO_CALL is safe.
 	GO_CALL_1_1(·vectorFromFrame, BP)	// AX = this level's vector (per-frame)
 	MOVQ	AX, R13			// excInfo = vector number
 	MOVQ	$0, R12			// faultAddr = 0 (no CR2 relevant for non-PF)
@@ -1794,6 +1789,8 @@ fripF:	OUTB
 	// CRITICAL: Save the full exception context to ThreadContext BEFORE calling
 	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
 	// register values from ThreadContext.
+	// Go preserves none of R13, R12 or BX across this call. As compiled it
+	// overwrites BX, so the handler receives a wrong faultPC.
 	GO_CALL_1_0(·SaveContextFromFrame, BP)
 
 	// Call HandleUnhandledExceptionAsm(vector, 0, RIP)
@@ -2043,7 +2040,7 @@ eret_if_ok:
 	MOVB	$'=', AX; OUTB
 	// Print RIP (16(SP) because we pushed AX and DX)
 	MOVQ	16(SP), AX
-	// Print 8 hex nibbles (top 32 bits)
+	// Print 8 hex nibbles (the low 32 bits)
 	MOVQ	AX, R11
 	SHRQ	$28, AX; ANDQ $0xF, AX; ADDQ $'0', AX; CMPB AX, $('9'+1); JB er0; ADDQ $('A'-'0'-10), AX
 er0:	MOVW $0x3F8, DX; OUTB
@@ -2276,18 +2273,15 @@ mlock_restore_done:
 	RDMSR				// EAX=low32, EDX=high32
 	SHLQ	$32, DX
 	ORQ	DX, AX			// RAX = FS_BASE
-	FLD(R12, ThreadContext_TLSG, DX)	// DX = saved TLS-g (ctx.TLSG, the faithful dual-home restore)
+	FLD(R12, ThreadContext_TLSG, DX)	// DX = saved TLS-g (ctx.TLSG)
 	TESTQ	DX, DX
 	JZ	skip_fsbase_and_tls	// g==0 → skip TLS write (user TLS page may not be faulted in yet),
 					// matching YieldToReadyThread (CodeRabbit, PR #70)
 	MOVQ	DX, -8(AX)		// Write saved TLS-g to TLS slot
 skip_fsbase_and_tls:
 
-	// Use the context's RSP to build the IRETQ frame
-	// We need a scratch stack. Use exception stack from PerCPU.
-	// For now, just build on current stack after adjusting.
-
-	// Clear the frame and build fresh IRETQ frame
+	// Load the IRETQ frame values from the context. The frame itself is
+	// built below, on the current stack.
 	FLD(R12, ThreadContext_RSP, AX)		// new RSP
 	FLD(R12, ThreadContext_RFLAGS, BX)	// new RFLAGS
 	// Force IF=1 in RFLAGS for threads restored after boot.
@@ -3011,8 +3005,7 @@ syscall_build_frame:
 // MAZ-139 DoD#3 — audited NOT clobber-prone, so these stay single globals (no
 // per-frame slot needed). Every one is written AND read entirely within the
 // straight-line syscallEntry window above (·syscallEntry .. JMP common_exception_entry):
-// RCX w:2893/r:2965, R11 w:2894/r:2962,2970, RSP w:2909/r:2948,2961, CS/SS
-// w:2951-2956/r:2960,2964. That window runs with interrupts masked by the SYSCALL
+// That window runs with interrupts masked by the SYSCALL
 // FMASK MSR (IF=0) and contains NO GO_CALL and no faulting memory access (only
 // register/global MOVs, compares, and stack PUSHes to the mapped exception stack)
 // — so no exception can NEST between a write and its read. The scratch values are

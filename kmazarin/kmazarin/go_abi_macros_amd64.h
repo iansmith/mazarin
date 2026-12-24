@@ -12,7 +12,8 @@
 //   Return value (if M=1) is in AX after the macro completes.
 //
 // IMPORTANT: These macros clobber AX, CX, DX, DI, SI, R8-R11 (caller-saved).
-// Preserve any needed values in callee-saved registers (BX, BP, R12-R15) first.
+// A value left in BX, R12, R13 or R15 across a call survives only if the
+// callee's compiled code happens not to use it.
 // The macros also temporarily modify SP (restored before return).
 
 // GO_CALL_0_0(fn) - 0 args, 0 returns

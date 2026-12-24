@@ -5,7 +5,6 @@ import (
 )
 
 // Forward declarations for functions provided via go:linkname or assembly.
-// These are excluded during test builds and replaced by stubs.
 
 // getPreemptOffsets accesses runtime.GetPreemptOffsets via linkname.
 // This function is provided by the runtime overlay (runtime-patches/preempt.go)

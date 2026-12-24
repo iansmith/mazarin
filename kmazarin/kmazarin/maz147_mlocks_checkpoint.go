@@ -80,16 +80,7 @@ func g0MLocksPtr() *int32 {
 	if g0 == 0 {
 		return nil
 	}
-	gmOff := kirq.PreemptGMOffset
-	mlOff := kirq.PreemptMLocksOffset
-	if gmOff == 0 || mlOff == 0 {
-		return nil // offsets not initialised yet (both are set as a unit; bail if either is unset)
-	}
-	m := *(*uintptr)(unsafe.Pointer(uintptr(g0) + gmOff))
-	if m == 0 {
-		return nil
-	}
-	return (*int32)(unsafe.Pointer(m + mlOff))
+	return kirq.MLocksPtr(uintptr(g0))
 }
 
 // mlockCheckpointSave is called in doContextSwitchImpl when g0 is being switched
@@ -97,7 +88,7 @@ func g0MLocksPtr() *int32 {
 // context is g0 carrying m.locks>0, stash the count + its address and present 0 on
 // m0 for the foreign window. The matching re-arm happens at the per-arch asm resume
 // chokepoint (see file header). Arch-neutral: GetGRegister() returns the g-register
-// (amd64 R14 / arm64 X28) and g0MLocksPtr uses the shared kirq offsets.
+// (amd64 R14 / arm64 X28) and g0MLocksPtr uses kirq.MLocksPtr.
 //
 //go:nosplit
 func mlockCheckpointSave(outgoing *Thread) {

@@ -1,31 +1,29 @@
 package asm
 
-// MmioRead8 is implemented in mmio_arm64.s
-// Reads an 8-bit value from MMIO using volatile memory access
+// The functions declared without a body here are implemented in mmio_arm64.s
+// and mmio_amd64.s.
+
+// MmioRead8 reads an 8-bit value from MMIO using volatile memory access
 //
 //go:nosplit
 func MmioRead8(addr uintptr) byte
 
-// MmioRead16 is implemented in mmio_arm64.s
-// Reads a 16-bit value from MMIO using volatile memory access
+// MmioRead16 reads a 16-bit value from MMIO using volatile memory access
 //
 //go:nosplit
 func MmioRead16(addr uintptr) uint16
 
-// MmioRead32 is implemented in mmio_arm64.s
-// Reads a 32-bit value from MMIO using volatile memory access
+// MmioRead32 reads a 32-bit value from MMIO using volatile memory access
 //
 //go:nosplit
 func MmioRead32(addr uintptr) uint32
 
-// MmioWrite8 is implemented in mmio_arm64.s
-// Writes an 8-bit value to MMIO using volatile memory access
+// MmioWrite8 writes an 8-bit value to MMIO using volatile memory access
 //
 //go:nosplit
 func MmioWrite8(addr uintptr, val byte)
 
-// MmioWrite32 is implemented in mmio_arm64.s
-// Writes a 32-bit value to MMIO using volatile memory access
+// MmioWrite32 writes a 32-bit value to MMIO using volatile memory access
 //
 //go:nosplit
 func MmioWrite32(addr uintptr, val uint32)
@@ -44,46 +42,42 @@ func MmioWrite(addr uintptr, val uint32) {
 	MmioWrite32(addr, val)
 }
 
-// MmioWrite16 is implemented in mmio_arm64.s
-// Writes a 16-bit value to MMIO using volatile memory access
+// MmioWrite16 writes a 16-bit value to MMIO using volatile memory access
 //
 //go:nosplit
 func MmioWrite16(addr uintptr, val uint16)
 
-// Dsb is implemented in mmio_arm64.s
-// Data Synchronization Barrier - ensures all memory accesses complete
+// Dsb is a Data Synchronization Barrier: it ensures all memory accesses complete
 //
 //go:nosplit
 func Dsb()
 
-// DmaWmb is implemented in mmio_arm64.s
-// DMA write memory barrier - ensures stores are visible to DMA devices
+// DmaWmb is a DMA write memory barrier: it ensures stores are visible to DMA devices
 // This is equivalent to Linux's dma_wmb() - DMB OSHST on ARM64
 //
 //go:nosplit
 func DmaWmb()
 
-// DmaRmb is implemented in mmio_arm64.s
-// DMA read memory barrier - ensures device writes are visible to CPU
+// DmaRmb is a DMA read memory barrier: it ensures device writes are visible to CPU
 // This is equivalent to Linux's dma_rmb() - DMB OSH on ARM64
 //
 //go:nosplit
 func DmaRmb()
 
-// CleanDCacheRange is implemented in mmio_arm64.s
-// Clean (write back) data cache for address range - required before DMA read
+// CleanDCacheRange cleans (writes back) the data cache for an address range.
+// Required before a device reads it by DMA.
 //
 // Operates on every 64-byte cache line intersecting [start, start+size); the
-// range need not be line-aligned. No-op on x86_64 (cache-coherent DMA).
+// range need not be line-aligned. On x86_64 it only fences (MFENCE).
 //
 //go:nosplit
 func CleanDCacheRange(start uintptr, size uintptr)
 
-// InvalidateDCacheRange is implemented in mmio_arm64.s
-// Invalidate (discard) data cache for address range - required after DMA write
+// InvalidateDCacheRange invalidates (discards) the data cache for an address
+// range. Required after a device writes it by DMA.
 //
 // Operates on every 64-byte cache line intersecting [start, start+size); the
-// range need not be line-aligned. No-op on x86_64 (cache-coherent DMA).
+// range need not be line-aligned. On x86_64 it only fences (MFENCE).
 //
 // CALLER CONTRACT: invalidation discards WHOLE lines, so a range whose start
 // or end is not 64-aligned also discards whatever else shares those head/tail

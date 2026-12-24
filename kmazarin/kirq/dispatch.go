@@ -66,8 +66,8 @@ func UnregisterHandler(irq uint32) {
 	}
 }
 
-// DispatchIRQ is called from assembly IRQ exception handler
-// Dispatches to the appropriate IRQ handler based on interrupt number
+// DispatchIRQ runs the handler registered for the interrupt number. Its only
+// caller is irqDispatchInternal, which no assembly reaches.
 // Returns preemption info if the handler wants to preempt
 //
 //go:nosplit

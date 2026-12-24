@@ -2,6 +2,5 @@
 
 package main
 
-// initCOM1Uart is a no-op on ARM64 and RISC-V.
-// These platforms discover UART from the device tree.
+// initCOM1Uart is a no-op on ARM64, which discovers its UART from the device tree.
 func initCOM1Uart() {}

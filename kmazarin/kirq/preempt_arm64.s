@@ -24,9 +24,9 @@ TEXT ·TimerIRQHandlerAsm(SB), NOSPLIT|NOFRAME, $0
 	// ========================================================================
 	// This ensures we get the next tick even if we abort early.
 	// Use absolute timer (CNTV_CVAL_EL0) for precision.
-	// TimerRearmTicks is computed by InitPreemptThresholds() from TickIntervalMs.
+	// TimerRearmTicks is computed by InitPreemptConfig() from TickIntervalMs.
 
-	// Load pre-computed tick count (set by Go InitPreemptThresholds)
+	// Load pre-computed tick count (set by Go InitPreemptConfig)
 	MOVD	·TimerRearmTicks(SB), R0
 	// Read current counter: MRS X1, CNTVCT_EL0
 	WORD	$0xD53BE041

@@ -108,7 +108,6 @@ const (
 )
 
 // Memory layout constants come from runtime configuration (auxv).
-// NO hardcoded addresses - everything is derived at runtime from Cardinal.
 
 // Globals set during initialization
 // All globals use lazy initialization to avoid relocation issues.
@@ -117,7 +116,7 @@ const (
 var (
 	pagingInitialized bool
 	ttbr1L0PA         uintptr // Physical address of TTBR1 L0 table (lazy init)
-	ttbr0L0PA         uintptr // Physical address of TTBR0 L0 table (Cardinal's original)
+	ttbr0L0PA         uintptr // Physical address of TTBR0 L0 table (the boot tables)
 	pfSuccessCount    uint64  // Successful page fault handling counter
 	pfLastFaultAddr   uintptr // Last faulting address (to detect repeated faults)
 	pfRepeatCount     uint64  // Counter for repeated faults at same page
@@ -171,7 +170,7 @@ func ReadCurrentL0PA() uint64 {
 }
 
 // CreateProcessPageTable allocates a fresh L0 page table for a userspace process.
-// This creates a completely clean address space, separate from Cardinal's TTBR0.
+// This creates a completely clean address space, separate from the boot TTBR0 tables.
 // Returns the physical address of the new L0 table.
 //
 //go:nosplit
@@ -243,8 +242,8 @@ func SwitchTTBR0WithASID(l0PA uintptr, asid uint16) {
 	isbSY()               // Instruction barrier for new translations
 }
 
-// paToVA converts a physical address to a virtual address using identity mapping.
-// Cardinal maps page tables with VA = PA + KernelVAOffset.
+// paToVA converts a physical address to its kernel linear-map address,
+// PA + KernelVAOffset.
 //
 //go:nosplit
 func paToVA(pa uintptr) uintptr {
@@ -293,9 +292,7 @@ func allocPTPage() uintptr {
 }
 
 // WalkPageTable translates a VA to PA by walking the page tables.
-// This works even for non-identity-mapped addresses.
-// CRITICAL: This is needed because the PT pool VAs are NOT identity-mapped!
-// They were mapped by cardinal to different PAs.
+// This works for VAs outside the kernel linear map too.
 // Exported for use by device drivers (VirtIO) to get actual physical addresses.
 //
 //go:nosplit
@@ -334,7 +331,7 @@ func HandlePageFault(faultAddr uintptr) bool {
 	heapStart := uintptr(constants.KernelHeapStart)
 	heapEnd := uintptr(constants.KernelHeapEnd)
 
-	// Check if fault is in stack regions (should be pre-mapped by Cardinal!)
+	// Check if fault is in stack regions (should be pre-mapped by diplomat)
 	g0StackBottom := uintptr(constants.KernelG0StackBottom)
 	g0StackTop := uintptr(constants.KernelG0StackTop)
 	excStackBottom := uintptr(constants.KernelExcStackBottom)
@@ -717,10 +714,6 @@ func mapPage(va, pa uintptr) bool {
 			return false
 		}
 
-		// CRITICAL FIX: Use walkPageTable instead of vaToPa!
-		// PT pool VAs are NOT identity-mapped. They map to different PAs
-		// that were allocated by cardinal. We must walk the page tables
-		// to find the actual PA.
 		l3PA := walkPageTable(l3VA)
 		if l3PA == 0 {
 			return false
@@ -1123,7 +1116,7 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 		l0PA = readCurrentL0PA()
 	}
 	if l0PA == 0 {
-		l0PA = ttbr0L0PA // Fallback to Cardinal's original page table
+		l0PA = ttbr0L0PA // Fallback to the boot TTBR0 table
 	}
 
 	// Get L0 table VA

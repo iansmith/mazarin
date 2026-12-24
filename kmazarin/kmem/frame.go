@@ -9,18 +9,14 @@ import (
 // Page size (4KB)
 const PageSize = 0x1000
 
-// KmazarinTotalLimit is the 64MB limit for kmazarin kernel memory.
-// This includes: static regions (code/data/bss) + TTBR1 region + PT pool + heap frames.
+// KmazarinTotalLimit is not referenced; nothing enforces it.
 const KmazarinTotalLimit = 64 * 1024 * 1024 // 64 MB
 
 // Frame pool boundaries are retrieved from runtime configuration (auxv).
-// NO hardcoded addresses - everything comes from Cardinal at runtime.
 //
-// NOTE: The frame allocator now uses the unified page pool (unified_pool.go).
-// The old separate kernel/user pools are deprecated.
+// NOTE: The frame allocator uses the unified page pool (unified_pool.go).
 
 // Auxv-backed config values, set by archauxv() during runtime init.
-// These replace the old getStartupConfigValue() which read from StartupParams.
 
 //go:linkname kmazarinTTBR1L0Phys runtime.kmazarinTTBR1L0Phys
 var kmazarinTTBR1L0Phys uintptr

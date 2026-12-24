@@ -1,17 +1,9 @@
-// layout.go - Memory Layout Constants for Cardinal/Kmazarin
+// layout.go - Memory Layout Constants
 //
-// SINGLE SOURCE OF TRUTH for all memory layout configuration.
-//
-// These constants define the physical memory layout for the Cardinal bootloader
-// and Kmazarin kernel on QEMU's virt machine (ARM64).
-//
-// CRITICAL: These values must match across:
-//   - Cardinal bootloader (this file)
-//   - Kmazarin kernel build (via tools/kmazarin-entry.sh)
-//   - Assembly boot code (via main.Linker* symbols)
-//   - Post-build patching (via compute-linker-values.go)
-//
-// To change the memory layout, modify ONLY this file.
+// The ARM64 physical layout inherited from the Cardinal bootloader, which
+// diplomat replaced. KmazarinLoadAddr is still computed from these constants
+// and must equal KMAZARIN_LOAD_ADDR in Taskfile.yml (checked by
+// print-kmazarin-addr).
 
 package constants
 

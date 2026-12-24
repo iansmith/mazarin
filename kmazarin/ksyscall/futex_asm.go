@@ -19,9 +19,8 @@ func ThreadBlockFutex(futexAddr uint64, expectedVal uint32, deadline uint64) (ui
 //go:linkname ThreadWakeFutexWithSwitch main.ThreadWakeFutexWithSwitch
 func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 
-// SetSyscallSwitchTarget links to kmazarin's main package (kmazarin/golang/kmazarin/threads.go)
-// Note: "main" refers to kmazarin's main package, not cardinal's, since this is part of the kmazarin binary
-// target is a uintptr (thread node pointer, 0 = no switch)
+// SetSyscallSwitchTarget links to kmazarin's main package.
+// target is a ThreadContext pointer, 0 = no switch.
 //
 //go:linkname SetSyscallSwitchTarget main.SetSyscallSwitchTarget
 func SetSyscallSwitchTarget(target uintptr)
@@ -30,5 +29,5 @@ func SetSyscallSwitchTarget(target uintptr)
 func ThreadFindReady() uintptr
 
 // SyscallFutex is the exported entry point called via function pointer from dispatch.go
-// Implemented as an assembly stub in abi_stubs_arm64.s that tail-calls syscallFutexInternal
+// Implemented as an assembly stub in abi_stubs_<arch>.s that tail-calls syscallFutexInternal
 func SyscallFutex(uaddr, op, val, timeout, uaddr2, val3 uint64) int64

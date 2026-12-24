@@ -1,7 +1,7 @@
 // shared/constants/auxv.go - Shared AT_* constants for diplomat and kmazarin
 //
 // These constants define custom auxv entries passed from the bootloader
-// (cardinal or diplomat) to kmazarin via the argc/argv/envp/auxv stack layout.
+// (diplomat) to kmazarin via the argc/argv/envp/auxv stack layout.
 //
 // Standard Linux AT_* values (0-50 range) are defined by the kernel.
 // Custom AT_* values use the 0x1000+ range to avoid conflicts.
@@ -16,7 +16,7 @@ const (
 	AT_SECURE = 23
 	AT_RANDOM = 25
 
-	// Cardinal/diplomat boot information passed via auxv
+	// Boot information passed by diplomat via auxv
 	AT_DTB_PHYS         = 0x1000 // Physical address of DTB
 	AT_DTB_SIZE         = 0x1001 // Size of DTB in bytes
 	AT_KMAZARIN_PHYS    = 0x1002 // Physical base address of kmazarin binary

@@ -188,7 +188,7 @@ func SyscallUringRecv(arg0, arg1, _, _, _, _ uint64) int64 {
 	shepherdIdx := int(sid)
 
 	// Try to drain immediately. On success this also wakes any sender
-	// parked on ThreadBlockedUringSend for this ring (Scenario B drain wake).
+	// parked on ThreadBlockedUringSend for this ring.
 	if result, ok := tryDrainOnce(sid, ringIdx, bufPtr); ok {
 		return result
 	}

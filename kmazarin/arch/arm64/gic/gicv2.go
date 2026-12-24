@@ -87,9 +87,8 @@ func (g *GICv2) Close() error {
 func (g *GICv2) RegisterHandler(irq uint32, handler func()) {
 	if irq < 1020 {
 		g.handlers[irq] = handler
-		// Also register with kirq dispatch table so the exception handler
-		// can dispatch this IRQ. The exception handler calls kirq.DispatchIRQ
-		// which looks up handlers in kirq's table, not ours.
+		// Also register in kirq's dispatch table. Nothing reaches
+		// kirq.DispatchIRQ today; device IRQs go to NonTimerIRQTopHalf.
 		kirq.RegisterSimpleHandler(irq, handler)
 	}
 }
@@ -116,8 +115,7 @@ func (g *GICv2) SetIRQTarget(irq uint32, cpuMask uint8) {
 	g.writeDistReg(regOffset, val)
 }
 
-// SetIRQPriority sets the priority for an IRQ.
-// Lower values = higher priority. Timer uses 0x00, default is 0xA0.
+// SetIRQEdgeTriggered configures irq as edge-triggered.
 //
 //go:nosplit
 func (g *GICv2) SetIRQEdgeTriggered(irq uint32) {
@@ -136,6 +134,9 @@ func (g *GICv2) SetIRQEdgeTriggered(irq uint32) {
 //go:nosplit
 func (g *GICv2) SetIRQLevelTriggered(_ uint32) {}
 
+// SetIRQPriority sets the priority for an IRQ. Lower values are higher
+// priority. Init gives the timer 0x00.
+//
 //go:nosplit
 func (g *GICv2) SetIRQPriority(irq uint32, priority uint8) {
 	// GICD_IPRIORITYR: 1 byte per IRQ, byte-accessible
@@ -155,7 +156,8 @@ func (g *GICv2) DisableIRQ(irq uint32) {
 	g.writeDistReg(0x280+(reg*4), 1<<bit)
 }
 
-// DumpIRQState prints the GIC configuration for a specific IRQ for debugging.
+// DumpIRQState reads the GIC configuration for irq and discards it. It prints
+// nothing.
 func (g *GICv2) DumpIRQState(irq uint32) {
 	reg := uintptr(irq / 32)
 	bit := irq % 32
@@ -188,14 +190,8 @@ func (g *GICv2) DumpIRQState(irq uint32) {
 
 // Hardware initialization
 func (g *GICv2) initHardware() {
-	// Check if GIC is already initialized
-	// QEMU virt machine pre-initializes GIC with Group 0 (Secure) interrupts:
-	//   - GICD_CTLR = 0x01 (only Group 0 enabled)
-	//   - GICC_CTLR = 0x01 (only Group 0 enabled)
-	//   - GICD_IGROUPR = 0x00 (all interrupts are Group 0)
-	//
-	// PROBLEM: Kmazarin runs in Non-Secure EL1, which can ONLY receive Group 1 interrupts!
-	// FIX: Reconfigure GIC for Non-Secure EL1 by moving all interrupts to Group 1.
+	// If the distributor is already enabled, keep its setup and adjust only
+	// what the kernel needs.
 	gicdCtrl := g.readDistReg(GICD_CTLR)
 	if gicdCtrl != 0 {
 		// Keep all interrupts in Group 0. QEMU virt runs without TrustZone
@@ -219,23 +215,22 @@ func (g *GICv2) initHardware() {
 		icfg1 = (icfg1 & 0xFF3FFFFF) | (0x2 << 22)
 		g.writeDistReg(0xC04, icfg1)
 
-		// Route all SPIs to CPU 0. Cardinal/QEMU leaves ITARGETSR at 0
-		// for SPIs (IRQ 32+), so MSI-X interrupts never reach the CPU.
+		// Route all SPIs to CPU 0: with ITARGETSR at 0 an SPI (MSI-X included)
+		// never reaches the CPU.
 		// Use 32-bit writes (4 IRQs per register) for reliable MMIO access.
 		for i := uintptr(8); i < 72; i++ { // registers 8-71 cover IRQs 32-287
 			g.writeDistReg(0x800+i*4, 0x01010101)
 		}
 
 		// CRITICAL: Ensure PMR allows all priorities.
-		// Cardinal may leave PMR at a restrictive value, which silently
-		// filters SPIs configured with priority > PMR (e.g. 0xA0).
-		// The timer (priority 0x00) still passes, hiding this bug.
+		// A restrictive PMR left by firmware silently drops SPIs, while the timer
+		// (priority 0x00) still passes.
 		g.writeCPUReg(GICC_PMR, 0xFF)
 
 		return
 	}
 
-	// GIC not yet initialized - perform full initialization
+	// Distributor disabled - perform full initialization
 	// CRITICAL: Disable CPU interface FIRST to stop interrupt delivery
 	g.writeCPUReg(GICC_CTLR, 0)
 
@@ -243,31 +238,29 @@ func (g *GICv2) initHardware() {
 	g.writeDistReg(GICD_CTLR, 0)
 
 	// Disable all interrupts (clear all ISENABLER registers)
-	// This ensures no interrupts from Cardinal are still enabled
+	// This ensures no interrupts left by firmware are still enabled
 	for i := uintptr(0); i < 32; i++ {
 		g.writeDistReg(GICD_ICENABLER+(i*4), 0xFFFFFFFF)
 	}
 
 	// Clear all pending interrupts
-	// This ensures no pending interrupts from Cardinal are latched
+	// This ensures no pending interrupts left by firmware are latched
 	for i := uintptr(0); i < 32; i++ {
 		g.writeDistReg(0x280+(i*4), 0xFFFFFFFF) // GICD_ICPENDR
 	}
 
 	// Clear all active interrupts
-	// This ensures no active interrupts from Cardinal are stuck
+	// This ensures no active interrupts left by firmware are stuck
 	for i := uintptr(0); i < 32; i++ {
 		g.writeDistReg(0x380+(i*4), 0xFFFFFFFF) // GICD_ICACTIVER
 	}
 
-	// CRITICAL: Route all interrupts to Group 0 (secure)
-	// This matches Cardinal's initialization and is required for proper delivery
-	// Without this, interrupts default to Group 1 and may not be delivered
+	// Put all interrupts in Group 0; only Group 0 is enabled below.
 	for i := uintptr(0); i < 32; i++ {
 		g.writeDistReg(0x080+(i*4), 0x00000000) // GICD_IGROUPR - all Group 0
 	}
 
-	// Set all interrupts to medium priority (0x80, matches Cardinal)
+	// Set all interrupts to medium priority (0x80)
 	for i := uintptr(0); i < 256; i++ {
 		g.writeDistReg(GICD_IPRIORITYR+(i*4), 0x80808080)
 	}
@@ -279,43 +272,40 @@ func (g *GICv2) initHardware() {
 	ipri6 = (ipri6 & 0x00FFFFFF) | (0x00 << 24)    // Set byte 3 to 0x00
 	g.writeDistReg(GICD_IPRIORITYR+24, ipri6)
 
-	// CRITICAL: Route all interrupts to CPU 0 (matches Cardinal's init)
-	// Even for PPIs (IRQ 16-31), QEMU/GICv2 requires GICD_ITARGETSR to be set
+	// Route all interrupts to CPU 0
 	for i := uintptr(0); i < 256; i++ {
 		g.writeDistReg(0x800+(i*4), 0x01010101) // GICD_ITARGETSR
 	}
 
-	// CRITICAL: Configure all interrupts as level-triggered (matches Cardinal)
+	// Configure all interrupts as level-triggered
 	// GICD_ICFGR: 2 bits per interrupt, 0b00 = level-triggered
 	for i := uintptr(0); i < 64; i++ {
 		g.writeDistReg(0xC00+(i*4), 0x00000000) // GICD_ICFGR - all level-triggered
 	}
 
 	// CRITICAL: Configure timer IRQ (27) as EDGE-TRIGGERED
-	// ARM Generic Timer generates edge interrupts, not level. Using level-triggered
-	// configuration causes the GIC to malfunction after ~600 interrupts.
+	// Because of this, EnableTimerIRQ must rearm the timer before enabling it.
 	// GICD_ICFGR1 (offset 0xC04) covers IRQs 16-31, 2 bits per IRQ
 	// IRQ 27 = bits [23:22], 0b10 = edge-triggered
 	icfg1 := g.readDistReg(0xC04)
 	icfg1 = (icfg1 & 0xFF3FFFFF) | (0x2 << 22)  // Set bits [23:22] = 0b10 (edge)
 	g.writeDistReg(0xC04, icfg1)
 
-	// Enable distributor for Group 0 only (matches Cardinal)
+	// Enable distributor for Group 0 only
 	// Bit 0 = Enable Group 0
 	// Since all interrupts are assigned to Group 0, we only enable that group
 	g.writeDistReg(GICD_CTLR, 0x01)  // Enable Group 0 only
 
 	// Configure CPU interface
 	g.writeCPUReg(GICC_PMR, 0xFF) // Set priority mask to 0xFF (allow ALL priorities)
-	g.writeCPUReg(0x008, 0)       // GICC_BPR = 0 (matches Cardinal)
+	g.writeCPUReg(0x008, 0)       // GICC_BPR = 0
 
-	// CRITICAL: Enable Group 0 interrupts at CPU interface (matches Cardinal)
+	// CRITICAL: Enable Group 0 interrupts at CPU interface
 	// Bit 0 = EnableGrp0 (Group 0 interrupts signal IRQ)
 	// Since all interrupts are in Group 0, we only enable Group 0
 	g.writeCPUReg(GICC_CTLR, 0x01)  // Enable Group 0 only
 
-	// NOTE: Timer IRQ (27) will be explicitly enabled later via EnableTimerIRQ()
-	// We don't disable it here since we'll need it for async preemption
+	// EnableTimerIRQ() enables the timer IRQ (27) later.
 }
 
 // Hardware access
@@ -328,10 +318,6 @@ func (g *GICv2) readDistReg(offset uintptr) uint32 {
 //go:nosplit
 func (g *GICv2) writeDistReg(offset uintptr, value uint32) {
 	asm.MmioWrite32(g.distBase+offset, value)
-	// NOTE: Barriers removed - Cardinal doesn't use them and they may interfere
-	// with rapid MMIO writes during GIC configuration
-	// asm_dsb_sy()
-	// asm_isb()
 }
 
 // asm_dsb_sy performs a data synchronization barrier (system scope)
@@ -354,13 +340,10 @@ func (g *GICv2) readCPUReg(offset uintptr) uint32 {
 //go:nosplit
 func (g *GICv2) writeCPUReg(offset uintptr, value uint32) {
 	asm.MmioWrite32(g.cpuBase+offset, value)
-	// NOTE: Barriers removed - Cardinal doesn't use them and they may interfere
-	// with rapid MMIO writes during GIC configuration
-	// asm_dsb_sy()
-	// asm_isb()
 }
 
-// DispatchIRQ is called from assembly exception handler
+// DispatchIRQ acknowledges an interrupt, runs its registered handler and
+// signals EOI. Nothing calls it.
 //
 //go:nosplit
 func (g *GICv2) DispatchIRQ() {

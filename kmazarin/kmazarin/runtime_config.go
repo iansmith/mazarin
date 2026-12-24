@@ -152,7 +152,7 @@ func initDerivedValues() {
 	}
 
 	if derivedRAMBase != 0 && derivedRAMSize != 0 {
-		// Compute userspace memory regions (same formula as cardinal)
+		// Compute userspace memory regions
 		userspaceTotal := derivedRAMSize - uint64(constants.KernelMemoryBudget)
 		ptPoolSize := userspaceTotal / 513
 		ptPoolSize = (ptPoolSize + 0xFFF) &^ 0xFFF

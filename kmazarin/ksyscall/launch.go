@@ -553,8 +553,7 @@ func findHighestVA(elfData []byte, hdr *elf64Header) uint64 {
 }
 
 // loadSegment loads a single ELF segment into memory
-// Uses kernel scratch mapping to copy data since kernel can't directly access
-// userspace pages (PAN/permission restrictions on ARM64).
+// Copies through the kernel's own mapping of each page, not the user address.
 // l0PA is the explicit L0 page table PA to use for mapping.
 //
 // IMPORTANT: Uses AllocAndMapUserPageWithL0 which zeros all pages before use.
@@ -630,7 +629,7 @@ func loadSegment(elfData []byte, phdr *elf64Phdr, l0PA uintptr) ([]uintptr, erro
 	//
 	// NOTE: Only D-cache clean here, NOT I-cache invalidation by VA.
 	// IC IVAU requires the userVA to be mapped in the current TTBR0, which is
-	// not guaranteed during LoadMaz/RunMaz (kernel worker goroutine may have a
+	// not guaranteed during launch (the kernel worker goroutine may have a
 	// different TTBR0). All callers perform global I-cache invalidation
 	// (InvalidateAllICache + FinalUserspaceSync) after all segments are loaded.
 	for page := uint64(0); page < numPages; page++ {

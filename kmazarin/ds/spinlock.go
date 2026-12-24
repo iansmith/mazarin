@@ -24,8 +24,8 @@ import "unsafe"
 // Safety:
 // - All methods are //go:nosplit safe
 // - NO allocations - safe for interrupt handlers
-// - Uses ARMv8.0 compatible atomic instructions (LDAXRW/STLXRW)
-// - Compatible with all ARM64 variants
+// - Atomics are in spinlock_arm64.s (LDAXRW/STLXRW) and spinlock_amd64.s
+//   (LOCK CMPXCHG)
 type Spinlock struct {
 	locked   uint32                                              // 0 = unlocked, 1 = locked
 	casFunc  func(addr *uint32, old, new uint32) uint64         // CAS (nil = real assembly)
@@ -97,7 +97,7 @@ func (s *Spinlock) Lock() {
 
 	// Failed to acquire after all attempts — call dead handler instead of panic.
 	// Panic in nosplit/IRQ context causes triple fault on x86_64.
-	// Pass the lock's address so the handler can print which lock deadlocked.
+	// Pass the lock's address; the ARM64 handler prints it.
 	spinlockDeadHandler(uintptr(unsafe.Pointer(&s.locked)))
 }
 
@@ -171,30 +171,28 @@ func (s *Spinlock) Unlock() {
 // a working stack and g, neither of which are available in IRQ context).
 func spinlockDeadHandler(lockAddr uintptr)
 
-// Assembly functions implemented in spinlock_arm64.s
+// Assembly functions implemented in spinlock_<arch>.s
 //
 // CompareAndSwapUint32 atomically compares *addr to old, and if equal,
 // stores new. Returns elapsed time (real hardware counter).
 // Return value: 0 = failed, non-zero = success (elapsed ticks)
-// Uses LDAXRW/STLXRW (ARMv8.0 compatible).
 func CompareAndSwapUint32(addr *uint32, old, new uint32) uint64
 
 // StoreUint32 atomically stores val to *addr with release semantics.
-// Uses STLRW (ARMv8.0 compatible).
 func StoreUint32(addr *uint32, val uint32)
 
 // CurrentTime returns the current counter value.
 // If fakeTime is non-zero, returns fakeTime (for testing).
-// If fakeTime is zero, reads CNTVCT_EL0 (hardware counter).
+// If fakeTime is zero, reads CNTVCT_EL0 (ARM64) or the TSC (x86_64).
 // Used for timing measurements and testing.
 func CurrentTime(fakeTime uint64) uint64
 
 // nanoWait busy-waits for the specified number of clock ticks.
-// Uses CNTVCT_EL0 (virtual counter) for precise timing.
+// Reads CNTVCT_EL0 (ARM64) or the TSC (x86_64).
 // Does NOT yield CPU - spins in tight loop.
 func nanoWait(ticks uint64)
 
-// Test stubs - implemented in spinlock_arm64.s
+// Test stubs - implemented in spinlock_<arch>.s
 //
 // SpinlockWin simulates successful CAS.
 // Returns non-zero (elapsed time, indicating success).

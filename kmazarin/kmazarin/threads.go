@@ -300,8 +300,9 @@ func ResetTickAccounting(startTime uint64) {
 // if such a thread picks up a non-blocking goroutine, the system
 // freezes permanently because the timer can never preempt it.
 //
-// ARM64 and RISC-V SetupForCloneChild already fix this (ARM64 clears DAIF.I,
-// RISC-V sets SPIE), but we do it here uniformly for safety.
+// ARM64's SetupForCloneChild already enables interrupts in the child's saved
+// state. AMD64's copies the parent's RFLAGS, so this call is what enables them
+// there.
 //
 //go:nosplit
 func FixCloneThreadIFFlags() {
@@ -321,14 +322,14 @@ type ShepherdId = proc.ShepherdId
 
 // ThreadContext is defined in thread_context_<arch>.go (per-architecture).
 
-// ThreadId is a unique thread identifier (0-31)
+// ThreadId is a unique thread identifier.
 type ThreadId int16
 
 // Thread represents a single thread (corresponds to a Go M)
 type Thread struct {
 	State         ThreadState // ThreadRunning, ThreadReady, etc.
-	TID           ThreadId    // Unique thread ID from threadIdAllocator (0-31)
-	PID           ShepherdId  // Shepherd (process) ID for ASID (-1 = kernel thread)
+	TID           ThreadId    // Unique thread ID
+	PID           ShepherdId  // Shepherd (process) ID for ASID (0 = kernel thread)
 	FutexAddr     uint64      // Address being waited on (for ThreadBlockedFutex)
 	MPtr          uint64      // Pointer to Go M struct
 	GPtr          uint64      // Pointer to Go g struct (g0 for this M)
@@ -383,9 +384,9 @@ type Thread struct {
 	DelegateBlockSinceTick uint64 // kirq counter when blocking started (0 = not blocked)
 	DelegateBlockSysID     uint16 // sysid.ID being delegated
 
-	// Saved callee-saved registers for clone on AMD64.
-	// The standard Go runtime's clone keeps mp/gp/fn in R13/R9/R12 (callee-saved)
-	// rather than storing them on the child stack (which ARM64 does).
+	// Registers saved for clone on AMD64. The standard Go runtime's clone
+	// keeps mp/gp/fn in R13/R9/R12 across its SYSCALL instruction rather than
+	// storing them on the child stack (which ARM64 does).
 	// These are saved from the exception frame by the syscall handler.
 	SyscallR12 uint64 // fn (entry function pointer)
 	SyscallR13 uint64 // mp (m pointer)
@@ -399,7 +400,7 @@ type Thread struct {
 
 	// Soft IRQ blocking state — saved so the wake path can rewind the SVC
 	// and re-execute SyscallWaitSoftIRQ with the correct first argument.
-	// On ARM64/RISC-V the return value overwrites the arg0 register (X0/a0),
+	// On ARM64 the return value overwrites the arg0 register (X0),
 	// so we must restore it before re-executing the SVC instruction.
 	// On x86_64, RAX serves as both syscall number and return value, so we
 	// also save the original syscall number for restoration on rewind.
@@ -768,7 +769,7 @@ func GetSyscallSPSR() uint64 {
 }
 
 // setSyscallCloneRegsInternal saves R12/R13/R9 from the exception frame.
-// On AMD64, the standard Go runtime's clone keeps mp/gp/fn in callee-saved
+// On AMD64, the standard Go runtime's clone keeps mp/gp/fn in
 // registers instead of storing them on the child stack (like ARM64 does).
 //
 //go:nosplit
@@ -950,12 +951,12 @@ func InitThreads() {
 	// Initialize reserved slots for kernel use
 	threadList.InitReserved(ReservedKernelThreads)
 
-	// Save kmazarin's g address early - x28 should be pointing to kmazarin's g
+	// Save kmazarin's g address early - the g register holds kmazarin's g
 	// at this point (early init runs on g0/m0).
 	// This is used by the exception handler when handling userspace syscalls.
 	kmazarinG0Addr = GetGRegister()
 
-	// Save kernel FS_BASE for exception handlers (x86_64 only; no-op on ARM64/RISC-V).
+	// Save kernel FS_BASE for exception handlers (x86_64 only; no-op on ARM64).
 	// Must happen while FS_BASE still points to kernel TLS, before any userspace runs.
 	platformSaveKernelTLS()
 
@@ -1513,16 +1514,16 @@ func KernelIdleLoop() {
 	}
 }
 
-// SaveThread0AndYield saves thread 0 (the current kernel thread) to the ready
-// queue and picks the next ready thread to run. Called from YieldToReadyThread
-// assembly after it has saved all registers into thread 0's ThreadContext.
+// SaveThread0AndYield puts the current kernel thread (not only thread 0) on the
+// ready queue and picks the next ready thread to run. Called from
+// YieldToReadyThread assembly after it has saved the registers into that
+// thread's ThreadContext.
 //
 // Returns the context pointer of the next thread (for ERET), or 0 if no thread
 // is available (caller should just return normally).
 //
-// The assembly sets thread 0's ELR to its return address and SPSR to EL1t (0x4),
-// so when thread 0 is scheduled back via timer preemption, it resumes at the
-// instruction after the YieldToReadyThread call.
+// The assembly saves the caller's return address and processor state, so the
+// thread resumes at the instruction after the YieldToReadyThread call.
 //
 //go:nosplit
 //go:noinline
@@ -1551,18 +1552,9 @@ func SaveThread0AndYield() uint64 {
 	// context switches that prevent forward progress during early boot.
 	// Without this check, the futex overlay's yield-after-spin triggers
 	// full save/restore cycles even though the thread should just retry.
-	gmOff := kirq.PreemptGMOffset
-	mLocksOff := kirq.PreemptMLocksOffset
-	if gmOff != 0 || mLocksOff != 0 { // offsets initialized
-		gRaw := GetGRegister()
-		if gRaw != 0 {
-			mPtr := *(*uintptr)(unsafe.Pointer(uintptr(gRaw) + gmOff))
-			if mPtr != 0 {
-				locks := *(*int32)(unsafe.Pointer(mPtr + mLocksOff))
-				if locks != 0 {
-					return 0
-				}
-			}
+	if gRaw := GetGRegister(); gRaw != 0 {
+		if locks := kirq.MLocksPtr(uintptr(gRaw)); locks != nil && *locks != 0 {
+			return 0
 		}
 	}
 
@@ -1939,7 +1931,6 @@ func CloneThread(sf *SchedulerFunc, stack, returnAddr, spsr, mp, gp, fn uint64) 
 
 	// Capture gsignal stack bounds for signal delivery.
 	// Path: m → m.gsignal → gsignal.stack.hi / gsignal.stack.lo
-	// Use safe accessors — direct dereference fails on RISC-V (SUM=0).
 	if t.MPtr != 0 {
 		mPtr := uintptr(t.MPtr)
 		gsignalVal, ok := kmem.ReadUserUint64(mPtr + kirq.PreemptMGsignalOffset)
@@ -2515,8 +2506,7 @@ func terminateShepherdImpl(sf *SchedulerFunc, pid ShepherdId, status int64, defe
 
 // releaseShepherdSchedLockHeld releases a shepherd when its last thread exits.
 // MUST be called with schedulerLock held.
-// Performs TLB shootdown for the ASID before releasing the shepherd ID,
-// enabling aggressive ASID reuse to expose bugs.
+// Performs TLB shootdown for the ASID before releasing the shepherd ID.
 //
 // When deferPages is true (two-phase death protocol), page cleanup is deferred:
 // L0PA is saved into a DeferredCleanupEntry and CleanupShepherdPages
@@ -2758,7 +2748,7 @@ func threadToIdx(t *Thread) int32 {
 // from sleep deadlines always went to HEAD, blocking userspace threads at
 // TAIL from ever being scheduled. The boostThread0ForPendingWork mechanism
 // in checkThreadPreemptionImpl handles the urgent case where thread 0
-// must run to dispatch LoadMaz/RunMaz/RunShepherd work.
+// must run to dispatch pending kernel work (see hasPendingKernelWork).
 // REQUIRES: schedulerLock held.
 //
 //go:nosplit
@@ -3288,7 +3278,6 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 
 	// Re-check the futex value under the lock to prevent missed wakeup race.
 	// If the value changed since the caller checked, a wake may have occurred.
-	// Use safe accessor — direct dereference fails on RISC-V (SUM=0).
 	currentVal, ok := kmem.ReadUserUint32(uintptr(futexAddr))
 	if !ok {
 		schedulerLock.Unlock()
@@ -3516,13 +3505,10 @@ func GetCurrentThreadTID() ThreadId {
 //
 //go:nosplit
 //go:noinline
-//go:nosplit
 func checkThreadPreemptionInternal(framePtr uint64) uint64 {
 	return checkThreadPreemptionImpl(&NormalSchedulerFunc, framePtr)
 }
 
-// checkThreadPreemptionImpl checks if the current thread should be preempted
-// and performs the context switch if needed.
 // tryPickupWorkIdleCPU is called when an idle CPU (no CurrentThread) receives a timer interrupt.
 // It checks if there's work available on the local queue (or steals from other CPUs) and
 // starts running the first available thread.
@@ -3580,7 +3566,7 @@ func tryPickupWorkIdleCPU(sf *SchedulerFunc) uint64 {
 }
 
 // Thread0HasPendingWork returns true if the current thread is thread 0
-// AND there is pending kernel dispatch work (RunShepherd/UringConnect).
+// AND there is pending kernel dispatch work (see hasPendingKernelWork).
 // Used by SyscallSchedYield to skip OS-level thread switches so that
 // Go's internal goroutine scheduler can reach the dispatcher goroutine.
 //
@@ -3646,6 +3632,8 @@ func boostThread0ForPendingWork(sf *SchedulerFunc, oldThread *Thread, framePtr u
 	return 0
 }
 
+// checkThreadPreemptionImpl checks if the current thread should be preempted
+// and performs the context switch if needed.
 // CRITICAL: This is called from IRQ context after EOIR, with g switched to kmazarin's g0.
 // The exception frame contains the interrupted thread's complete state.
 //
@@ -3704,7 +3692,7 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 
 	// Boost thread 0 when kernel work is pending. The userspace-preferring
 	// scheduler never picks thread 0 while any userspace thread is ready,
-	// so pending LoadMaz/RunMaz/RunShepherd requests can stall indefinitely.
+	// so pending kernel work requests can stall indefinitely.
 	// When a pending flag is set and we're preempting a non-thread-0 thread,
 	// force a switch to thread 0 so it can dispatch the work.
 	if oldThread.TID != 0 && hasPendingKernelWork() {
@@ -3841,8 +3829,6 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 	return uint64(uintptr(unsafe.Pointer(&next.Context)))
 }
 
-// Exception frame offsets (must match exceptions.s)
-
 // SaveContextFromFrame is defined in save_context_<arch>.go (per-architecture).
 // doContextSwitchABI0 is defined in save_context_<arch>.go (per-architecture).
 
@@ -3879,7 +3865,7 @@ func doContextSwitchImpl(sf *SchedulerFunc, framePtr uintptr, targetIdx int32) *
 	// clone child, preserving only the clone-specific overrides (X0=0, X28=new g,
 	// SP=new stack, SPSR with IRQs enabled). Without this, the child starts with
 	// all registers zeroed except those 5 fields, causing crashes when clone.abi0
-	// child code uses inherited callee-saved registers (e.g., X20 for memclr).
+	// child code uses inherited registers (e.g., X20 for memclr).
 	if newThread != nil && newThread.CloneNeedsParentRegs != 0 && oldThread != nil {
 		// Save the clone-specific overrides that SetupForCloneChild already set
 		childRetVal := newThread.Context.GetReturnValue()    // 0 (child TID)

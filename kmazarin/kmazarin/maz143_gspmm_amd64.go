@@ -16,9 +16,8 @@ import (
 // 0's worker goroutine at an unsafe transient: inside `runtime.morestack`'s own
 // g→g0 / SP-switch window, `g` (and the captured kernel TLS-g) is already m0.g0
 // but the interrupted `SP` is still on the goroutine HEAP stack. SaveContextFromFrame
-// faithfully captures `(g=g0, SP=heap)`; load_context_and_iretq faithfully restores
-// it; the next prologue sees `SP < g0.stackguard0` → `morestack on g0`. MAZ-139 made
-// the save FAITHFUL, but faithful ≠ safe for this transient. gspUnsafeKernelResume
+// captures `(g=g0, SP=heap)`; load_context_and_iretq restores it; the next
+// prologue sees `SP < g0.stackguard0` → `morestack on g0`. gspUnsafeKernelResume
 // skips the switch there.
 //
 // amd64-only: ARM64 has a single g home (X28) and a per-thread kernel stack
@@ -38,8 +37,8 @@ var (
 // exceptions_amd64.s). It used to restore kernel TLS-g from the STALE frame R14 (g0) in the
 // ~1-instruction window after a g-clobbering call (before the compiler's `MOVQ FS:-8,R14`
 // reload), manufacturing (TLS-g=g0) on a live heap-stack goroutine → the next growth prologue
-// threw. §12.4 FIX: eret_kernel_tls now restores TLS-g from the faithful per-frame captured
-// slot instead. These counters are the PERMANENT tripwire (like MAZ-139's D2 canary): the asm
+// threw. §12.4 FIX: eret_kernel_tls now takes TLS-g from the per-frame captured slot when
+// frame R14 is g0 and the slot is not. These counters are the PERMANENT tripwire (like MAZ-139's D2 canary): the asm
 // increments egtlsCorruptCount each time it CORRECTS a window (frame R14==g0 AND slot==curg)
 // and one-shot-marks the first to COM1. egtlsCorruptCount>0 with NO `morestack on g0` proves
 // the fix is live and protecting. asm-mutated with LOCK / plain stores; read with atomics.
