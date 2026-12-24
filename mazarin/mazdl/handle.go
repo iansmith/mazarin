@@ -60,7 +60,7 @@ func (h *Handle) Name() string {
 //
 // Lookup tries the caller-supplied name verbatim first. If that misses,
 // it falls back to a suffix search: Go's linker exports plugin symbols
-// as "<pluginpath>.<Name>" (e.g. "mazlink.smoke/plugin.Hello") while
+// as "<pluginpath>.<Name>" (e.g. "mazzy/smoke/plugin.Hello") while
 // stdlib's plugin.Lookup accepts just "Hello" and prepends the path
 // internally. mazdl replicates that ergonomics by matching any export
 // that ends in "."+name, provided the match is unique.

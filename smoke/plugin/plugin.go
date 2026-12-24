@@ -1,7 +1,11 @@
 // Mazlink smoke-test plugin.
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"reflect"
+	"runtime"
+)
 
 func Hello() string {
 	return "hello from mazlink plugin"
@@ -35,8 +39,14 @@ func Stress(n int) string {
 	return fmt.Sprintf("stressed %d times", n)
 }
 
-// MazarinMain is unused by the smoke hosts (they call Hello, Bump and
-// Stress by name). mazlink refuses a -dlopen-host-packages plugin that
+// RuntimeAddr returns the address of a runtime function as the plugin's
+// code sees it. The host compares it with its own (smoke/host-mazdl).
+func RuntimeAddr() uintptr {
+	return reflect.ValueOf(runtime.GC).Pointer()
+}
+
+// MazarinMain is unused by the smoke hosts (they call the functions
+// above by name). mazlink refuses a -dlopen-host-packages plugin that
 // does not export it, because mazhost starts every real .maz through it.
 func MazarinMain() {}
 

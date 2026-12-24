@@ -1,13 +1,6 @@
-# GO_VERSION comes from the mazlink-smoke-image tasks in the root Taskfile:
-# the version of the Go that built the mazlink and mazgo under test. It has
-# no default on purpose, so a bare `docker build smoke` fails instead of
-# building an image whose Go the tools refuse.
-ARG GO_VERSION
-FROM golang:${GO_VERSION}-alpine
-
-# gcc + musl-dev: needed to build the host program, which imports "plugin"
-# (stdlib plugin package uses dlopen via cgo). binutils-gold because Go's
-# link driver invokes `gcc -fuse-ld=gold` when linking cgo binaries.
-RUN apk add --no-cache gcc musl-dev binutils-gold file
-
-# No default command — the harness invokes a one-shot shell script.
+# The mazlink smoke test's container: a Linux with glibc's dynamic loader
+# at the path a Go executable names in PT_INTERP, and nothing else. The
+# host and the plugin are built on the build machine by the root
+# Taskfile (mazlink-smoke-build) and mounted in; this image only runs
+# them. The smoke host needs no library, so no package is installed.
+FROM debian:bookworm-slim

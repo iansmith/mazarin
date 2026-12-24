@@ -1,254 +1,118 @@
 #!/bin/sh
-# Inside-container smoke driver.
+# The mazlink smoke test, inside the container.
 #
-# Mounted at /work/smoke/run-smoke.sh. Expects cross-compiled mazlink/mazgo
-# binaries at /work/bin/{mazlink,mazgo}.linux-{amd64,arm64} (both arches
-# are built by the host; this script picks the one matching the container).
+#   run-smoke.sh <dir>
 #
-# The script runs two tracks in order:
+# <dir> holds what the root Taskfile's mazlink-smoke-build made:
 #
-#   1. Reference track  — build plugin.so with stock Go + cgo + external linker.
-#                         This is the known-good Go plugin shape we are
-#                         trying to reproduce. Always runs.
+#   host-mazdl           the plugin host (smoke/host-mazdl)
+#   plugin.maz           the plugin (smoke/plugin)
+#   plugin-owncopy.maz   the same plugin linked with a policy that lacks
+#                        internal/runtime/..., so that it carries its own
+#                        copy: a broken input
 #
-#   2. Candidate track  — swap mazlink into $GOTOOLDIR/link and build the
-#                         same source as plugin.maz via mazgo with
-#                         CGO_ENABLED=0 and -linkmode=internal. May fail
-#                         while mazlink's patches are incomplete; that is
-#                         the point — failures here enumerate the remaining
-#                         gaps.
+# Nothing is built here. The script runs the host six times: once as the
+# test proper, and five times on an input that one of the checks must
+# refuse. A check that passes its broken input is a check that cannot
+# fail, which is what this test used to be made of (MAZ-258).
 #
-# After both tracks, if both plugins exist, run elf-diff to summarize the
-# structural delta. Finally, attempt to dlopen plugin.maz from the host and
-# call Hello().
-set -eu
+# Every failure goes through fail(), which is the only place "[FAIL]" is
+# printed and which sets the exit status. No step ends the script early,
+# so one run shows every failure.
+set -u
 
-UNAME_M="$(uname -m)"
-case "${UNAME_M}" in
-    x86_64)  GOARCH=amd64 ;;
-    aarch64) GOARCH=arm64 ;;
-    *)       echo "unsupported container arch: ${UNAME_M}" >&2; exit 1 ;;
-esac
+DIR="${1:?usage: run-smoke.sh <dir with host-mazdl, plugin.maz, plugin-owncopy.maz>}"
+HOST="${DIR}/host-mazdl"
+PLUGIN="${DIR}/plugin.maz"
+BROKEN="${DIR}/plugin-owncopy.maz"
+OUT="$(mktemp)"
 
-MAZLINK="/work/bin/mazlink.linux-${GOARCH}"
-MAZGO="/work/bin/mazgo.linux-${GOARCH}"
-ELFDIFF="/work/bin/elf-diff.linux-${GOARCH}"
+FAILED=0
+fail() {
+    echo "    [FAIL] $*"
+    FAILED=1
+}
+ok() {
+    echo "    [OK] $*"
+}
 
-TOOLDIR="$(go env GOTOOLDIR)"
-
-echo "==> container go version: $(go version)"
-echo "==> container arch: ${UNAME_M} (GOARCH=${GOARCH})"
-echo "==> GOTOOLDIR: ${TOOLDIR}"
-echo "==> mazlink:   ${MAZLINK}"
-echo "==> mazgo:     ${MAZGO}"
-
-# ---------------------------------------------------------------------------
-# Reference: build plugin.so with stock Go + cgo (external linker).
-# ---------------------------------------------------------------------------
-echo
-echo "==> REFERENCE: building plugin.so (stock go, -buildmode=plugin, cgo)"
-cd /work/smoke/plugin
-CGO_ENABLED=1 go build -buildmode=plugin -o /tmp/plugin.so .
-file /tmp/plugin.so
-
-# ---------------------------------------------------------------------------
-# Host: stock go + stock link, ordinary cgo program that dlopens the plugin.
-# ---------------------------------------------------------------------------
-echo
-echo "==> building host (stock go + stock link)"
-cd /work/smoke/host
-go build -o /tmp/host .
-file /tmp/host
-
-# ---------------------------------------------------------------------------
-# Candidate: swap mazlink in, build plugin.maz with mazgo + -linkmode=internal.
-# ---------------------------------------------------------------------------
-echo
-echo "==> CANDIDATE: swapping mazlink into \${GOTOOLDIR}/link"
-cp "${MAZLINK}" "${TOOLDIR}/link"
-
-# GOROOT is baked into the mazgo binary at cross-compile time — override to
-# the container's GOROOT so package lookups succeed.
-GOROOT="$(go env GOROOT)"
-export GOROOT
-echo "==> using GOROOT=${GOROOT}"
-
-echo "==> building plugin.maz (mazgo -buildmode=plugin -linkmode=internal -dlopen-host-packages=..., CGO_ENABLED=0)"
-cd /work/smoke/plugin
-MAZLINK_BUILT=1
-# Phase 2: -dlopen-host-packages points the linker at the policy file that
-# lists Go packages resolved against the host at plugin load time (runtime,
-# internal/runtime/..., etc.). Plugin should ship zero runtime code; callers
-# of runtime.* are routed through .plt/JUMP_SLOT. See design/MAZARIN-DLOPEN.md.
-POLICY=/work/mazlink-patches/policy/dlopen-host-packages.txt
-CGO_ENABLED=0 "${MAZGO}" build \
-    -buildmode=plugin \
-    "-ldflags=-linkmode=internal -dlopen-host-packages=${POLICY}" \
-    -o /tmp/plugin.maz . || MAZLINK_BUILT=0
-
-if [ "${MAZLINK_BUILT}" = "1" ]; then
-    file /tmp/plugin.maz
-    # Copy plugin.maz to /work so the host can inspect it after the run.
-    cp /tmp/plugin.maz /work/build/plugin.maz 2>/dev/null || true
-
-    # ---- Phase 2 exit criteria (design/MAZARIN-DLOPEN.md §9 Phase 2) ----
-    echo
-    echo "==> Phase 2 exit criteria for plugin.maz:"
-    SIZE=$(stat -c %s /tmp/plugin.maz 2>/dev/null || wc -c < /tmp/plugin.maz)
-    echo "    size: ${SIZE} bytes"
-
-    # musl's nm reports dynamic UNDEF entries without the 'U' tag; use
-    # readelf --dyn-syms and match on section index "UND" instead.
-    UNDEF_ALL=$(readelf --dyn-syms /tmp/plugin.maz 2>/dev/null | awk '$7=="UND" && $8!=""{print $8}' | wc -l | tr -d ' ')
-    UNDEF_RT=$(readelf --dyn-syms /tmp/plugin.maz 2>/dev/null | awk '$7=="UND" && $8 ~ /^runtime\./{print $8}' | wc -l | tr -d ' ')
-    UNDEF_IRT=$(readelf --dyn-syms /tmp/plugin.maz 2>/dev/null | awk '$7=="UND" && $8 ~ /^internal\/runtime/{print $8}' | wc -l | tr -d ' ')
-    echo "    UNDEF dynsym total:                 ${UNDEF_ALL}"
-    echo "    UNDEF dynsym runtime.*:             ${UNDEF_RT}"
-    echo "    UNDEF dynsym internal/runtime/...:  ${UNDEF_IRT}"
-
-    DEFINED_RT=$(nm /tmp/plugin.maz 2>/dev/null | awk '$2=="T" && $3 ~ /^runtime\./{print $3}' | wc -l | tr -d ' ')
-    echo "    DEFINED T runtime.* symbols (want 0): ${DEFINED_RT}"
-    if [ "${DEFINED_RT}" != "0" ]; then
-        echo "    (first 10):"
-        nm /tmp/plugin.maz 2>/dev/null | awk '$2=="T" && $3 ~ /^runtime\./{print "      "$3}' | head -10
+# run <command...>: runs it, keeps its output in $OUT and its status in
+# $RC, and shows the first lines of the output.
+run() {
+    "$@" > "${OUT}" 2>&1
+    RC=$?
+    head -n 14 "${OUT}" | cut -c1-160 | sed 's/^/        | /'
+    LINES="$(wc -l < "${OUT}")"
+    if [ "${LINES}" -gt 14 ]; then
+        echo "        | ... ($((LINES - 14)) more lines)"
     fi
+}
 
-    echo "    readelf -d (dynamic tags we care about):"
-    readelf -d /tmp/plugin.maz 2>/dev/null | grep -E 'NEEDED|JMPREL|PLTRELSZ|PLTREL|PLTGOT|SONAME' | sed 's/^/      /' || true
-fi
-
-# ---------------------------------------------------------------------------
-# Phase 3: host-probe. Build a trivial Go binary with mazgo+mazlink, passing
-# -dlopen-host-exports=<policy>, and verify that policy-matched symbols
-# appear in its .dynsym as GLOBAL DEFAULT FUNC. This is the Phase 3 exit
-# criterion from design/MAZARIN-DLOPEN.md §9 — it does not depend on Phase 4
-# (mazdl loader) so it can run alongside Phase 2.
-# ---------------------------------------------------------------------------
-echo
-echo "==> PHASE 3: building host-probe with -dlopen-host-exports"
-cd /work/smoke/host-probe
-PHASE3_BUILT=1
-CGO_ENABLED=0 "${MAZGO}" build \
-    "-ldflags=-linkmode=internal -dlopen-host-exports=${POLICY}" \
-    -o /tmp/host-probe . || PHASE3_BUILT=0
-
-if [ "${PHASE3_BUILT}" = "1" ]; then
-    file /tmp/host-probe
-    echo
-    echo "==> Phase 3 exit criteria for host-probe:"
-
-    # Criterion 1: nm shows runtime.mallocgc as defined T (text).
-    if nm /tmp/host-probe 2>/dev/null | awk '$2=="T" && $3=="runtime.mallocgc"{found=1} END{exit !found}'; then
-        echo "    [OK] nm: runtime.mallocgc defined (T)"
+# refused <what> <text>: the last run must have exited non-zero and said
+# <text>. Failing for another reason does not count: the input would
+# then not be testing the check it was made for.
+refused() {
+    if [ "${RC}" -eq 0 ]; then
+        fail "$1: the host exited 0; this input must be refused"
+    elif ! grep -q -F -- "$2" "${OUT}"; then
+        fail "$1: the host exited ${RC}, but did not say \"$2\""
     else
-        echo "    [FAIL] nm: runtime.mallocgc not found as T"
+        ok "$1: refused (exit ${RC}): $2"
     fi
+}
 
-    # Criterion 2: readelf --dyn-syms shows runtime.mallocgc as GLOBAL DEFAULT FUNC
-    # (not UND, not LOCAL, not HIDDEN).
-    DYN_LINE=$(readelf --dyn-syms /tmp/host-probe 2>/dev/null | awk '$8=="runtime.mallocgc"{print; exit}')
-    if [ -n "${DYN_LINE}" ]; then
-        echo "    [OK] dyn-syms entry for runtime.mallocgc:"
-        echo "         ${DYN_LINE}"
-        # Spot-check: GLOBAL, FUNC, not UND. readelf column order is
-        # "Type Bind Vis Ndx Name" so the line reads "FUNC GLOBAL ..." —
-        # accept both orderings so the check doesn't depend on readelf's
-        # future cosmetic choices.
-        case "${DYN_LINE}" in
-            *GLOBAL*FUNC*|*FUNC*GLOBAL*) echo "    [OK] GLOBAL FUNC confirmed" ;;
-            *)                           echo "    [FAIL] expected GLOBAL FUNC in entry" ;;
-        esac
-        case "${DYN_LINE}" in
-            *UND*runtime.mallocgc*) echo "    [FAIL] runtime.mallocgc is UND (should be defined)" ;;
-        esac
+echo "==> mazlink smoke: $(uname -m), ${DIR}"
+for f in "${HOST}" "${PLUGIN}" "${BROKEN}"; do
+    [ -f "${f}" ] || fail "missing ${f}"
+done
+
+echo
+echo "==> 1. the host loads plugin.maz and runs it"
+run "${HOST}" "${PLUGIN}"
+if [ "${RC}" -eq 0 ]; then
+    ok "host-mazdl exited 0"
+else
+    fail "host-mazdl exited ${RC}"
+fi
+for n in 1 2 3 4; do
+    if grep -q "^mazlink smoke: exit${n} ok" "${OUT}"; then
+        ok "exit${n}"
     else
-        echo "    [FAIL] readelf --dyn-syms has no entry for runtime.mallocgc"
+        fail "the host did not print \"exit${n} ok\""
     fi
+done
 
-    # Summary counts by policy category.
-    DYN_RT=$(readelf --dyn-syms /tmp/host-probe 2>/dev/null | awk '$7!="UND" && $8 ~ /^runtime\./{print $8}' | wc -l | tr -d ' ')
-    DYN_IRT=$(readelf --dyn-syms /tmp/host-probe 2>/dev/null | awk '$7!="UND" && $8 ~ /^internal\/runtime/{print $8}' | wc -l | tr -d ' ')
-    DYN_IABI=$(readelf --dyn-syms /tmp/host-probe 2>/dev/null | awk '$7!="UND" && $8 ~ /^internal\/abi\./{print $8}' | wc -l | tr -d ' ')
-    echo "    exported dynsym runtime.*:             ${DYN_RT}"
-    echo "    exported dynsym internal/runtime/...:  ${DYN_IRT}"
-    echo "    exported dynsym internal/abi.*:        ${DYN_IABI}"
-
-    # Smoke run: the program itself should still work.
-    echo "    running host-probe..."
-    /tmp/host-probe || echo "    [FAIL] host-probe exited non-zero"
-else
-    echo "    [FAIL] host-probe build failed — skipping Phase 3 checks"
-fi
-
-# ---------------------------------------------------------------------------
-# Phase 4: build host-mazdl (same role as smoke/host, but uses mazdl.Open
-# instead of stdlib plugin.Open) and run it against plugin.maz. This is the
-# end-to-end proof that a Phase-2 plugin can be dlopened against a Phase-3
-# host with zero runtime duplication.
-# ---------------------------------------------------------------------------
 echo
-echo "==> PHASE 4: building host-mazdl (mazgo + mazlink + -dlopen-host-exports)"
-cd /work/smoke/host-mazdl
-PHASE4_BUILT=1
-CGO_ENABLED=0 "${MAZGO}" build \
-    "-ldflags=-linkmode=internal -dlopen-host-exports=${POLICY}" \
-    -o /tmp/host-mazdl . || PHASE4_BUILT=0
+echo "==> 2. broken input: a goroutine list without system goroutines"
+echo "       (runtime.Stack, which is what the check used to count)"
+run env MAZSMOKE_INJECT=own-stack "${HOST}" "${PLUGIN}"
+refused "system-goroutine count" "runtime.forcegchelper appears 0 times, want exactly 1"
 
-PHASE4_OK=0
-if [ "${PHASE4_BUILT}" = "1" ]; then
-    file /tmp/host-mazdl
-    echo
-    if [ "${MAZLINK_BUILT}" = "1" ]; then
-        echo "==> running host-mazdl against plugin.maz"
-        if /tmp/host-mazdl /tmp/plugin.maz; then
-            PHASE4_OK=1
-        else
-            echo "    [FAIL] host-mazdl exited non-zero"
-        fi
-    else
-        echo "==> plugin.maz not built; skipping host-mazdl load test"
-    fi
-else
-    echo "    [FAIL] host-mazdl build failed"
-fi
-
-# ---------------------------------------------------------------------------
-# ELF-diff: structural comparison (ref vs candidate).
-# ---------------------------------------------------------------------------
 echo
-if [ -x "${ELFDIFF}" ] && [ "${MAZLINK_BUILT}" = "1" ]; then
-    echo "==> running elf-diff plugin.so vs plugin.maz"
-    "${ELFDIFF}" /tmp/plugin.so /tmp/plugin.maz || true
-elif [ -x "${ELFDIFF}" ]; then
-    echo "==> plugin.maz not built — running elf-diff plugin.so vs itself (ref shape only)"
-    "${ELFDIFF}" /tmp/plugin.so /tmp/plugin.so || true
-else
-    echo "==> elf-diff binary not present at ${ELFDIFF}; skipping structural diff"
-fi
+echo "==> 3. broken input: a system goroutine twice in the list"
+run env MAZSMOKE_INJECT=dup-sysgoroutine "${HOST}" "${PLUGIN}"
+refused "system-goroutine count" "runtime.forcegchelper appears 2 times, want exactly 1"
 
-# ---------------------------------------------------------------------------
-# Reference diagnostic: try stdlib plugin.Open on plugin.maz. Since Phase 2,
-# plugin.maz carries DT_NEEDED=mazarin-host (not a real shared object), so
-# this always fails — it's kept only as a reminder of how far the plugin has
-# diverged from the stdlib Go-plugin shape. Non-fatal.
-# ---------------------------------------------------------------------------
-if [ "${MAZLINK_BUILT}" = "1" ]; then
-    echo
-    echo "==> running stdlib-plugin host against plugin.maz (diagnostic; expected to fail since DT_NEEDED=mazarin-host)"
-    /tmp/host /tmp/plugin.maz 2>&1 || true
-else
-    echo
-    echo "==> plugin.maz was not built; skipping stdlib-plugin diagnostic"
-fi
-
-# ---------------------------------------------------------------------------
-# Overall smoke status: Phase 4 (host-mazdl) is the load-bearing check.
-# ---------------------------------------------------------------------------
 echo
-if [ "${PHASE4_OK}" = "1" ]; then
-    echo "==> SMOKE PASS (Phase 4 exits 1-4 ok)"
+echo "==> 4. broken input: a plugin with its own copy of internal/runtime/..."
+run "${HOST}" "${BROKEN}"
+refused "mazdl.Open" "different host-package policy"
+
+echo
+echo "==> 5. broken input: a file that is not a plugin (the host itself)"
+run "${HOST}" "${HOST}"
+refused "mazdl.Open" "expected ET_DYN"
+
+echo
+echo "==> 6. broken input: a plugin whose runtime.GC is not the host's"
+run env MAZSMOKE_INJECT=other-runtime "${HOST}" "${PLUGIN}"
+refused "one runtime" "the plugin is bound to another runtime"
+
+rm -f "${OUT}"
+echo
+if [ "${FAILED}" -eq 0 ]; then
+    echo "==> SMOKE PASS"
     exit 0
-else
-    echo "==> SMOKE FAIL (Phase 4 did not complete)"
-    exit 1
 fi
+echo "==> SMOKE FAIL"
+exit 1

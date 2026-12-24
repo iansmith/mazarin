@@ -190,7 +190,6 @@ tool (
 	mazzy/cmd/boot-grade
 	mazzy/cmd/check-version
 	mazzy/cmd/compile-constraints
-	mazzy/cmd/elf-diff
 	mazzy/cmd/embedaudit
 	mazzy/cmd/fix-go-elf
 	mazzy/cmd/frameaudit
@@ -216,6 +215,7 @@ tool (
 	mazzy/cmd/go-tr
 	mazzy/cmd/go-wc
 	mazzy/cmd/imageconvert
+	mazzy/cmd/importaudit
 	mazzy/cmd/incbin2goasm
 	mazzy/cmd/maz-reloc
 	mazzy/cmd/mkext2

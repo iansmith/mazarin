@@ -123,11 +123,14 @@ vars:
   KMAZARIN_ELF: '{{.BUILD_DIR}}/kmazarin.elf'
   KMAZARIN_OVERLAY_JSON: '{{.BUILD_DIR}}/kmazarin-overlay.json'
   USERSPACE_OVERLAY_JSON: '{{.BUILD_DIR}}/userspace-overlay.json'
+  # The runtime overlay, on its own so that the mazlink smoke test can pass
+  # it without the tag; see mazlink-smoke-build.
+  MAZ_OVERLAY_FLAG: '-overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}}'
   # How the host-resident packages are compiled. A plugin host and every
   # plugin must pass exactly these flags: mazlink stamps a fingerprint of
   # those packages into both and mazdl refuses a plugin whose stamp differs
   # from its host's.
-  MAZ_ABI_FLAGS: '-overlay={{.ROOT_DIR}}/{{.USERSPACE_OVERLAY_JSON}} -tags mazhost'
+  MAZ_ABI_FLAGS: '{{.MAZ_OVERLAY_FLAG}} -tags mazhost'
   MAIL_MAZ: '{{.BUILD_DIR}}/mail.maz'
 
   # .maz program build artifacts
@@ -225,9 +228,8 @@ vars:
   MAZGO_BIN: bin/mazgo
   MAZGO_TOOLEXEC_BIN: bin/mazgo-toolexec
   # Host-packages policy: the file listing Go packages the plugin should resolve
-  # against the shepherd at load time (via UNDEF dynsym). Same file used by the
-  # smoke test. Production plugin Taskfiles feed this into mazlink via
-  # -dlopen-host-packages.
+  # against the shepherd at load time (via UNDEF dynsym). Plugin Taskfiles
+  # feed this into mazlink via -dlopen-host-packages.
   DLOPEN_HOST_POLICY: mazlink-patches/policy/dlopen-host-packages.txt
   # How a plugin host and a plugin are linked: mazlink in place of the stock
   # linker, internal linking, and the policy file. Every host and plugin
@@ -240,13 +242,9 @@ vars:
   MAZ_TOOLEXEC: '-toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}} -policy={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
   MAZ_HOST_LINK_FLAGS: '{{.MAZ_TOOLEXEC}} "-ldflags=-linkmode=internal -dlopen-host-exports={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
   MAZ_PLUGIN_LINK_FLAGS: '{{.MAZ_TOOLEXEC}} "-ldflags=-linkmode=internal -dlopen-host-packages={{.ROOT_DIR}}/{{.DLOPEN_HOST_POLICY}}"'
-  # Cross-compiled variants used inside the container smoke test. Docker on
-  # Apple Silicon defaults to linux/arm64; linux/amd64 is built for completeness
-  # (and for running under `--platform linux/amd64` emulation when needed).
-  MAZLINK_BIN_LINUX_AMD64: bin/mazlink.linux-amd64
-  MAZGO_BIN_LINUX_AMD64: bin/mazgo.linux-amd64
-  MAZLINK_BIN_LINUX_ARM64: bin/mazlink.linux-arm64
-  MAZGO_BIN_LINUX_ARM64: bin/mazgo.linux-arm64
+  # Where the mazlink smoke test's programs are built, one directory per
+  # architecture.
+  SMOKE_DIR: '{{.BUILD_DIR}}/smoke'
 
 
 
@@ -391,139 +389,141 @@ tasks:
       - '{{.GO}} tool go-echo "Building bin/mazgo-toolexec..."'
       - '{{.GO}} build -o {{.MAZGO_TOOLEXEC_BIN}} ./cmd/mazgo-toolexec'
 
-  mazlink-linux-amd64:
-    run: once
-    desc: Cross-compile bin/mazlink.linux-amd64 (used inside container smoke test)
-    deps: [bin-dir, mazlink-overlay]
-    method: timestamp
-    env:
-      GOEXPERIMENT: ''
-    sources: *mazlink_overlay_sources
-    generates:
-      - '{{.MAZLINK_BIN_LINUX_AMD64}}'
-    cmds:
-      - '{{.GO}} tool go-echo "Cross-compiling mazlink for linux/amd64..."'
-      - 'GOOS=linux GOARCH=amd64 {{.GO}} build -overlay={{.MAZLINK_OVERLAY_JSON}} -o {{.MAZLINK_BIN_LINUX_AMD64}} cmd/link'
-
-  mazgo-linux-amd64:
-    run: once
-    desc: Cross-compile bin/mazgo.linux-amd64 (used inside container smoke test)
-    deps: [bin-dir, mazlink-overlay]
-    method: timestamp
-    env:
-      GOEXPERIMENT: ''
-    sources: *mazlink_overlay_sources
-    generates:
-      - '{{.MAZGO_BIN_LINUX_AMD64}}'
-    cmds:
-      - '{{.GO}} tool go-echo "Cross-compiling mazgo for linux/amd64..."'
-      - 'GOOS=linux GOARCH=amd64 {{.GO}} build -overlay={{.MAZLINK_OVERLAY_JSON}} -o {{.MAZGO_BIN_LINUX_AMD64}} cmd/go'
-
-  mazlink-linux-arm64:
-    run: once
-    desc: Cross-compile bin/mazlink.linux-arm64 (priority target — matches Apple Silicon docker default)
-    deps: [bin-dir, mazlink-overlay]
-    method: timestamp
-    env:
-      GOEXPERIMENT: ''
-    sources: *mazlink_overlay_sources
-    generates:
-      - '{{.MAZLINK_BIN_LINUX_ARM64}}'
-    cmds:
-      - '{{.GO}} tool go-echo "Cross-compiling mazlink for linux/arm64..."'
-      - 'GOOS=linux GOARCH=arm64 {{.GO}} build -overlay={{.MAZLINK_OVERLAY_JSON}} -o {{.MAZLINK_BIN_LINUX_ARM64}} cmd/link'
-
-  mazgo-linux-arm64:
-    run: once
-    desc: Cross-compile bin/mazgo.linux-arm64 (priority target — matches Apple Silicon docker default)
-    deps: [bin-dir, mazlink-overlay]
-    method: timestamp
-    env:
-      GOEXPERIMENT: ''
-    sources: *mazlink_overlay_sources
-    generates:
-      - '{{.MAZGO_BIN_LINUX_ARM64}}'
-    cmds:
-      - '{{.GO}} tool go-echo "Cross-compiling mazgo for linux/arm64..."'
-      - 'GOOS=linux GOARCH=arm64 {{.GO}} build -overlay={{.MAZLINK_OVERLAY_JSON}} -o {{.MAZGO_BIN_LINUX_ARM64}} cmd/go'
-
   mazlink-clean:
     desc: Remove all mazlink/mazgo binaries and overlay (forces rebuild on next build)
     cmds:
-      - '{{.GO}} tool go-rm -f {{.MAZLINK_BIN}} {{.MAZGO_BIN}} {{.MAZLINK_BIN_LINUX_AMD64}} {{.MAZGO_BIN_LINUX_AMD64}} {{.MAZLINK_BIN_LINUX_ARM64}} {{.MAZGO_BIN_LINUX_ARM64}} {{.MAZLINK_OVERLAY_JSON}}'
+      - '{{.GO}} tool go-rm -f {{.MAZLINK_BIN}} {{.MAZGO_BIN}} {{.MAZLINK_OVERLAY_JSON}}'
 
-  # The container's Go must be the Go that built bin/mazlink.linux-* and
-  # bin/mazgo.linux-*: the smoke test runs them against the container's
-  # GOROOT and its compile tool, and they refuse another version. So the
-  # image tag is not written down anywhere; it is the version of the go
-  # command these tasks run, which under GOTOOLCHAIN=auto is go.mod's
-  # toolchain line (or the local Go, if that is newer).
+  # ---------------------------------------------------------------------------
+  # mazlink smoke test: a plugin host and a plugin, linked the way production
+  # links them, run as Linux programs in a container.
   #
-  # No sources: the version can change with no file in smoke/ changing.
-  # docker build runs every time and its own layer cache makes that cheap.
+  # What it adds to the other checks. The host tests in mazarin/mazdl link
+  # fixtures and bind them, but run no plugin code. importaudit reads the
+  # shipped files. A boot runs every shipped plugin, on Mazarin, and asserts
+  # nothing about the runtime. Here plugin code runs: its package inits, its
+  # calls into the host's runtime through the PLT, its allocations on the
+  # host's heap; and the host asserts that there is one runtime (system
+  # goroutines counted, MemStats). It is also the only run of mazdl's Linux
+  # side (host_register.go, mmap_linux.go).
+  #
+  # The programs are built here, on the build machine, with the variables the
+  # production tasks use, so the flags cannot drift. The container has no Go
+  # in it; it only runs the result.
+  #
+  # Differences from a production host that are left, and why:
+  #
+  #   - No "-tags mazhost" (MAZ_OVERLAY_FLAG in place of MAZ_ABI_FLAGS), for
+  #     host and plugin alike. The tag selects mazdl's Mazarin side, where
+  #     RegisterHost asks the kernel for the host's symbols with a Mazarin
+  #     syscall (SysGetOwnExports); Linux answers ENOSYS. Without the tag
+  #     RegisterHost reads the host's own .dynsym. The runtime overlay does
+  #     carry over. The production side of this difference is covered by
+  #     importaudit, which checks every shipped .maz against the .symtab the
+  #     kernel serves.
+  #   - The host's PT_INTERP names glibc's loader, which is why the image is
+  #     a glibc Linux. On Mazarin nothing reads PT_INTERP.
+  #
+  # Each check is also run on an input made to fail it, and the test fails
+  # if that input passes:
+  #
+  #   - importaudit, on a plugin linked with a policy that lacks
+  #     internal/runtime/... and so carries its own copy of it;
+  #   - mazdl, loading that plugin (run-smoke.sh);
+  #   - the system-goroutine count, on a dump with no system goroutine and
+  #     on one with a goroutine twice (run-smoke.sh).
+  #
+  # No sources: mazgo's own cache decides what is rebuilt.
+  # ---------------------------------------------------------------------------
+  mazlink-smoke-build:
+    internal: true
+    deps: [check-env, mazgo-build, mazlink-build, mazgo-toolexec-build, 'mazarin:userspace-overlay']
+    requires:
+      vars: [SMOKE_ARCH]
+    vars:
+      OUT: '{{.SMOKE_DIR}}/{{.SMOKE_ARCH}}'
+      BROKEN_POLICY: '{{.ROOT_DIR}}/smoke/policy-without-internal-runtime.txt'
+    cmds:
+      - '{{.GO}} tool go-mkdir {{.OUT}}'
+      - '{{.GO}} tool go-echo "Building the smoke host for linux/{{.SMOKE_ARCH}} (the flags of shepherd.elf, less -tags mazhost)..."'
+      - |
+        CGO_ENABLED=0 GOARCH={{.SMOKE_ARCH}} GOOS=linux \
+        {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
+          {{.MAZ_OVERLAY_FLAG}} \
+          {{.MAZ_HOST_COMPILE_FLAGS}} \
+          {{.MAZ_HOST_LINK_FLAGS}} \
+          -o {{.OUT}}/host-mazdl ./smoke/host-mazdl
+      - '{{.GO}} tool go-echo "Building the smoke plugin for linux/{{.SMOKE_ARCH}} (the flags of a .maz, less -tags mazhost)..."'
+      - |
+        CGO_ENABLED=0 GOARCH={{.SMOKE_ARCH}} GOOS=linux \
+        {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
+          -buildmode=plugin \
+          {{.MAZ_OVERLAY_FLAG}} \
+          {{.MAZ_PLUGIN_LINK_FLAGS}} \
+          {{.GCFLAGS}} -o {{.OUT}}/plugin.maz ./smoke/plugin
+      # The broken input. Its link flags are written out because they must
+      # name another policy file than MAZ_PLUGIN_LINK_FLAGS does.
+      - '{{.GO}} tool go-echo "Building the broken smoke plugin (its own copy of internal/runtime/...)..."'
+      - |
+        CGO_ENABLED=0 GOARCH={{.SMOKE_ARCH}} GOOS=linux \
+        {{.ROOT_DIR}}/{{.MAZGO_BIN}} build \
+          -buildmode=plugin \
+          {{.MAZ_OVERLAY_FLAG}} \
+          -toolexec="{{.ROOT_DIR}}/{{.MAZGO_TOOLEXEC_BIN}} {{.ROOT_DIR}}/{{.MAZLINK_BIN}} -policy={{.BROKEN_POLICY}}" \
+          "-ldflags=-linkmode=internal -dlopen-host-packages={{.BROKEN_POLICY}}" \
+          {{.GCFLAGS}} -o {{.OUT}}/plugin-owncopy.maz ./smoke/plugin
+      - '{{.GO}} tool go-echo "importaudit: the smoke plugin against the smoke host (must pass)..."'
+      - '{{.GO}} tool importaudit -host {{.OUT}}/host-mazdl -policy {{.DLOPEN_HOST_POLICY}} {{.OUT}}/plugin.maz'
+      - '{{.GO}} tool go-echo "importaudit: the broken smoke plugin (must be refused, for its own internal/runtime/...)..."'
+      # silent: Task would print the command, and with it the text "[FAIL]".
+      - silent: true
+        cmd: |
+          if {{.GO}} tool importaudit -host {{.OUT}}/host-mazdl -policy {{.DLOPEN_HOST_POLICY}} {{.OUT}}/plugin-owncopy.maz > {{.OUT}}/importaudit-owncopy.log 2>&1; then
+            echo "    [FAIL] importaudit passed a plugin that carries its own internal/runtime/...; see {{.OUT}}/importaudit-owncopy.log"
+            exit 1
+          fi
+          case "$({{.GO}} tool go-cat {{.OUT}}/importaudit-owncopy.log)" in
+            *"function of host-resident package internal/runtime/"*) echo "    [OK] refused: the plugin defines functions of internal/runtime/..." ;;
+            *) echo "    [FAIL] importaudit refused the broken plugin, but not for its own internal/runtime/...; see {{.OUT}}/importaudit-owncopy.log"; exit 1 ;;
+          esac
+
+  # The image is a glibc Linux and nothing else: the smoke programs are
+  # built outside it.
   mazlink-smoke-image:
-    run: once
-    desc: Build mazlink-smoke Docker image (alpine + the go.mod toolchain's Go + gcc) for host arch
-    vars: &smoke_image_vars
-      SMOKE_GO_VERSION:
-        sh: '{{.GO}} env GOVERSION'
+    internal: true
+    requires:
+      vars: [SMOKE_ARCH]
     cmds:
-      - docker build --build-arg GO_VERSION={{trimPrefix "go" .SMOKE_GO_VERSION}} -t mazlink-smoke:latest smoke
+      - docker build --platform linux/{{.SMOKE_ARCH}} -t mazlink-smoke:{{.SMOKE_ARCH}} smoke
 
-  mazlink-smoke-image-amd64:
-    run: once
-    desc: Build mazlink-smoke Docker image for linux/amd64 (runs under QEMU on arm64 hosts)
-    vars: *smoke_image_vars
+  mazlink-smoke-run:
+    internal: true
+    requires:
+      vars: [SMOKE_ARCH]
     cmds:
-      - docker build --platform linux/amd64 --build-arg GO_VERSION={{trimPrefix "go" .SMOKE_GO_VERSION}} -t mazlink-smoke:amd64 smoke
-
-  # elf-diff binaries — cross-compiled per target arch for the container smoke
-  # test. Used to compare plugin.so (stock cgo reference) against plugin.maz
-  # (mazlink candidate) structurally.
-  elf-diff-linux-amd64:
-    run: once
-    desc: Cross-compile bin/elf-diff.linux-amd64 for use inside the smoke container
-    deps: [bin-dir]
-    env:
-      GOEXPERIMENT: ''
-    cmds:
-      - 'GOOS=linux GOARCH=amd64 CGO_ENABLED=0 {{.GO}} build -o bin/elf-diff.linux-amd64 ./cmd/elf-diff'
-    status:
-      - test -f bin/elf-diff.linux-amd64
-
-  elf-diff-linux-arm64:
-    run: once
-    desc: Cross-compile bin/elf-diff.linux-arm64 for use inside the smoke container
-    deps: [bin-dir]
-    env:
-      GOEXPERIMENT: ''
-    cmds:
-      - 'GOOS=linux GOARCH=arm64 CGO_ENABLED=0 {{.GO}} build -o bin/elf-diff.linux-arm64 ./cmd/elf-diff'
-    status:
-      - test -f bin/elf-diff.linux-arm64
+      - task: mazlink-smoke-build
+        vars: {SMOKE_ARCH: '{{.SMOKE_ARCH}}'}
+      - task: mazlink-smoke-image
+        vars: {SMOKE_ARCH: '{{.SMOKE_ARCH}}'}
+      - docker run --rm --platform linux/{{.SMOKE_ARCH}} -v "{{.ROOT_DIR}}/smoke:/smoke:ro" -v "{{.ROOT_DIR}}/{{.SMOKE_DIR}}/{{.SMOKE_ARCH}}:/built:ro" mazlink-smoke:{{.SMOKE_ARCH}} /smoke/run-smoke.sh /built
 
   mazlink-smoke:
-    desc: Linux container smoke test — build plugin.maz via mazlink, elf-diff against stock plugin.so, host loads it (arch auto-detected)
-    deps:
-      - mazlink-linux-amd64
-      - mazgo-linux-amd64
-      - mazlink-linux-arm64
-      - mazgo-linux-arm64
-      - elf-diff-linux-amd64
-      - elf-diff-linux-arm64
-      - mazlink-smoke-image
+    desc: Linux container smoke test — a host and a plugin linked like production, the plugin loaded and run (this machine's architecture)
     cmds:
-      - docker run --rm -v "$(pwd):/work" -w /work mazlink-smoke:latest /work/smoke/run-smoke.sh
+      - task: mazlink-smoke-run
+        vars: {SMOKE_ARCH: '{{ARCH}}'}
 
   mazlink-smoke-amd64:
-    desc: Linux container smoke test forced to linux/amd64 (via QEMU on arm64 hosts) — exercises amd64 mazlink/mazdl path
-    deps:
-      - mazlink-linux-amd64
-      - mazgo-linux-amd64
-      - elf-diff-linux-amd64
-      - mazlink-smoke-image-amd64
+    desc: The mazlink smoke test for linux/amd64 (emulated on an arm64 machine)
     cmds:
-      - docker run --rm --platform linux/amd64 -v "$(pwd):/work" -w /work mazlink-smoke:amd64 /work/smoke/run-smoke.sh
+      - task: mazlink-smoke-run
+        vars: {SMOKE_ARCH: amd64}
+
+  mazlink-smoke-arm64:
+    desc: The mazlink smoke test for linux/arm64 (emulated on an amd64 machine)
+    cmds:
+      - task: mazlink-smoke-run
+        vars: {SMOKE_ARCH: arm64}
 
   # ===========================================================================
   # Boot Image Conversion
@@ -690,6 +690,15 @@ tasks:
       - '{{.DISK_IMAGE}}'
     cmds:
       - '{{.GO}} tool go-echo "Creating ext2 disk image (ARM64)..."'
+      # Every .maz below must load into its host: shepherd.elf, except
+      # gvisor.maz, which net.elf loads (maz/net/host/loader.go). linux-ui.maz
+      # and mail-ui.maz are opened by linux.maz and maildb.maz, which run in a
+      # shepherd, so their host is the shepherd too. importaudit fails the build
+      # on an import the host lacks; without it that shows at boot. A .maz added
+      # to the mkext2 line belongs in one of these two lists as well.
+      - '{{.GO}} tool go-echo "Auditing ARM64 .maz imports against their hosts (importaudit)..."'
+      - '{{.GO}} tool importaudit -host {{.SHEPHERD_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ}} {{.LINUX_MAZ}} {{.SLIDES_MAZ}} {{.MAIL_MAZ}} {{.HELLOWORLD_MAZ}} {{.PREFS_MAZ}} {{.FONTSVC_MAZ}} {{.KEYMAPPER_MAZ}} {{.LINUX_UI_MAZ}} {{.FTI_MAZ}} {{.MAILDB_MAZ}} {{.MAIL_UI_MAZ}} {{.XFERTEST_MAZ}} {{.TRANSFERTEST_MAZ}} {{.TRANSFERPROBE_MAZ}} {{.SHARETEST_MAZ}} {{.SHAREPROBE_MAZ}} {{.TEST_FIXTURE_HTTP_MAZ}} {{.SOPHIE_MAZ}} {{.PROTOCOL_HTTP_MAZ}}'
+      - '{{.GO}} tool importaudit -host {{.NET_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.GVISOR_MAZ}}'
       - '{{.GO}} tool go-mkdir {{.BUILD_DIR}}/disk-staging-arm64'
       - '{{.GO}} tool go-cp config/startup.arm64.toml {{.BUILD_DIR}}/disk-staging-arm64/startup.toml'
       - '{{.GO}} tool go-cp config/rachel.arm64.toml {{.BUILD_DIR}}/disk-staging-arm64/rachel.toml'
@@ -741,6 +750,10 @@ tasks:
       - '{{.DISK_AMD64_IMAGE}}'
     cmds:
       - '{{.GO}} tool go-echo "Creating ext2 disk image for x86_64..."'
+      # See disk-arm64: every .maz must load into its host.
+      - '{{.GO}} tool go-echo "Auditing x86_64 .maz imports against their hosts (importaudit)..."'
+      - '{{.GO}} tool importaudit -host {{.SHEPHERD_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.RACHEL_MAZ_AMD64}} {{.LINUX_MAZ_AMD64}} {{.SLIDES_MAZ_AMD64}} {{.MAIL_MAZ_AMD64}} {{.HELLOWORLD_MAZ_AMD64}} {{.PREFS_MAZ_AMD64}} {{.FONTSVC_MAZ_AMD64}} {{.KEYMAPPER_MAZ_AMD64}} {{.LINUX_UI_MAZ_AMD64}} {{.FTI_MAZ_AMD64}} {{.MAILDB_MAZ_AMD64}} {{.MAIL_UI_MAZ_AMD64}} {{.SOPHIE_MAZ_AMD64}} {{.PROTOCOL_HTTP_MAZ_AMD64}}'
+      - '{{.GO}} tool importaudit -host {{.NET_AMD64_ELF}} -policy {{.DLOPEN_HOST_POLICY}} {{.GVISOR_MAZ_AMD64}}'
       # Stage amd64 binaries in a subdirectory so we don't overwrite ARM64 build artifacts
       - '{{.GO}} tool go-mkdir {{.BUILD_DIR}}/disk-staging-amd64'
       - '{{.GO}} tool go-cp {{.SHEPHERD_AMD64_ELF}} {{.BUILD_DIR}}/disk-staging-amd64/shepherd.elf'

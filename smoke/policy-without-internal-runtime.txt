@@ -1,0 +1,24 @@
+# A deliberately wrong host-packages policy, for the mazlink smoke test.
+#
+# It is mazlink-patches/policy/dlopen-host-packages.txt without the
+# "internal/runtime/..." line. A plugin linked with it carries its own
+# copy of internal/runtime/maps, internal/runtime/atomic and the rest,
+# which is the mistake the smoke test's checks must catch: importaudit
+# must report the duplicated functions, and mazdl must refuse to load
+# the plugin because its policy is not the host's.
+#
+# It does not have to track the real policy. Any list that differs from
+# it and leaves out internal/runtime/... does the job.
+
+runtime
+internal/abi
+internal/cpu
+internal/bytealg
+internal/goarch
+internal/goos
+internal/goexperiment
+
+mazzy/mazarin/mazdl
+mazzy/mazarin/mazhost
+
+mazzy/mazarin/fsclient
