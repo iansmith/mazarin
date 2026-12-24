@@ -567,9 +567,8 @@ func simpleMain() {
 	}
 
 	// Initialize VirtIO network device: PCI discovery + handshake (MAZ-19),
-	// RX pre-posting (MAZ-22), TX buffer (MAZ-20), MSI-X config (MAZ-26),
-	// device-manager registration (MAZ-23). IRQs are enabled below alongside
-	// the block wire-up.
+	// RX pre-posting (MAZ-22), TX buffer (MAZ-20), MSI-X config (MAZ-26).
+	// IRQs are enabled below alongside the block wire-up.
 	if !net.Init() {
 		klog.Errf("[Main] VirtIO Net init failed (no device found?)\n")
 	} else {

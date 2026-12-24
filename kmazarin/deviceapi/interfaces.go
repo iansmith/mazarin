@@ -2,16 +2,7 @@
 // This breaks import cycles between device and driver packages.
 package deviceapi
 
-import (
-	"errors"
-	"mazzy/kmazarin/dtb"
-)
-
-// ErrNotMyDevice is returned by Init when a driver determines this device
-// is not the type it handles. This allows multiple drivers to match the same
-// compatible string (e.g., multiple VirtIO device types all match "virtio,mmio").
-// The device manager will try the next matching driver when this error is returned.
-var ErrNotMyDevice = errors.New("not my device type")
+import "mazzy/kmazarin/dtb"
 
 // Discoverable handles DTB matching and device initialization.
 // All device drivers implement this interface.
@@ -36,7 +27,7 @@ type Discoverable interface {
 type Closable interface {
 	// Name returns a human-readable device name.
 	// Used for device lookup and debugging.
-	// Example: "pl011-uart", "virtio-rng", "gicv2"
+	// Example: "pl011-uart", "gicv2"
 	Name() string
 
 	// Close shuts down the device and releases resources.
@@ -60,21 +51,6 @@ type ByteStream interface {
 	Write(p []byte) (n int, err error)
 }
 
-// RandomSource is for random number generators.
-// Examples: VirtIO RNG, hardware RNG, TPM
-type RandomSource interface {
-	Closable
-
-	// Read fills p with random bytes.
-	// Returns number of bytes read and any error.
-	// Should not block - returns immediately with available entropy.
-	Read(p []byte) (n int, err error)
-
-	// IsRandomSource is a marker method to distinguish RandomSource from ByteStream.
-	// Both interfaces have Read(), but only RandomSource has this marker.
-	IsRandomSource()
-}
-
 // BlockDevice is for block storage devices.
 // Examples: Hard disks, SSDs, SD cards, NVMe
 type BlockDevice interface {
@@ -86,22 +62,6 @@ type BlockDevice interface {
 
 	// NumBlocks returns the total number of blocks on the device.
 	NumBlocks() uint64
-}
-
-// NetDevice is for network interface devices.
-// Examples: VirtIO net, hardware Ethernet NICs.
-//
-// MAZ-28 removed the synchronous SendTx and DrainRx methods that lived
-// here in MAZ-23. The raw L2 surface is now driven by io_uring from
-// userspace (net.elf): IOUringOpNetSubmitTx for transmit,
-// IOUringOpNetRearmDesc + an in-kernel IRQ→CQE push for receive.
-// What the interface still owns is the bare device handle: name,
-// shutdown, and the MAC address.
-type NetDevice interface {
-	Closable
-
-	// MAC returns the device's 6-byte hardware (MAC) address.
-	MAC() [6]uint8
 }
 
 // Clock is for time sources.
@@ -116,92 +76,6 @@ type Clock interface {
 	// May return error if clock is read-only.
 	SetTime(seconds, nanoseconds uint64) error
 }
-
-// Display is for framebuffer and display devices.
-// Examples: Simple framebuffer, VirtIO GPU, hardware framebuffers
-type Display interface {
-	Closable
-
-	// GetInfo returns framebuffer information.
-	GetInfo() *FramebufferInfo
-
-	// Blit copies pixels to the framebuffer at (x, y).
-	// pixels must be in the format specified by GetInfo().
-	Blit(x, y int, width, height int, pixels []byte) error
-
-	// Clear fills the entire framebuffer with the given color.
-	Clear(color uint32) error
-}
-
-// FramebufferInfo describes a framebuffer's properties
-type FramebufferInfo struct {
-	Width       uint32      // Width in pixels
-	Height      uint32      // Height in pixels
-	Stride      uint32      // Bytes per line
-	PixelFormat PixelFormat // Pixel format
-	BaseAddr    uintptr     // Physical framebuffer address
-}
-
-// PixelFormat describes how pixels are encoded
-type PixelFormat int
-
-const (
-	PixelFormatRGB888  PixelFormat = iota // 24-bit RGB (8:8:8)
-	PixelFormatRGBA888                    // 32-bit RGBA (8:8:8:8)
-	PixelFormatBGR888                     // 24-bit BGR (8:8:8)
-	PixelFormatBGRA888                    // 32-bit BGRA (8:8:8:8)
-)
-
-// InputDevice is for input devices.
-// Examples: Keyboard, mouse, touchscreen, VirtIO input
-type InputDevice interface {
-	Closable
-
-	// ReadEvent reads the next input event.
-	// Blocks until an event is available.
-	ReadEvent() (*InputEvent, error)
-}
-
-// InputEvent represents an input event
-type InputEvent struct {
-	Type  InputEventType // Event type
-	Code  uint16         // Event code (key code, button, etc.)
-	Value int32          // Event value (pressed/released, position, etc.)
-}
-
-// InputEventType identifies the type of input event
-type InputEventType uint16
-
-const (
-	InputEventKey InputEventType = iota // Keyboard or button
-	InputEventRel                       // Relative movement (mouse)
-	InputEventAbs                       // Absolute position (touchscreen)
-)
-
-// GPIO is for general-purpose I/O pins.
-// Examples: Raspberry Pi GPIO, SoC GPIO controllers
-type GPIO interface {
-	Closable
-
-	// SetPin sets a pin to high (true) or low (false)
-	SetPin(pin uint32, value bool) error
-
-	// GetPin reads the current value of a pin
-	GetPin(pin uint32) (bool, error)
-
-	// SetMode configures the pin mode (input, output, etc.)
-	SetMode(pin uint32, mode PinMode) error
-}
-
-// PinMode represents GPIO pin configuration
-type PinMode uint8
-
-const (
-	PinModeInput  PinMode = iota // Input mode
-	PinModeOutput                // Output mode
-	PinModeAlt0                  // Alternate function 0
-	PinModeAlt1                  // Alternate function 1
-)
 
 // InterruptController manages hardware interrupts.
 // Examples: ARM GIC, RISC-V PLIC, x86 APIC
