@@ -1,6 +1,6 @@
 // forkexecchild is the trivial child binary for the MAZ-114 fork+exec+wait4
 // acceptance smoke. It is fork+exec'd by /forkexectest.elf (the parent) and
-// exercised in four scenarios, and by xfertest; its only job is to behave like a real Linux
+// exercised in five scenarios, and by xfertest; its only job is to behave like a real Linux
 // child so the parent can observe the round trip via wait4.
 //
 // Built as a FULL ELF (the net.elf / fs.elf shape), NOT a .maz plugin: the
@@ -21,6 +21,11 @@
 //	    child's cwd between clone and execve, so the printed cwd + the fact the
 //	    parent reads it back over the pipe proves the in-child intent took
 //	    effect (DoD item 2).
+//	forkexecchild --quit
+//	    send itself SIGQUIT until the Go runtime's handler has ended the
+//	    process: the handler calls exit(2) and never returns, so the thread
+//	    dies inside a signal handler (MAZ-228). Exit 68 when the handler has
+//	    not run after quitLimit.
 //	forkexecchild --write-exit <path> <text>
 //	    write text to a new file and exit 0 without closing it. For
 //	    xfertest's [filetest] stage (MAZ-260), as is the next one.
@@ -35,7 +40,14 @@ package main
 import (
 	"os"
 	"strconv"
+	"syscall"
+	"time"
 )
+
+// quitLimit is how long --quit waits for its signal. The kernel delivers one
+// only at some of its thread switches, which can take seconds on a busy
+// machine, so the signal is sent over and over with a short sleep between.
+const quitLimit = 60 * time.Second
 
 func main() {
 	args := os.Args
@@ -87,6 +99,14 @@ func main() {
 			os.Exit(71)
 		}
 		os.Exit(int(fi.Size()))
+	}
+	if args[1] == "--quit" {
+		for start := time.Now(); time.Since(start) < quitLimit; time.Sleep(time.Millisecond) {
+			if err := syscall.Kill(syscall.Getpid(), syscall.SIGQUIT); err != nil {
+				os.Exit(69)
+			}
+		}
+		os.Exit(68)
 	}
 
 	// Default stage: exit with the requested status.

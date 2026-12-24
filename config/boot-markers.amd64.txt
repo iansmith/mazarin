@@ -31,7 +31,8 @@
 #
 #   - forkexectest's three fork/exec stages print `FAIL ... fork/exec
 #     /forkexecchild.elf: function not implemented` (process clone is ENOSYS
-#     on amd64, MAZ-157).
+#     on amd64, MAZ-157). Its fifth stage prints `SKIP exit in handler` for
+#     the same reason.
 #   - `[fpregs] FAIL preempt` and `[fpregs] FAIL syscall`: a thread gets its
 #     MXCSR back with the inexact flag (bit 5) set by other code. The x86_64
 #     kernel saves X0..X15 for a thread and not MXCSR. Found when xfertest
@@ -63,6 +64,7 @@
 [forkexectest] PASS in-child intent
 [forkexectest] PASS concurrent
 [forkexectest] PASS clean failure
+[forkexectest] PASS exit in handler
 [forkexectest] PASS all checks done
 
 # xfertest, in the order its stages run

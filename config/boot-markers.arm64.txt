@@ -53,6 +53,7 @@
 [forkexectest] PASS in-child intent
 [forkexectest] PASS concurrent
 [forkexectest] PASS clean failure
+[forkexectest] PASS exit in handler
 [forkexectest] PASS all checks done
 
 # xfertest, in the order its stages run
