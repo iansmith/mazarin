@@ -121,25 +121,16 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		objabi.ElfRelocOffset + objabi.RelocType(elf.R_X86_64_REX_GOTPCRELX):
 		su := ldr.MakeSymbolUpdater(s)
 		if targType != sym.SDYNIMPORT {
-			// mazlink: plugin+internal depends on GOT indirection for the
-			// double-deref pattern emitted by -dynlink code. The compiler
-			// emits `movq sym@GOTPCREL(%rip), %reg; movq (%reg), ...` for
-			// -dynlink plugin globals; rewriting MOVQ→LEAQ here collapses
-			// the two derefs into one and crashes runtime.addmoduledata.
-			// Always fall through to AddGotSym with GLOB_DAT so dlopen
-			// fills the GOT entry with the symbol address at load time.
-			if !(target.IsPlugin() && target.IsInternal()) {
-				// have symbol
-				sData := ldr.Data(s)
-				if r.Off() >= 2 && sData[r.Off()-2] == 0x8b {
-					su.MakeWritable()
-					// turn MOVQ of GOT entry into LEAQ of symbol itself
-					writeableData := su.Data()
-					writeableData[r.Off()-2] = 0x8d
-					su.SetRelocType(rIdx, objabi.R_PCREL)
-					su.SetRelocAdd(rIdx, r.Add()+4)
-					return true
-				}
+			// have symbol
+			sData := ldr.Data(s)
+			if r.Off() >= 2 && sData[r.Off()-2] == 0x8b {
+				su.MakeWritable()
+				// turn MOVQ of GOT entry into LEAQ of symbol itself
+				writeableData := su.Data()
+				writeableData[r.Off()-2] = 0x8d
+				su.SetRelocType(rIdx, objabi.R_PCREL)
+				su.SetRelocAdd(rIdx, r.Add()+4)
+				return true
 			}
 		}
 
