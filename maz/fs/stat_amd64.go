@@ -29,12 +29,12 @@ import (
 //	96: st_mtime_nsec (int64)
 //	104: st_ctime  (int64)
 //	112: st_ctime_nsec (int64)
-func writeStatBuf(buf []byte, inode *ext2.Inode, inum uint32) {
+func writeStatBuf(buf []byte, inode *ext2.Inode, dev uint64, inum uint32) {
 	for i := range buf[:128] {
 		buf[i] = 0
 	}
 	le := binary.LittleEndian
-	le.PutUint64(buf[0:], 0)                        // st_dev
+	le.PutUint64(buf[0:], dev)                      // st_dev
 	le.PutUint64(buf[8:], uint64(inum))              // st_ino
 	le.PutUint64(buf[16:], uint64(inode.LinksCount)) // st_nlink (uint64 on x86_64!)
 	le.PutUint32(buf[24:], uint32(inode.Mode))       // st_mode

@@ -46,6 +46,12 @@ const FSWriteAppend uint32 = 1
 // values are seconds since 1970.
 const FSTimeKeep = ^uint64(0)
 
+// FileID is the number by which clients know an open file. The inode number
+// alone will not do: each mount has its own, and they repeat. dev is the st_dev
+// of the file, 1 for the root mount and 2 for /tmp. ext2 inode numbers here are
+// far below 1<<31.
+func FileID(dev uint64, inum uint32) uint32 { return uint32(dev&1)<<31 | inum }
+
 // FSIPCReqPayload is the payload for ProtoFSIPCReq messages.
 // Sent by any shepherd to request a file operation from fs.
 //

@@ -208,8 +208,8 @@ func (c *clientImpl) setPathLocked(path string) uint16 {
 
 // Open opens a file on the fs shepherd.
 // Returns (handle, inum, ftype, size, err). ftype: 1=file, 2=dir.
-// inum is the ext2 inode number, exposed so callers can key per-file
-// state by inode (matching Linux's VMA-survives-close semantic) rather
+// inum is the file's ipc.FileID, exposed so callers can key per-file
+// state by file (matching Linux's VMA-survives-close semantic) rather
 // than by the fd-side handle.
 func (c *clientImpl) Open(path string, flags, mode uint32) (handle uint32, inum uint32, ftype uint8, size uint32, err error) {
 	c.mu.Lock()

@@ -354,11 +354,11 @@ func (s *fsIPCServer) ipcOpen(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 				return
 			}
 			fsys.PinInode(h.inum)
-			// Pack inum into Result0 upper 32 bits so the linux shepherd
-			// can key its mmap page cache by inode rather than fd. Linux
-			// semantics keep mmap pages alive across close; the cache
-			// must therefore be inode-keyed so fd reuse can't collide.
-			resp.Result0 = uint64(h.inum)<<32 | uint64(handle)
+			// Pack the file's ID into Result0 upper 32 bits so the linux
+			// shepherd can key its mmap page cache and its pending writes
+			// by file rather than fd. Linux semantics keep mmap pages alive
+			// across close, so fd reuse must not collide.
+			resp.Result0 = uint64(ipc.FileID(kind.dev(), h.inum))<<32 | uint64(handle)
 			resp.Result1 = uint64(h.ftype)<<32 | uint64(h.size)
 			return
 		}
@@ -409,7 +409,7 @@ func (s *fsIPCServer) ipcOpen(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 		return
 	}
 	fsys.PinInode(h.inum)
-	resp.Result0 = uint64(h.inum)<<32 | uint64(handle)
+	resp.Result0 = uint64(ipc.FileID(kind.dev(), h.inum))<<32 | uint64(handle)
 	resp.Result1 = uint64(h.ftype)<<32 | uint64(h.size)
 }
 
@@ -520,7 +520,7 @@ func (s *fsIPCServer) ipcStat(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *i
 		resp.Err = ext2ToErrno(err)
 		return
 	}
-	writeStatBuf(conn.dataArea(), inode, inum)
+	writeStatBuf(conn.dataArea(), inode, kind.dev(), inum)
 	resp.DataLen = 128
 }
 
@@ -537,7 +537,7 @@ func (s *fsIPCServer) ipcFstat(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp *
 		resp.Err = ext2ToErrno(err)
 		return
 	}
-	writeStatBuf(conn.dataArea(), inode, h.inum)
+	writeStatBuf(conn.dataArea(), inode, h.kind.dev(), h.inum)
 	resp.DataLen = 128
 }
 
@@ -747,7 +747,7 @@ func (s *fsIPCServer) ipcStatfs(conn *fsIPCConn, req *ipc.FSIPCReqPayload, resp 
 		uint64(sb.FreeBlocksCount - min(sb.RBlocksCount, sb.FreeBlocksCount)), // f_bavail
 		uint64(sb.InodesCount),        // f_files
 		uint64(sb.FreeInodesCount),    // f_ffree
-		uint64(kind) + 1,              // f_fsid, one for each mount
+		kind.dev(),                    // f_fsid
 		255,                           // f_namelen
 		uint64(fsys.BlockSizeBytes()), // f_frsize
 		flags,                         // f_flags

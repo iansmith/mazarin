@@ -46,6 +46,9 @@ const (
 	mountTmp                   // /tmp — ext2 on MemBlockDevice ramdisk (read-write)
 )
 
+// dev is the device number of the mount, the st_dev of its files.
+func (k mountKind) dev() uint64 { return uint64(k) + 1 }
+
 // mountTable tracks mounted filesystems and resolves paths to the correct one.
 type mountTable struct {
 	root   *ext2.FileSystem // / — ext2 on VirtIO block device (read-only)
