@@ -8,8 +8,10 @@ import (
 
 	"mazzy/maz/linux/internal/fdtable"
 	"mazzy/mazarin/fsclient"
+	"mazzy/mazarin/sys"
 	"mazzy/shared/ipc"
 	"mazzy/shared/queue"
+	"mazzy/shared/sysid"
 )
 
 const testSID = 5
@@ -22,6 +24,7 @@ type fakeFS struct {
 	handles map[uint32]*fakeFile
 	next    uint32
 	room    int              // bytes the disk still takes
+	full    bool             // no file can grow
 	fail    map[string]int32 // errno of an operation by name
 	syncs   int
 	statted func() // called once, after the next Stat has its answer
@@ -71,6 +74,9 @@ func (f *fakeFS) Write(h uint32, off int64, data []byte) (int, error) {
 	}
 	if err := f.failing("write"); err != nil {
 		return 0, err
+	}
+	if f.full && int(off)+len(data) > len(file.data) {
+		return 0, fsclient.ErrnoErr(enospc)
 	}
 	n := min(len(data), f.room, f.DataLen())
 	if n == 0 {
@@ -461,4 +467,133 @@ func TestStdinKeepsTheRestOfALine(t *testing.T) {
 	if reqs.Len() != 1 || lines.Len() != 0 {
 		t.Fatalf("%d reads and %d lines left", reqs.Len(), lines.Len())
 	}
+}
+
+// request makes the system call request that the kernel would send for sid.
+func request(sid int16, id sysid.ID, page []byte, args ...uint64) sys.SyscallRequest {
+	p := ipc.FSDelegateReqPayload{SysID: uint16(id), CallerSID: sid, DataLen: uint32(len(page))}
+	if len(page) > 0 {
+		p.DataVA = uint64(uintptr(unsafe.Pointer(&page[0])))
+	}
+	copy(p.Args[:], args)
+	m := ipc.EncodeFSDelegateReq(&p)
+	return sys.DecodeFSDelegateReq(&m).(sys.SyscallRequest)
+}
+
+// unsent returns an environment in which "x", written by sid testSID behind the
+// "0123" of /tmp/a, cannot be sent because the disk is full. other is the file
+// opened by another process.
+func unsent(t *testing.T) (v *env, writer, other *fdtable.Entry) {
+	v = newEnv(t)
+	writer = v.open("/tmp/a", rdwr)
+	v.write(writer, "0123")
+	v.ret("fsync", v.h.syncFile(testSID, writer), 0)
+	other = v.open("/tmp/a", rdwr)
+	v.h.getShepherd(testSID).FDT.Put(3, writer)
+	v.h.getShepherd(testSID+1).FDT.Put(3, other)
+	v.fs.full = true
+	v.write(writer, "x")
+	return v, writer, other
+}
+
+func TestAnUnsentWriteStopsNobodyElse(t *testing.T) {
+	v, writer, other := unsent(t)
+	v.size("stat", "/tmp/a", 4)
+	v.ret("SEEK_END", v.h.seek(other, 0, 2), 4)
+	buf := make([]byte, 100)
+	v.ret("read", v.h.readFile(testSID+1, other, 0, buf), 4)
+	v.ret("pwrite inside the file", v.h.pwriteFile(testSID+1, other, 0, []byte("Z")), 1)
+	v.holds("/tmp/a", "Z123")
+	// The writer hears of it, at every write until an fsync, and then no more.
+	v.ret("write", v.h.writeFile(testSID, writer, []byte("y")), enospc)
+	v.ret("pwrite", v.h.pwriteFile(testSID, writer, 0, []byte("y")), enospc)
+	v.ret("fsync by the other", v.h.syncFile(testSID+1, other), 0)
+	v.ret("fsync", v.h.syncFile(testSID, writer), enospc)
+	v.ret("fsync again", v.h.syncFile(testSID, writer), 0)
+	v.ret("close", v.h.closeEntry(testSID, writer), 0)
+
+	v, writer, other = unsent(t)
+	v.ret("write inside the file", v.h.writeFile(testSID+1, other, []byte("Z")), 1)
+	v.ret("close of the writer", v.h.closeEntry(testSID, writer), enospc)
+	v.ret("fsync by the other", v.h.syncFile(testSID+1, other), 0)
+	v.holds("/tmp/a", "Z123")
+
+	// A truncation needs no room.
+	v, writer, other = unsent(t)
+	v.write(writer, "yz")
+	v.ret("ftruncate", v.h.truncateFile(testSID+1, other, 6), 0)
+	v.ret("fsync", v.h.syncFile(testSID, writer), 0)
+	v.holds("/tmp/a", "0123xy")
+}
+
+func TestAPageFaultBesideAnUnsentWrite(t *testing.T) {
+	v, _, _ := unsent(t)
+	for _, sid := range []int16{testSID, testSID + 1} {
+		page := make([]byte, 4096)
+		v.h.sysMmapPageFill(request(sid, sysid.MmapPageFill, page, 3, 0, 4096))
+		if string(page[:5]) != "0123\x00" {
+			t.Errorf("sid %d: the page holds %q", sid, page[:5])
+		}
+		if !v.h.cache.HasPagesFor(sid, 12) {
+			t.Errorf("sid %d: the page is not in the cache", sid)
+		}
+	}
+}
+
+func TestMunmapBesideAnUnsentWrite(t *testing.T) {
+	v, _, _ := unsent(t)
+	page := make([]byte, 4096)
+	v.h.sysMmapPageFill(request(testSID, sysid.MmapPageFill, page, 3, 0, 4096))
+	page[0] = 'M' // a store through the mapping
+	v.h.sysMmapPageFlush(request(testSID, sysid.MmapPageFlush, make([]byte, 4096), 3, testSID))
+	v.holds("/tmp/a", "M123")
+}
+
+// mapped puts a page of e into the cache, as a page fault does.
+func (v *env) mapped(e *fdtable.Entry) {
+	page := make([]byte, 4096)
+	copy(page, v.fs.handles[e.Handle].data)
+	v.h.cache.Add(testSID, e.Inum, 0, uintptr(unsafe.Pointer(&page[0])), e.Handle)
+}
+
+func TestHandlesKeptForMappingsAreClosed(t *testing.T) {
+	v := newEnv(t)
+	a := v.open("/tmp/a", rdwr)
+	v.mapped(a)
+	v.ret("close", v.h.closeEntry(testSID, a), 0)
+	if len(v.fs.handles) != 1 {
+		t.Fatal("the mapping needs the handle")
+	}
+	v.ret("close", v.h.closeEntry(testSID, v.open("/tmp/a", rdwr|oTRUNC)), 0)
+	if n := len(v.fs.handles); n != 0 {
+		t.Errorf("after O_TRUNC took the last page: %d handles", n)
+	}
+
+	v = newEnv(t)
+	shep := v.h.getShepherd(testSID)
+	a = v.open("/tmp/a", rdwr)
+	shep.FDT.Put(3, a)
+	shep.FDT.Put(4, v.open("/tmp/a", rdwr))
+	v.mapped(a)
+	v.h.cleanupShepherd(testSID)
+	if n := len(v.fs.handles); n != 0 {
+		t.Errorf("after exit: %d handles", n)
+	}
+}
+
+func TestAnExitedChildReadsNoStdin(t *testing.T) {
+	const child = 9
+	for _, sid := range []int16{child, testSID} {
+		sidIncRef(sid)
+		reqQueue.Enqueue(&readDataResponse{buf: make([]byte, 1), callerSID: sid})
+	}
+	newEnv(t).h.handleProcessNotification(ipc.ProcessNotification{Type: ipc.NotifyTypeChildExit, Pid: child, ParentPid: testSID})
+	left := reqQueue.RemoveWhere(func(*readDataResponse) bool { return true })
+	if len(left) != 1 || left[0].callerSID != testSID {
+		t.Fatalf("%d reads left", len(left))
+	}
+	if n := sidStates[child].refcount; n != 1 {
+		t.Fatalf("refcount of the child = %d", n)
+	}
+	sidDecRef(testSID)
 }

@@ -206,3 +206,87 @@ func TestRenameOntoItself(t *testing.T) {
 	}
 	fsck(t, fs, dev)
 }
+
+var errDevice = errors.New("device error")
+
+// failingDev refuses writes after the next `left` ones, unless left is negative.
+type failingDev struct {
+	*blockdev.MemBlockDevice
+	left int
+}
+
+func (d *failingDev) WriteBlock(lba uint64, buf []byte) error {
+	if d.left == 0 {
+		return errDevice
+	}
+	d.left--
+	return d.MemBlockDevice.WriteBlock(lba, buf)
+}
+
+func newFailingFS(t *testing.T) (*FileSystem, *failingDev) {
+	t.Helper()
+	dev := &failingDev{blockdev.NewMemBlockDevice("test", 512, 256*8), -1}
+	if err := Format(dev, "testfs"); err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	fs, err := MountRW(dev)
+	if err != nil {
+		t.Fatalf("MountRW: %v", err)
+	}
+	return fs, dev
+}
+
+// A truncation that fails must not give away blocks the file still has.
+func TestTruncateOnAFailingDevice(t *testing.T) {
+	const size = (NDirect + 5) * tBlock
+	for _, to := range []uint32{0, 2 * tBlock, (NDirect + 2) * tBlock} {
+		failed := 0
+		for left := 0; ; left++ {
+			fs, dev := newFailingFS(t)
+			createFile(t, fs, "/first", nil) // takes the first inode
+			f := createFile(t, fs, "/f", bytes.Repeat([]byte("f"), size))
+			dev.left = left
+			err := fs.Truncate(f, to)
+			dev.left = -1
+			if err == nil {
+				break
+			}
+			failed++
+			g := createFile(t, fs, "/g", bytes.Repeat([]byte("g"), size))
+			if bytes.ContainsRune(readInum(t, fs, f), 'g') {
+				t.Fatalf("to %d, %d writes: /f shows the data of /g", to, left)
+			}
+			if err := fs.Truncate(f, 0); err != nil {
+				t.Fatalf("to %d, %d writes: second truncation: %v", to, left, err)
+			}
+			createFile(t, fs, "/h", bytes.Repeat([]byte("h"), size))
+			if bytes.ContainsRune(readInum(t, fs, g), 'h') {
+				t.Fatalf("to %d, %d writes: /g shows the data of /h", to, left)
+			}
+		}
+		if failed == 0 {
+			t.Fatalf("to %d: no write failed", to)
+		}
+	}
+}
+
+// Without its inode, what was written is not in the file.
+func TestWriteThatCannotStoreTheInode(t *testing.T) {
+	for left := 0; ; left++ {
+		fs, dev := newFailingFS(t)
+		inum := createFile(t, fs, "/f", nil)
+		f, err := fs.OpenInum(inum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev.left = left
+		n, err := f.Write([]byte("hello"))
+		dev.left = -1
+		if err == nil {
+			break
+		}
+		if got := len(readInum(t, fs, inum)); got < n {
+			t.Fatalf("%d writes: Write = %d, %v, but the file holds %d bytes", left, n, err, got)
+		}
+	}
+}
