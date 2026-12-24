@@ -57,7 +57,12 @@ func MazarinMain() {
 	// Reserved Slabs into srv.NewSlabs; Wait blocks until the matching Commit
 	// arrives.
 	stages.Run("Mode 1 round-trip", firstReserveLimit, func(st *teststage.Stage) bool {
-		return checkSlab(st.Say, <-srv.NewSlabs())
+		select {
+		case slab := <-srv.NewSlabs():
+			return checkSlab(st.Say, slab)
+		case <-st.GivenUp():
+			return false // a late Slab is for the loop below
+		}
 	})
 
 	// One Slab is expected. Any further one is checked the same way.

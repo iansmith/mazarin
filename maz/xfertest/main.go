@@ -681,8 +681,7 @@ func testConsoleBackpressure() bool {
 	// ARM64-only: the hdrops>0 assertion is unsatisfiable on amd64 by
 	// construction (inHandlerContextASM returns 0 there — handler chains
 	// are resumable via the MAZ-136 rotation cursors, so the drop branch
-	// never runs). Skip rather than fail if this binary is ever bundled
-	// into an amd64 image.
+	// never runs). The amd64 image launches this program too, so skip there.
 	if runtime.GOARCH != "arm64" {
 		sys.UartWriteString(consTag + "SKIP: handler-context drops are arm64-only\n")
 		return true
@@ -1282,42 +1281,52 @@ func testNetClientTCP(st *teststage.Stage, nc netclient.NetClient) bool {
 	st.Say("PASS NetIPCBindTCP+Listen self connID=" + sys.Itoa(int64(listenC)) +
 		" port=" + sys.Itoa(int64(listenPortC)))
 
-	// Connector goroutine drives the inbound TCPConnect; main path Accepts.
+	// Accept has no limit of its own, so both sides run in goroutines: when
+	// the connect fails, nothing ever arrives at Accept, and the connect's
+	// error is what must be printed.
 	type connectResult struct {
 		connID uint32
 		err    error
 	}
-	resCh := make(chan connectResult, 1)
+	type acceptResult struct {
+		connID uint32
+		peer   netproto.Addr
+		err    error
+	}
+	connected := make(chan connectResult, 1)
+	accepted := make(chan acceptResult, 1)
 	go func() {
 		dst := netproto.Addr{IP4: loopbackV4, Port: listenPortC}
 		cid, _, cerr := nc.TCPConnect([4]byte{}, 0, dst)
-		resCh <- connectResult{connID: cid, err: cerr}
+		connected <- connectResult{connID: cid, err: cerr}
 	}()
-
-	acceptedID, peer, err := nc.Accept(listenC)
-	if err != nil {
-		st.Say("FAIL: Accept C: " + err.Error())
-		return false
-	}
-	// Bound the wait on the connector goroutine — a wedged TCPConnect
-	// would otherwise hang the boot since xfertest is a serial smoke
-	// test with no other path to surface failure.
+	go func() {
+		aid, peer, aerr := nc.Accept(listenC)
+		accepted <- acceptResult{connID: aid, peer: peer, err: aerr}
+	}()
 	var cres connectResult
-	select {
-	case cres = <-resCh:
-	case <-time.After(5 * time.Second):
-		st.Say("FAIL: connector TCPConnect timeout")
-		return false
+	var ares acceptResult
+	for range 2 {
+		select {
+		case cres = <-connected:
+			if cres.err != nil {
+				st.Say("FAIL: connector TCPConnect: " + cres.err.Error())
+				return false
+			}
+		case ares = <-accepted:
+			if ares.err != nil {
+				st.Say("FAIL: Accept C: " + ares.err.Error())
+				return false
+			}
+		case <-st.GivenUp():
+			return false
+		}
 	}
-	if cres.err != nil {
-		st.Say("FAIL: connector TCPConnect: " + cres.err.Error())
-		return false
-	}
-	st.Say("PASS NetIPCAccept connID=" + sys.Itoa(int64(acceptedID)) +
-		" peer.port=" + sys.Itoa(int64(peer.Port)) +
+	st.Say("PASS NetIPCAccept connID=" + sys.Itoa(int64(ares.connID)) +
+		" peer.port=" + sys.Itoa(int64(ares.peer.Port)) +
 		" connector.connID=" + sys.Itoa(int64(cres.connID)))
 
-	for _, c := range []uint32{listenC, acceptedID, cres.connID} {
+	for _, c := range []uint32{listenC, ares.connID, cres.connID} {
 		if err := nc.Close(c); err != nil {
 			st.Say("FAIL: Close TCP connID=" + sys.Itoa(int64(c)) + ": " + err.Error())
 			return false

@@ -23,6 +23,10 @@
 //     process runs again (the hang MAZ-279 was opened for), the timer does
 //     not fire either and nothing is printed. That case is caught only by
 //     the marker that is then missing from the serial log.
+//   - A raw system call that never returns. The kernel starts every program
+//     with GOMAXPROCS=1, and a RawSyscall keeps that one processor, so the
+//     timer cannot fire. os/exec clones this way (rawVforkSyscall): a clone
+//     that hangs, or a child that hangs before its execve, prints nothing.
 //   - Lines the stage prints without its Stage (straight to the UART, or
 //     from code it calls). Those still appear late.
 //   - A stage that is slow and not stuck: Run cannot tell the two apart. A
@@ -98,13 +102,20 @@ func (s *Stage) Say(line string) {
 // nothing more.
 func (r *Runner) Run(name string, limit time.Duration, fn func(*Stage) bool) bool {
 	s := &Stage{r: r, gaveUp: make(chan struct{})}
-	timeout := r.after(limit)
 	done := make(chan bool, 1) // buffered: an abandoned fn must be able to return
 	go func() { done <- fn(s) }()
+	timeout := r.after(limit)
 	select {
 	case ok := <-done:
 		return ok
 	case <-timeout:
+		// Both may be ready, and select then picks at random. A stage that
+		// finished keeps its result, however late Run gets to see it.
+		select {
+		case ok := <-done:
+			return ok
+		default:
+		}
 		r.mu.Lock()
 		close(s.gaveUp)
 		r.write(r.tag + "FAIL " + name + " timed out after " +

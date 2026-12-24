@@ -13,8 +13,9 @@
 #   - slides is not launched here, and mail has no gc_percent. Neither is a
 #     test program; both differences are older than MAZ-277 and were not
 #     looked into there.
-#   - No test program is left out. Three of their stages cannot pass on
-#     x86_64 today; config/boot-markers.amd64.txt says which and why.
+#   - No test program is left out. Some of their stages (forkexectest,
+#     [fpregs]) cannot pass on x86_64 today; config/boot-markers.amd64.txt
+#     says which and why.
 
 #[[shepherd]]
 #name = "sievetest"

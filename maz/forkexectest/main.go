@@ -24,9 +24,11 @@
 //	Stage 4 (DoD 4): clean failure — wait4 with no child returns ECHILD, no hang.
 //
 // Every step that waits for a child (Start, Wait, Output, wait4) runs under a
-// time limit (maz/internal/teststage). A clone that never returns or a child
-// exit that is never reported ends in `FAIL <stage> timed out`, and the
-// stages after it still run.
+// time limit (maz/internal/teststage). A child exit that is never reported
+// ends in `FAIL <stage> timed out`, and the stages after it still run. A clone
+// that never returns does not: os/exec clones with a raw system call, which
+// keeps this program's only Go processor, so no timer fires. The log then
+// stops at the line before the clone and the PASS lines are missing.
 package main
 
 import (
@@ -226,6 +228,9 @@ func stageConcurrent() bool {
 // rather than going through os/exec, because os/exec only ever wait4's a child
 // it actually spawned. A raw wait4 with no children is the clone-without-a-
 // matching-execve / no-child shape the DoD names.
+//
+// It needs every child of the earlier stages to have been reaped. When one of
+// those failed and left a child behind, this stage fails too, or times out.
 func stageCleanFailure(st *teststage.Stage) bool {
 	var ws syscall.WaitStatus
 	wpid, err := syscall.Wait4(-1, &ws, 0, nil)
@@ -233,7 +238,7 @@ func stageCleanFailure(st *teststage.Stage) bool {
 		st.Say("PASS clean failure: ECHILD")
 		return true
 	}
-	st.Say(fmt.Sprintf("FAIL clean failure: wait4(-1) wpid=%d err=%v (want ECHILD)", wpid, err))
+	st.Say(fmt.Sprintf("FAIL clean failure: wait4(-1) wpid=%d err=%v (want ECHILD; expected to fail when an earlier stage left a child behind)", wpid, err))
 	return false
 }
 

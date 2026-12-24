@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -216,4 +217,27 @@ func TestAbandonedStageDoesNotTakeTheNextStagesMessage(t *testing.T) {
 	if !result(t, done) {
 		t.Errorf("the second stage did not get its message")
 	}
+}
+
+// The stage has finished and its limit has passed too before Run looks. The
+// result counts: a PASS line must not be followed by a timeout FAIL line.
+// select picks at random between the two, hence the many rounds.
+func TestStageThatFinishedIsNotReportedAsTimedOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 100 {
+			r, _, l := newTestRunner()
+			r.after = func(time.Duration) <-chan time.Time {
+				synctest.Wait() // until the stage's goroutine has delivered its result
+				limit := make(chan time.Time)
+				close(limit)
+				return limit
+			}
+			if !r.Run("late", time.Second, func(s *Stage) bool {
+				s.Say("PASS late")
+				return true
+			}) {
+				t.Fatalf("Run returned false for a stage that finished; output %q", l.text())
+			}
+		}
+	})
 }
