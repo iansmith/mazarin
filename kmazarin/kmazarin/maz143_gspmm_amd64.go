@@ -70,7 +70,7 @@ var (
 )
 
 // dumpEGTLSStats surfaces the MAZ-143 silent-morestack tripwire counters. Called from the
-// shepherd-exit dump (dumpPwakeRing) alongside dumpNestStats. The durable live signal is the
+// shepherd-exit dump (dumpPwakeRing) alongside dumpCanaryStats. The durable live signal is the
 // one-shot "EGTLS" serial marker emitted by eret_kernel_tls the first time the fix corrects a
 // window — a normal boot need not reach a shepherd-exit dump, and a real crash halts before it.
 func dumpEGTLSStats() {

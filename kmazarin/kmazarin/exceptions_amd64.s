@@ -396,39 +396,6 @@ TEXT common_exception_entry(SB), NOSPLIT|NOFRAME, $0
 	JB	ist_rotate_ovf_tramp	//   than the 8 reserved levels → halt loudly
 	MOVQ	R12, ·tssBuffer+36(SB)	// commit: the next delivery lands one stride lower
 	INCQ	·istSubCount(SB)	// accounting (see ISTCT in syscall_amd64.go)
-	// ───────── MAZ-139 D1: exception-nesting depth detector ─────────
-	// Mirrors the IST cursor's live-level accounting (same gate; +1 here, -1 at
-	// the two cursor ADDs in exception_return / load_context_and_iretq), so
-	// excNestDepth == number of LIVE exception chains. An entry that finds
-	// depth>=1 BEFORE its own +1 is nesting inside a live chain — the
-	// clobber-prone case for the single-global save-state (xmmSaveArea et al.).
-	// Counters read at shepherd-exit (dumpNestStats) / via gdbstub. R12 is
-	// scratch here (reloaded by the POPs on exit). Pure counters, off the IST
-	// stride budget. (Phase D1; item 2 upgrades to a per-frame canary = D2.)
-	// SMP-safe (lock-free): one LOCK XADD atomically bumps the live depth AND reads
-	// its OLD value into R12 (R12 = old depth; ·excNestDepth = old+1). R12 and AX are
-	// scratch here (R12 reloaded by the POPs; AX's interrupted value is in the frame,
-	// reused at the RIP stash below). On SMP the global aggregates depth across all
-	// CPUs (race-free); truly per-CPU nesting depth is MAZ-142 (per-CPU state).
-	MOVQ	$1, R12
-	LOCK
-	XADDQ	R12, ·excNestDepth(SB)	// R12 <- old depth (atomic); ·excNestDepth = old+1
-	TESTQ	R12, R12		// old depth >= 1 ⇒ this entry nested inside a live chain
-	JZ	maz139_nest_outer
-	LOCK
-	INCQ	·excNestCount(SB)	// atomic: cumulative nested-entry count (all CPUs)
-maz139_nest_outer:
-	INCQ	R12			// R12 = new depth (old+1)
-	// Atomic high-water max via CAS loop: raise ·excNestMaxDepth to R12 iff smaller.
-maz139_nest_dmax_cas:
-	MOVQ	·excNestMaxDepth(SB), AX	// AX = current max (CMPXCHGQ comparand)
-	CMPQ	R12, AX
-	JBE	maz139_nest_dmax	// new depth <= current max ⇒ nothing to raise
-	LOCK
-	CMPXCHGQ R12, ·excNestMaxDepth(SB)	// if [max]==AX { [max]=R12 } else { AX=[max] }
-	JNE	maz139_nest_dmax_cas	// lost the race ⇒ retry against the fresher max
-maz139_nest_dmax:
-	// ────────────────────────────────────────────────────────────────
 	JMP	ist_rotate_done
 ist_rotate_ovf_tramp:
 	JMP	ist_overflow_dump(SB)	// terminal: prints state, then cli;hlt
@@ -1883,8 +1850,6 @@ exception_return:
 					//   BEFORE the resulting trample, with context
 	MOVQ	AX, ·tssBuffer+36(SB)
 	INCQ	·istEretAddCount(SB)	// accounting (see ISTCT in syscall_amd64.go)
-	LOCK
-	DECQ	·excNestDepth(SB)	// MAZ-139 D1: this level retires (atomic; mirror the IST -1)
 	JMP	eret_ist_done
 eret_ist_overshoot:
 	MOVQ	$1, R14			// site code 1 = exception_return (halting; R14 free)
@@ -1998,7 +1963,7 @@ eret_skip_tls_write:
 	// MAZ-139 D2 canary verify: confirm THIS level's slot still holds SP^magic
 	// (stamped at entry). A mismatch ⇒ a nested level reached our per-frame slot
 	// (the fix is not live / has regressed) ⇒ count + a loud serial marker, then
-	// continue (a guard, not a halt; re-surfaced at shepherd-exit via dumpNestStats).
+	// continue (a guard, not a halt; re-surfaced at shepherd-exit via dumpCanaryStats).
 	// AX/DX are scratch here — the POPs below reload them. SP is still the lowered
 	// extension, so const_excFrameCanaryOff(SP) is this level's canary slot.
 	MOVQ	SP, AX
@@ -2220,8 +2185,6 @@ cs_valid:
 	JA	lc_ist_overshoot	// over-retire — see exception_return's twin check
 	MOVQ	AX, ·tssBuffer+36(SB)
 	INCQ	·istLcAddCount(SB)	// accounting (see ISTCT in syscall_amd64.go)
-	LOCK
-	DECQ	·excNestDepth(SB)	// MAZ-139 D1: this dying level retires (atomic; mirror the IST -1)
 	JMP	lc_ist_done
 lc_ist_overshoot:
 	MOVQ	$2, R14			// site code 2 = load_context_and_iretq (halting)
