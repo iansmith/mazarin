@@ -278,6 +278,8 @@ type ShapedRun struct {
 }
 
 // PositionedGlyph is a glyph with its final pixel position and alpha bitmap.
+// One the font has as a colour bitmap has no alpha bitmap: its Width, Height
+// and Alpha are zero, and its position is that of its origin on the baseline.
 type PositionedGlyph struct {
 	X, Y    int32 // pixel position relative to text origin
 	Width   uint16
@@ -285,6 +287,7 @@ type PositionedGlyph struct {
 	Alpha   []byte // 8-bit alpha, row-major
 	Cluster uint32
 	GID     uint32
+	color   *colorGlyph
 }
 
 // TextRun is the final output of LayoutText: positioned glyphs ready

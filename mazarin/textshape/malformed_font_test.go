@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"image"
-	"image/png"
 	"os"
 	"slices"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	ot "github.com/go-text/typesetting/font/opentype"
 	ottables "github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/language"
+	"golang.org/x/image/tiff"
 )
 
 // be is the fields in big-endian order, as sfnt tables have them.
@@ -135,13 +135,20 @@ func TestHasFeatureIndexOutOfRange(t *testing.T) {
 	}
 }
 
-// TestGlyphBoundsIgnoresBitmaps: text is drawn from outlines, so an embedded
-// bitmap does not change a glyph's bounds.
-func TestGlyphBoundsIgnoresBitmaps(t *testing.T) {
-	tl := NewTextLayout(fontDir(t))
+// sbixStrike is a strike of an sbix table. Its bitmap's bottom left corner is
+// at origin from the glyph's, y up; without data the strike has no bitmap.
+type sbixStrike struct {
+	ppem        uint16
+	origin      [2]int16
+	graphicType string // what sbix calls the kind of bitmap
+	data        []byte
+}
+
+// addSbixStrikes returns Ahem with an sbix table of the given strikes, which
+// hold bitmaps for the glyph gid alone.
+func addSbixStrikes(t *testing.T, tl *HarfBuzzTextLayout, gid uint32, strikes ...sbixStrike) []byte {
+	t.Helper()
 	ahem := tl.provider.(*DirectGlyphProvider).resolveFamily(testFontAhem, 0)
-	plain := openLayoutFont(t, tl, OpenFontRequest{Family: testFontAhem, Size: 80}).FontID
-	gid := shapeText(t, tl, ShapingParams{Text: "X", FontID: plain, Script: ScriptLatin})[0].GID
 	rawMaxp, err := loadFont(t, ahem).RawTable(ot.MustNewTag("maxp"))
 	if err != nil {
 		t.Fatal(err)
@@ -152,29 +159,52 @@ func TestGlyphBoundsIgnoresBitmaps(t *testing.T) {
 	}
 	numGlyphs := int(maxp.NumGlyphs)
 
+	return editTable(t, ahem, "sbix", func([]byte) []byte {
+		first := uint32(4 + 4*(numGlyphs+1)) // after a strike's ppem, ppi and offsets
+		var strikeOffsets []uint32
+		var body []byte
+		for _, s := range strikes {
+			strikeOffsets = append(strikeOffsets, uint32(8+4*len(strikes)+len(body))) // after the header
+			var glyph []byte
+			if len(s.data) > 0 {
+				glyph = be(t, s.origin, []byte(s.graphicType), s.data)
+			}
+			offsets := make([]uint32, numGlyphs+1)
+			for i := range offsets {
+				offsets[i] = first
+				if i > int(gid) {
+					offsets[i] += uint32(len(glyph))
+				}
+			}
+			body = append(body, be(t, s.ppem, uint16(72), offsets, glyph)...)
+		}
+		return be(t, uint16(1), uint16(1), uint32(len(strikes)), strikeOffsets, body)
+	})
+}
+
+// TestGlyphBoundsIgnoresUndrawnBitmaps: a bitmap of a kind that is not drawn
+// (Chrome does not draw TIFF either) does not change the bounds of the outline
+// that is.
+func TestGlyphBoundsIgnoresUndrawnBitmaps(t *testing.T) {
+	tl := NewTextLayout(fontDir(t))
+	plain := openLayoutFont(t, tl, OpenFontRequest{Family: testFontAhem, Size: 80}).FontID
+	gid := shapeText(t, tl, ShapingParams{Text: "X", FontID: plain, Script: ScriptLatin})[0].GID
+
 	var bitmap bytes.Buffer
-	if err := png.Encode(&bitmap, image.NewGray(image.Rect(0, 0, 3, 5))); err != nil {
+	if err := tiff.Encode(&bitmap, image.NewGray(image.Rect(0, 0, 3, 5)), nil); err != nil {
 		t.Fatal(err)
 	}
-	withStrike := editTable(t, ahem, "sbix", func([]byte) []byte {
-		glyph := be(t, int16(1), int16(1), []byte("png "), bitmap.Bytes())
-		first := uint32(4 + 4*(numGlyphs+1)) // after ppem, ppi and the offsets
-		offsets := make([]uint32, numGlyphs+1)
-		for i := range offsets {
-			offsets[i] = first
-			if i > int(gid) {
-				offsets[i] += uint32(len(glyph))
-			}
-		}
-		const header = 12 // version, flags, strike count and one offset
-		return be(t, uint16(1), uint16(1), uint32(1), uint32(header), uint16(10), uint16(72), offsets, glyph)
-	})
-	if err := tl.RegisterBuffer("strike", 0, withStrike); err != nil {
+	if err := tl.RegisterBuffer("strike", 0, addSbixStrikes(t, tl, gid,
+		sbixStrike{ppem: 10, graphicType: "tiff", data: bitmap.Bytes()})); err != nil {
 		t.Fatal(err)
 	}
 	id := openLayoutFont(t, tl, OpenFontRequest{Family: "strike", Size: 80}).FontID
-	if got := tl.fonts[id].face.BitmapSizes(); len(got) != 1 {
+	face := *tl.fonts[id].face
+	if got := face.BitmapSizes(); len(got) != 1 {
 		t.Fatalf("the test font has bitmap strikes %v, want one", got)
+	}
+	if got, ok := face.GlyphDataBitmap(uint16(gid)); !ok || got.Format != goFont.TIFF {
+		t.Fatalf("the glyph's bitmap is %+v, want a TIFF", got)
 	}
 	if got, want := tl.GlyphBounds(id, gid), tl.GlyphBounds(plain, gid); got != want {
 		t.Errorf("bounds %+v, want the outline's %+v", got, want)

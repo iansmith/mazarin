@@ -41,7 +41,7 @@ func TestVariationsAreFontsOfTheirOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 		of := tl.openedFont(id)
-		rotated := tl.transformedGlyph(of.face, of.scale(), gid, glyphMatrix{xx: 0.8, yx: 0.6, xy: -0.6, yy: 0.8})
+		rotated := tl.transformedGlyph(of, float32(of.size), gid, glyphMatrix{xx: 0.8, yx: 0.6, xy: -0.6, yy: 0.8})
 		return seen{advance, mask, tl.GlyphBounds(id, gid), rotated.alpha}
 	}
 
