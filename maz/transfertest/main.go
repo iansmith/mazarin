@@ -21,7 +21,6 @@ import (
 	"bytes"
 	"time"
 
-	"mazzy/maz/internal/teststage"
 	"mazzy/maz/internal/transferpayload"
 	"mazzy/mazarin/mazhost"
 	"mazzy/mazarin/sys"
@@ -32,19 +31,19 @@ import (
 const tag = "[transfertest] "
 
 // firstReserveLimit is how long the server waits for transferprobe's
-// Reserve and Commit. transferprobe is launched right after this program and
+// Reserve. transferprobe is launched right after this program and
 // Reserves as soon as it sees it ready. Measured under software emulation
 // (TCG, five boots at once): the PASS line prints within 1 s of
 // transferprobe's.
 const firstReserveLimit = 90 * time.Second
 
-var stages = teststage.New(tag, func(line string) { sys.UartWriteString(line) })
+func say(line string) { sys.UartWriteString(tag + line + "\n") }
 
 func init() { mazhost.PinEntry(MazarinMain, nil) }
 
 //go:noinline
 func MazarinMain() {
-	stages.Say("start (server)")
+	say("start (server)")
 
 	srv := transfer.NewServer(4)
 	disp := uring.NewDispatcher()
@@ -56,34 +55,32 @@ func MazarinMain() {
 	// The round trip the boot is graded on. The dispatcher feeds newly
 	// Reserved Slabs into srv.NewSlabs; Wait blocks until the matching Commit
 	// arrives.
-	stages.Run("Mode 1 round-trip", firstReserveLimit, func(st *teststage.Stage) bool {
-		select {
-		case slab := <-srv.NewSlabs():
-			return checkSlab(st.Say, slab)
-		case <-st.GivenUp():
-			return false // a late Slab is for the loop below
-		}
-	})
+	select {
+	case slab := <-srv.NewSlabs():
+		checkSlab(slab)
+	case <-time.After(firstReserveLimit):
+		say("FAIL Mode 1 round-trip timed out: no Reserve within " +
+			sys.Itoa(int64(firstReserveLimit/time.Second)) + " s")
+	}
 
 	// One Slab is expected. Any further one is checked the same way.
 	for slab := range srv.NewSlabs() {
-		checkSlab(stages.Say, slab)
+		checkSlab(slab)
 	}
 }
 
 // checkSlab waits for the Commit of a Reserved Slab, checks its content,
-// prints the PASS or FAIL line through say and releases the Slab.
-func checkSlab(say func(string), slab *transfer.Slab) bool {
+// prints the PASS or FAIL line and releases the Slab.
+func checkSlab(slab *transfer.Slab) {
 	defer slab.Release()
 	if err := slab.Wait(); err != nil {
 		say("FAIL Wait: " + err.Error())
-		return false
+		return
 	}
 	got := slab.Bytes()
 	if got == nil || !bytes.HasPrefix(got, transferpayload.Magic) {
 		say("FAIL content mismatch")
-		return false
+		return
 	}
 	say("PASS Mode 1 round-trip")
-	return true
 }

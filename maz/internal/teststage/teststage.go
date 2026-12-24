@@ -109,6 +109,8 @@ func (r *Runner) Run(name string, limit time.Duration, fn func(*Stage) bool) boo
 	case ok := <-done:
 		return ok
 	case <-timeout:
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		// Both may be ready, and select then picks at random. A stage that
 		// finished keeps its result, however late Run gets to see it.
 		select {
@@ -116,11 +118,9 @@ func (r *Runner) Run(name string, limit time.Duration, fn func(*Stage) bool) boo
 			return ok
 		default:
 		}
-		r.mu.Lock()
 		close(s.gaveUp)
 		r.write(r.tag + "FAIL " + name + " timed out after " +
 			strconv.FormatInt(int64(limit/time.Second), 10) + " s\n")
-		r.mu.Unlock()
 		return false
 	}
 }

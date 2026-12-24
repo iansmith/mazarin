@@ -7,7 +7,6 @@ tasks:
     deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/maz/transfertest/**/*.go'
-      - '{{.ROOT_DIR}}/maz/internal/teststage/**/*.go'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
       - '{{.ROOT_DIR}}/shared/**/*.go'
       - '{{.MAZLINK_BIN}}'
@@ -36,7 +35,6 @@ tasks:
     deps: [':check-env', ':mazgo-build', ':mazlink-build', ':mazgo-toolexec-build', ':mazarin:userspace-overlay']
     sources:
       - '{{.ROOT_DIR}}/maz/transfertest/**/*.go'
-      - '{{.ROOT_DIR}}/maz/internal/teststage/**/*.go'
       - '{{.ROOT_DIR}}/mazarin/**/*.go'
       - '{{.ROOT_DIR}}/shared/**/*.go'
       - '{{.MAZLINK_BIN}}'

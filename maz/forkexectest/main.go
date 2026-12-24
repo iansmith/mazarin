@@ -136,6 +136,7 @@ func stageSingleChild(st *teststage.Stage) bool {
 // and it prints the cwd before that, so the cwd check alone would pass a
 // corrupted argv or a wrong wait status.
 func stageInChildIntent(st *teststage.Stage) bool {
+	st.Say("in-child intent: starting child")
 	const wantDir = "/data" // a directory that exists on the mazzy disk image
 	cmd := exec.Command(childPath, "--intent", "0")
 	cmd.Dir = wantDir
@@ -183,6 +184,7 @@ func stageConcurrent() bool {
 		cmds[i] = exec.Command(childPath, fmt.Sprintf("%d", i))
 		wireStdio(cmds[i])
 		if !stages.Run(fmt.Sprintf("concurrent: start of child %d", i), childLimit, func(st *teststage.Stage) bool {
+			st.Say(fmt.Sprintf("concurrent: starting child %d", i))
 			if err := cmds[i].Start(); err != nil {
 				st.Say(fmt.Sprintf("FAIL concurrent: child %d Start: %v", i, err))
 				return false

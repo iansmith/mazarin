@@ -12,6 +12,7 @@ import (
 // sending on it, so no test waits for real time.
 type fakeClock struct {
 	mu     sync.Mutex
+	called *sync.Cond // on mu: After was called
 	limits []time.Duration
 	chans  []chan time.Time
 }
@@ -22,12 +23,17 @@ func (c *fakeClock) after(d time.Duration) <-chan time.Time {
 	ch := make(chan time.Time, 1)
 	c.limits = append(c.limits, d)
 	c.chans = append(c.chans, ch)
+	c.called.Broadcast()
 	return ch
 }
 
-// fire lets the limit of the n-th Run call pass.
+// fire lets the limit of the n-th Run call pass. Run starts the stage before
+// it asks for the limit, so fire waits until it has asked.
 func (c *fakeClock) fire(n int) {
 	c.mu.Lock()
+	for len(c.chans) <= n {
+		c.called.Wait()
+	}
 	ch := c.chans[n]
 	c.mu.Unlock()
 	ch <- time.Time{}
@@ -66,6 +72,7 @@ func result(t *testing.T, ch <-chan bool) bool {
 
 func newTestRunner() (*Runner, *fakeClock, *log) {
 	c, l := &fakeClock{}, &log{}
+	c.called = sync.NewCond(&c.mu)
 	r := New("[t] ", l.write)
 	r.after = c.after
 	return r, c, l
