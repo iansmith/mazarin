@@ -9,7 +9,7 @@
 // (a shepherd binary), which makes unit-testing painful. Lifting the pipe
 // data plane into an internal package keeps the linux shepherd thin and
 // gives the logic a host-testable home — matching the pattern at
-// `maz/linux/internal/processrecord/` and `maz/protocol-http/internal/`.
+// `maz/protocol-http/internal/`.
 //
 // The shepherd-side fdEntry (owned by the FD-table cluster: MAZ-122/119/113)
 // wraps an *End here; sysPipe2 / pipe-backed read+write delegate into this
