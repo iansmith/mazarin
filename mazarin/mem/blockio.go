@@ -7,8 +7,8 @@ import (
 )
 
 // BlockSubmit submits an async block I/O request. Returns immediately with
-// an IOTag identifying the request. The completion is delivered as an event
-// on the block device's soft IRQ slot (via WaitSoftIRQ).
+// an IOTag identifying the request. The completion is delivered as an entry
+// in the caller's io_uring completion queue.
 //
 // requestType: 0 = read, 1 = write
 // startLBA: first sector to read/write
@@ -19,7 +19,7 @@ import (
 //	Pass 0 to use the caller's own clumps.
 //
 // Returns the IOTag (>= 0) on success, or an error.
-// The completion event has: Type=IOTag, Code=status (0=ok), Value=usedLen.
+// The completion entry has: UserData=IOTag, Res=usedLen.
 //
 // Only callable by the block device owner shepherd.
 func BlockSubmit(requestType uint32, startLBA, numSectors uint64, buf []byte, targetSID int) (uint16, error) {

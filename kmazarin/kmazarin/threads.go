@@ -175,9 +175,8 @@ var timerNoSwitchCount uint64
 // scanTimerCount is incremented by ProcessDeadlinesTopHalf on every timer IRQ.
 // ProcessDeadlinesTopHalf is called from the timer top-half on both
 // architectures (exceptions_arm64.s, exceptions_amd64.s — grep for the CALL;
-// line numbers drift). kirq.TimerIRQCount is only incremented by
-// kirq.TimerIRQHandlerAsm which exists only on ARM64, so this counter is
-// arch-universal.
+// line numbers drift). kirq.TimerIRQCount counts the same interrupts, in
+// kirq.TimerIRQHandlerAsm on ARM64 and TimerIRQHandlerCanPreempt on x86_64.
 var scanTimerCount uint64
 
 // scanLastTick records the scanTimerCount value at the last A/D bit scan.
@@ -532,7 +531,7 @@ func initThreadOffsets() {
 // Id implements the ds.Ider interface
 // Returns the TID (unique thread ID), NOT the slot index
 // Id returns the thread's ID as int32.
-// Uses pointer receiver to avoid copying the entire Thread struct (368 bytes).
+// Uses pointer receiver to avoid copying the entire Thread struct.
 func (t *Thread) Id() int32 {
 	return int32(t.TID)
 }

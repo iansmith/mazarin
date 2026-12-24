@@ -63,7 +63,7 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 		// if slot == 0 {
 		// 	serial.PollWrite('D') // CLAIM(hvf-vm-exit): forces VM exit for IRQ injection
 		// }
-		if err := writeSoftIRQReturn(bufPtr, events[:n], n, hid.SerialInterrupt); err != 0 {
+		if err := writeSoftIRQReturn(bufPtr, events[:n], n); err != 0 {
 			return err
 		}
 		return int64(n)
@@ -95,7 +95,7 @@ func SyscallWaitSoftIRQ(slotNum, bufPtr, flags, _, _, _ uint64) int64 {
 	for {
 		n = DrainSoftIRQSlotEvents(slot, events[:], hid.MaxHIDEvents)
 		if n > 0 {
-			if err := writeSoftIRQReturn(bufPtr, events[:n], n, hid.SerialInterrupt); err != 0 {
+			if err := writeSoftIRQReturn(bufPtr, events[:n], n); err != 0 {
 				return err
 			}
 			return int64(n)
@@ -192,7 +192,7 @@ func SyscallQueryInputDevices(bufPtr, _, _, _, _, _ uint64) int64 {
 
 // writeSoftIRQReturn writes a SoftIRQReturn struct to userspace memory.
 // Returns 0 on success, negative errno on failure.
-func writeSoftIRQReturn(bufPtr uint64, events []hid.HIDEvent, count int, intKind hid.InterruptType) int64 {
+func writeSoftIRQReturn(bufPtr uint64, events []hid.HIDEvent, count int) int64 {
 	// Ensure user page is mapped
 	if kmem.WalkUserPageTable(uintptr(bufPtr)) == 0 {
 		if !kmem.HandleUserPageFault(uintptr(bufPtr), 0) {
@@ -212,7 +212,7 @@ func writeSoftIRQReturn(bufPtr uint64, events []hid.HIDEvent, count int, intKind
 	}
 
 	dst := (*hid.SoftIRQReturn)(unsafe.Pointer(scratchVA + uintptr(pageOffset)))
-	dst.Interrupt = intKind
+	dst.Interrupt = hid.SerialInterrupt // only the UART has a slot
 	dst.Length = uint32(count)
 	for i := 0; i < count && i < hid.MaxHIDEvents; i++ {
 		dst.Events[i] = events[i]

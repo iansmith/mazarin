@@ -377,16 +377,9 @@ func TestThread0YieldMarksItsContextSaved(t *testing.T) {
 // block path, under the same lock hold that marks the thread blocked. Put on
 // the queue by the system call before that, it can expire and be taken off
 // while the thread is still Running, and is then thrown away: the thread
-// sleeps with no deadline. That is the [bwstress] hang.
+// sleeps with no deadline. That is the [bwstress] hang. The system calls have
+// no way to reach the queue; this checks that they can pass a deadline on.
 func TestSleepDeadlineIsArmedByTheBlockPath(t *testing.T) {
-	sc := parseKernelDir(t, "ksyscall")
-	for _, caller := range sc.callersOf("AddDeadlineStatic") {
-		switch caller {
-		case "SyscallNanosleep", "syscallFutexInternal", "SyscallEpollPwait":
-			t.Errorf("%s (%s) arms its own deadline with AddDeadlineStatic before it blocks; "+
-				"pass the deadline to the block function instead", caller, sc.file[caller])
-		}
-	}
 	k := parseKernelDir(t, "kmazarin")
 	for _, fn := range []string{"ThreadBlockSleep", "threadBlockFutexImpl"} {
 		fd := k.funcs[fn]

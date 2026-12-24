@@ -33,13 +33,10 @@ var topHalfTablet topHalfDev
 // softIRQRingSize must be a power of 2 for mask-based indexing.
 // 4096 gives the UART ring enough headroom for multi-line klog output
 // (e.g. LogPageAudit) without dropping bytes between goroutine yields.
-// 256 entries: small enough that the ring empties between processing cycles,
-// forcing the consumer to block periodically (releasing the Go runtime P).
-// A larger ring causes the consumer to monopolize the P during heavy input.
 const softIRQRingSize = 4096
 
-// softIRQRing is an SPSC ring buffer for delivering HID events from
-// the nosplit top-half (producer) to the syscall drain path (consumer).
+// softIRQRing is an SPSC ring buffer that carries UART bytes, one per HIDEvent,
+// from the nosplit top-half (producer) to the syscall drain path (consumer).
 type softIRQRing struct {
 	events [softIRQRingSize]hid.HIDEvent
 	head   uint32 // atomic: consumer (syscall side)
@@ -60,8 +57,8 @@ type topHalfDev struct {
 	nextAvailIdx    uint16
 	lastUsedIdxSync *uint16 // points to VirtQueue.LastUsedIdx to prevent double-drain
 	// Debug counters
-	dbgPushOK   uint32 // events successfully pushed to ring
-	dbgPushFail uint32 // events dropped (ring full)
+	dbgPushOK   uint32 // events written to the io_uring CQ
+	dbgPushFail uint32 // events dropped (CQ full)
 	dbgIRQCount uint32 // total IRQ invocations
 }
 
@@ -148,7 +145,7 @@ var blockSidecarFreePtr *uint64 // pointer to SidecarPool.FreeBits for release
 // the shepherd's fixed DMAClumps array and outlives all in-flight I/O
 // (InFlight > 0 prevents deallocation).
 type blockAsyncSlot struct {
-	sidecarStatusVA uintptr // VA of status byte in sidecar
+	sidecarStatusVA uintptr // VA of the status byte in the sidecar (blockTopHalf does not read it)
 	sidecarIdx      uint8   // Sidecar slot index (for release)
 	dataKernelVA    uintptr // Kernel VA of data page (PA + KernelVAOffset)
 	dataLen         uint32  // Data buffer size (for cache invalidate)
