@@ -25,13 +25,6 @@ func CleanupInputFocusForShepherd(shepherdID int16) {
 	atomic.CompareAndSwapInt32(&windowManagerSID, sid, -1)
 }
 
-// GetWindowManagerSID returns the window manager shepherd ID (-1 if none).
-//
-//go:nosplit
-func GetWindowManagerSID() int32 {
-	return atomic.LoadInt32(&windowManagerSID)
-}
-
 // requestWindowManagerKernel atomically claims the WM role for a shepherd.
 // Returns true if successful (first-come-first-served).
 func requestWindowManagerKernel(sid int32) bool {

@@ -29,12 +29,6 @@ func SetSyscallSwitchTarget(target uintptr)
 //go:linkname ThreadFindReady main.ThreadFindReady
 func ThreadFindReady() uintptr
 
-// WaitForInterrupt puts CPU into low-power idle state until interrupt
-// Used to prevent busy-wait when futex can't block
-//
-//go:linkname waitForInterrupt main.WaitForInterrupt
-func waitForInterrupt()
-
 // SyscallFutex is the exported entry point called via function pointer from dispatch.go
 // Implemented as an assembly stub in abi_stubs_arm64.s that tail-calls syscallFutexInternal
 func SyscallFutex(uaddr, op, val, timeout, uaddr2, val3 uint64) int64

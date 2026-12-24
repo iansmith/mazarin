@@ -654,7 +654,7 @@ var blockedQueue ds.StaticQueue[ThreadId]
 
 var sleepingQueue ds.StaticQueue[ThreadId]
 
-// thread0PendingDeadline is set by KernelBlockSleep before calling KernelYield.
+// thread0PendingDeadline is set by thread 0 before it calls YieldToReadyThread.
 // SaveThread0AndYield checks this under the scheduler lock: if nonzero, thread 0
 // is put to sleep with a deadline instead of being placed on the ready queue.
 // Only accessed by thread 0 (set before yield, consumed during yield), so no
@@ -662,11 +662,11 @@ var sleepingQueue ds.StaticQueue[ThreadId]
 var thread0PendingDeadline uint64
 
 // pendingYieldBlockState overrides the state SaveThread0AndYield assigns on the
-// deadline path. Zero (default) means "use ThreadSleeping", which preserves the
-// existing KernelBlockSleep semantics. Setting it to ThreadBlockedKernelRingPush
-// (or another future block-state) causes the yielding thread to be parked in
-// that state, on the static deadline queue only — the wake side handles the
-// queue and state transitions. Consumed (zeroed) inside SaveThread0AndYield.
+// deadline path. Zero (default) means "use ThreadSleeping". Setting it to
+// ThreadBlockedKernelRingPush (or another future block-state) causes the
+// yielding thread to be parked in that state, on the static deadline queue
+// only — the wake side handles the queue and state transitions. Consumed
+// (zeroed) inside SaveThread0AndYield.
 var pendingYieldBlockState ThreadState
 
 // ID allocators - initialized in InitIdAllocators()
@@ -1611,8 +1611,8 @@ func SaveThread0AndYield() uint64 {
 		serial.RawUARTPuts("[SCHEDLK-VIOLATION] yield under schedulerLock\r\n")
 	}
 
-	// The caller's request: a deadline to sleep until (KernelBlockSleep) and
-	// the state to block in. Taken here, before any return: left behind by the
+	// The caller's request: a deadline to sleep until and the
+	// state to block in. Taken here, before any return: left behind by the
 	// m.locks return below, they would be applied to the next plain yield of
 	// whichever kernel thread came first. The assembly has masked interrupts.
 	deadline := thread0PendingDeadline

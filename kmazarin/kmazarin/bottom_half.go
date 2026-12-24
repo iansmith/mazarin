@@ -105,7 +105,7 @@ var dbgBlockIRQCount uint32    // total block IRQs received
 var dbgBlockIRQAsync uint32    // block IRQs handled (CQE write + wake)
 var dbgBlockAsyncEvents uint32 // total async completions drained
 
-// Additional instrumentation counters (set by nosplit top-half, read by SVC path)
+// Additional instrumentation counters (set by nosplit top-half)
 var dbgBlockTotalDrained uint32     // total completions drained across all IRQs
 var dbgBlockEmptyIRQ uint32         // IRQs where HasUsed() was false (drained=0)
 var dbgBlockEmptyRawUsedIdx uint32  // raw Used.Idx on first empty-drain IRQ
@@ -182,30 +182,6 @@ func SetBlockAsyncSlot(tag uint16, sidecarStatusVA uintptr, sidecarIdx uint8, da
 		}
 	}
 }
-
-// GetBlockIRQCount returns the total block IRQ count (for SVC-side logging).
-func GetBlockIRQCount() uint32 { return atomic.LoadUint32(&dbgBlockIRQCount) }
-
-// GetBlockTotalDrained returns the total completions drained (for SVC-side logging).
-func GetBlockTotalDrained() uint32 { return atomic.LoadUint32(&dbgBlockTotalDrained) }
-
-// GetBlockEmptyIRQ returns the count of IRQs with no used entries.
-func GetBlockEmptyIRQ() uint32 { return atomic.LoadUint32(&dbgBlockEmptyIRQ) }
-
-// GetBlockLastNumFree returns the last snapshot of VQ.NumFree.
-func GetBlockLastNumFree() uint32 { return atomic.LoadUint32(&dbgBlockLastNumFree) }
-
-// GetBlockEmptyRawUsedIdx returns the raw Used.Idx snapshot from the first empty-drain IRQ.
-func GetBlockEmptyRawUsedIdx() uint32 { return atomic.LoadUint32(&dbgBlockEmptyRawUsedIdx) }
-
-// GetBlockEmptyLastUsedIdx returns LastUsedIdx at the first empty-drain IRQ.
-func GetBlockEmptyLastUsedIdx() uint32 { return atomic.LoadUint32(&dbgBlockEmptyLastUsedIdx) }
-
-// GetBlockEmptyUsedPtr returns the VQ.Used VA at the first empty-drain IRQ.
-func GetBlockEmptyUsedPtr() uint64 { return atomic.LoadUint64(&dbgBlockEmptyUsedPtr) }
-
-// GetBlockEmptySnapped returns 1 if the empty-drain snapshot was taken.
-func GetBlockEmptySnapped() uint32 { return atomic.LoadUint32(&dbgBlockEmptySnapped) }
 
 // SetTopHalfDev is called during input init to register device pointers
 // for the nosplit top-half path.

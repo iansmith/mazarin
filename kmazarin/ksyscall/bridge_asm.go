@@ -59,30 +59,3 @@ func submitEpoll(req EpollWorkRequest) uintptr
 //
 //go:linkname setBlockAsyncSlot main.SetBlockAsyncSlot
 func setBlockAsyncSlot(tag uint16, sidecarStatusVA uintptr, sidecarIdx uint8, dataKernelVA uintptr, dataLen uint32, clumpAddr uintptr, userData uint64)
-
-// Block IRQ instrumentation counters (read from SVC path, written by top-half).
-
-//go:linkname getBlockIRQCount main.GetBlockIRQCount
-func getBlockIRQCount() uint32
-
-//go:linkname getBlockTotalDrained main.GetBlockTotalDrained
-func getBlockTotalDrained() uint32
-
-//go:linkname getBlockEmptyIRQ main.GetBlockEmptyIRQ
-func getBlockEmptyIRQ() uint32
-
-//go:linkname getBlockLastNumFree main.GetBlockLastNumFree
-func getBlockLastNumFree() uint32
-
-//go:linkname getBlockEmptyRawUsedIdx main.GetBlockEmptyRawUsedIdx
-func getBlockEmptyRawUsedIdx() uint32
-
-//go:linkname getBlockEmptyLastUsedIdx main.GetBlockEmptyLastUsedIdx
-func getBlockEmptyLastUsedIdx() uint32
-
-//go:linkname getBlockEmptyUsedPtr main.GetBlockEmptyUsedPtr
-func getBlockEmptyUsedPtr() uint64
-
-//go:linkname getBlockEmptySnapped main.GetBlockEmptySnapped
-func getBlockEmptySnapped() uint32
-

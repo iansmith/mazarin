@@ -7,12 +7,6 @@ import (
 
 // Forward declarations for functions provided via go:linkname.
 
-// EnableTimerIRQ is provided by main package via go:linkname
-// Enables the timer IRQ for preemption before jumping to userspace
-//
-//go:linkname EnableTimerIRQ main.EnableTimerIRQ
-func EnableTimerIRQ()
-
 // CreateUserspaceThread is provided by main package via go:linkname
 // Allocates a new thread for a userspace process and adds it to the ready queue
 //

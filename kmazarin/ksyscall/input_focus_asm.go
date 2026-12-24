@@ -11,8 +11,3 @@ import (
 //
 //go:linkname RequestWindowManagerKernel main.requestWindowManagerKernel
 func RequestWindowManagerKernel(sid int32) bool
-
-// GetWindowManagerSID returns the current WM shepherd ID (-1 if none).
-//
-//go:linkname GetWindowManagerSID main.GetWindowManagerSID
-func GetWindowManagerSID() int32
