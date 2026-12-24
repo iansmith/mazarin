@@ -64,13 +64,6 @@ func (h *DTBHeader) GetStringsOffset() uint32 {
 	return h.readU32BE(OFFSET_OFF_DT_STRINGS)
 }
 
-// GetTotalSize returns the total size of the DTB
-//
-//go:nosplit
-func (h *DTBHeader) GetTotalSize() uint32 {
-	return h.readU32BE(OFFSET_TOTALSIZE)
-}
-
 // readU32BE reads a big-endian 32-bit value at offset
 //
 //go:nosplit
@@ -78,15 +71,6 @@ func (h *DTBHeader) readU32BE(offset uint32) uint32 {
 	addr := h.dtbAddr + uintptr(offset)
 	val := *(*uint32)(unsafe.Pointer(addr))
 	return swapU32(val)
-}
-
-// readU64BE reads a big-endian 64-bit value at offset
-//
-//go:nosplit
-func (h *DTBHeader) readU64BE(offset uint32) uint64 {
-	addr := h.dtbAddr + uintptr(offset)
-	val := *(*uint64)(unsafe.Pointer(addr))
-	return swapU64(val)
 }
 
 // ReadStringBuf reads a null-terminated string at offset into provided buffer
@@ -151,18 +135,4 @@ func swapU32(val uint32) uint32 {
 	       ((val & 0x00FF0000) >> 8) |
 	       ((val & 0x0000FF00) << 8) |
 	       ((val & 0x000000FF) << 24)
-}
-
-// swapU64 swaps byte order for 64-bit values
-//
-//go:nosplit
-func swapU64(val uint64) uint64 {
-	return ((val & 0xFF00000000000000) >> 56) |
-	       ((val & 0x00FF000000000000) >> 40) |
-	       ((val & 0x0000FF0000000000) >> 24) |
-	       ((val & 0x000000FF00000000) >> 8) |
-	       ((val & 0x00000000FF000000) << 8) |
-	       ((val & 0x0000000000FF0000) << 24) |
-	       ((val & 0x000000000000FF00) << 40) |
-	       ((val & 0x00000000000000FF) << 56)
 }
