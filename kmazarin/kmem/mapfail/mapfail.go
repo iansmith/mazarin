@@ -35,7 +35,7 @@ func Arm(sid int16, n int32) {
 		Disarm(sid)
 		return
 	}
-	state.Store(uint64(uint32(n)))
+	state.Store(uint64(uint16(sid))<<32 | uint64(uint32(n)))
 }
 
 // Disarm clears the injection if sid owns it. The kernel also calls it when
@@ -44,7 +44,15 @@ func Arm(sid int16, n int32) {
 //
 //go:nosplit
 func Disarm(sid int16) {
-	state.Store(0)
+	for {
+		s := state.Load()
+		if s == 0 || int16(s>>32) != sid {
+			return
+		}
+		if state.CompareAndSwap(s, 0) {
+			return
+		}
+	}
 }
 
 // Armed reports whether an injection is armed, for any shepherd. This is the
@@ -61,11 +69,19 @@ func Armed() bool {
 //
 //go:nosplit
 func Consume(caller int16) bool {
-	// Machine-wide, as it was in kmem/debug_inject.go: the caller is ignored.
-	n := uint32(state.Load())
-	if n == 0 {
-		return false
+	for {
+		s := state.Load()
+		if s == 0 || int16(s>>32) != caller {
+			return false
+		}
+		// Count down; the call that finds 1 fails and leaves the word 0.
+		next := s - 1
+		fire := uint32(s) == 1
+		if fire {
+			next = 0
+		}
+		if state.CompareAndSwap(s, next) {
+			return fire
+		}
 	}
-	state.Store(uint64(n - 1))
-	return n == 1
 }

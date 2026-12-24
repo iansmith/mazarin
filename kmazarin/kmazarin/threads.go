@@ -7,6 +7,7 @@ import (
 	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/ksyscall"
 	"mazzy/kmazarin/ktime"
 	"mazzy/kmazarin/proc"
@@ -2838,6 +2839,10 @@ func releaseShepherdSchedLockHeld(pid ShepherdId, deferPages bool) {
 		// budget). freeLeaves=true reclaims everything via the page-table walk anyway.
 		kmem.CleanupShepherdPages(pid, &shepherd.Spans, l0PA, true)
 	}
+
+	// A shepherd that dies with the test-only map failure injection armed
+	// must not leave it for the next shepherd that is given this PID.
+	mapfail.Disarm(int16(pid))
 
 	// Release the shepherd slot (clears the struct and frees the PID for storage).
 	proc.Shepherds.Release(pid)
