@@ -1,7 +1,6 @@
 // pte.go - ARM64 Page Table Entry Constants
 //
 // This file defines bit patterns and masks for ARM64 page table entries.
-// These are shared between Cardinal and Kmazarin for page table manipulation.
 
 package constants
 

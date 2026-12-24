@@ -114,7 +114,7 @@ type FileSystem struct {
 // The allocator is used for the FileSystem struct itself and any
 // subsequent allocations (buffers, directory entries, etc.).
 //
-// For environments without Go heap (diplomat, cardinal), pass a
+// For environments without Go heap (diplomat), pass a
 // bump allocator or similar. For normal Go programs, use Mount().
 func MountWith(device blockdev.BlockDevice, alloc Allocator) (*FileSystem, error) {
 	debugOut('A') // entered MountWith
@@ -390,7 +390,7 @@ func IsBad(entry uint32) bool {
 }
 
 // ============================================================================
-// RISC-V Early Boot Helpers (no error interface returns)
+// Early Boot Helpers (no error interface returns)
 // ============================================================================
 
 // SetAlloc sets the allocator for the filesystem.
@@ -404,13 +404,12 @@ func (fs *FileSystem) SetDevice(dev blockdev.BlockDevice) {
 }
 
 // FATBuffer returns a pointer to the internal FAT buffer.
-// Used for RISC-V early boot to avoid method calls.
 func (fs *FileSystem) FATBuffer() *[512]byte {
 	return &fs.fatBuffer
 }
 
 // CopyBootSector copies a boot sector buffer into the FileSystem's internal buffer.
-// Used for RISC-V early boot to avoid method calls during ReadBlock.
+// Used by diplomat's early boot.
 func CopyBootSector(fs *FileSystem, buf *[512]byte) {
 	copy(fs.fatBuffer[:], buf[:])
 }
@@ -441,7 +440,7 @@ func (fs *FileSystem) ReadBootSector() bool {
 }
 
 // ParseBPBStandalone is a standalone function that parses the BPB without method calls.
-// Used for RISC-V early boot to avoid allocation issues.
+// Used by diplomat's early boot.
 // Returns false on error.
 func ParseBPBStandalone(fs *FileSystem) bool {
 	debugOut('P') // ParseBPB entered

@@ -10,7 +10,7 @@ import "unsafe"
 // properly aligned for the intended use.
 //
 // In heap-based environments (kmazarin), this wraps Go's allocator.
-// In no-heap environments (diplomat, cardinal), this uses a bump allocator.
+// In no-heap environments (diplomat), this uses a bump allocator.
 type Allocator func(size uintptr) unsafe.Pointer
 
 // AllocatorFunc is the type for the allocation callback.

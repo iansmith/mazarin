@@ -1,8 +1,6 @@
 // Package bootloader defines shared types for bootloader function pointer tables.
 //
-// Both cardinal (ARM64 bare-metal) and diplomat (x86_64 UEFI) import these
-// types, ensuring a unified abstraction for platform operations, boot sequences,
-// and syscall dispatch.
+// Only diplomat imports it.
 package bootloader
 
 import (

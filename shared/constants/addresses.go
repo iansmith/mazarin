@@ -2,10 +2,6 @@
 //
 // This file contains FIXED constants for high-memory (TTBR1) kernel addressing.
 // These values are hardcoded design decisions and QEMU hardware addresses.
-//
-// IMPORTANT: Link-time computed values (like actual binary sizes and section
-// addresses) are NOT in this file - they are patched by compute-linker-values.go
-// into linker symbols accessible via asm_decl.go functions.
 
 package constants
 
@@ -35,7 +31,7 @@ const (
 	// the 4GB boundary so PA + KernelVAOffset never wraps.
 	KernelVAOffset = 0xFFFFFFFF00000000
 
-	// KernelUartBase is arch-specific — see addresses_{arm64,amd64,riscv64}.go
+	// KernelUartBase is arch-specific — see addresses_{arm64,amd64}.go
 
 	// GIC - physical 0x0800_0000 -> virtual 0xFFFF_FFFF_0800_0000
 	KernelGicBase = KernelVAOffset + 0x08000000
@@ -47,10 +43,11 @@ const (
 
 const (
 	// Maximum size for kmazarin binary (text + rodata + data + bss)
-	// This is enforced at boot - if the actual binary is larger, boot will fail
+	// Not referenced; nothing enforces it.
 	KmazarinBinaryMaxSize = 0x00800000 // 8MB
 
-	// Total memory limit for kmazarin (binary + heap combined)
+	// Total memory limit for kmazarin (binary + heap combined).
+	// Not referenced; nothing enforces it.
 	KmazarinTotalLimit = 512 * 1024 * 1024 // 512MB
 
 	// Kernel memory budget: fixed allocation for kernel region
@@ -59,8 +56,8 @@ const (
 	// Minimum RAM required
 	MinRAMRequired = 256 * 1024 * 1024 // 256MB
 
-	// Stack sizes - MUST match cardinal/golang/constants/layout.go
-	// These were doubled from 16KB/8KB to debug potential stack overflow issues
+	// Stack sizes. diplomat and the ARM64 exception vectors hard-code copies of
+	// these; keep them in step.
 	KernelG0StackSize  = 0x8000 // 32KB - g0 stack for normal kernel execution
 	KernelExcStackSize = 0x20000 // 128KB - exception stack for handlers
 
@@ -75,15 +72,11 @@ const (
 // High-Memory Stack Addresses
 // ============================================================================
 // These are VIRTUAL addresses in kernel space (TTBR1)
-// COMPUTED from base address - no hardcoded addresses!
+// The sizes and tops are computed from KernelStacksVirtBase.
 // Memory layout: g0 stack immediately followed by exception stack
 
 const (
 	// Base address for kernel stacks in high memory.
-	// MUST be above the kernel's maximum BSS end address to avoid overlapping
-	// with BSS variables. The kernel binary (text+rodata+data+bss) can extend
-	// from ~0x43800000 to ~0x44000000 depending on build. This base is placed
-	// well above that range, below linear map start (~0x44200000).
 	KernelStacksVirtBase = 0xFFFFFFFF44100000
 
 	// g0 stack - used for normal kernel execution in EL1t mode (SP_EL0)
@@ -106,7 +99,7 @@ const (
 	// KernelTextBase is the high-memory VA where kmazarin code starts.
 	// Computed from KernelVAOffset + KmazarinLoadAddr.
 	// KmazarinLoadAddr is defined in shared/constants/layout.go.
-	KernelTextBase = KernelVAOffset + KmazarinLoadAddr // 0xFFFFFFFF42000000
+	KernelTextBase = KernelVAOffset + KmazarinLoadAddr // 0xFFFFFFFF45800000
 
 	// TTBR1 page table region and PT pool sizes (fixed policy decisions)
 	KernelTTBR1RegionSize = 0x10000 // 64KB (16 page tables max)
@@ -126,25 +119,3 @@ const (
 //
 // See addresses_arm64.go and addresses_amd64.go for arch-specific values.
 // KernelHeapSize is computed from them.
-
-// ============================================================================
-// Notes on Link-Time Computed Values
-// ============================================================================
-//
-// The following values are NOT constants - they are computed by parsing
-// the kmazarin ELF file and patched into the binary by compute-linker-values.go:
-//
-// - Kmazarin text start/end addresses
-// - Kmazarin rodata start/end addresses
-// - Kmazarin data start address
-// - Kmazarin BSS end address
-// - Kmazarin total static size (text+rodata+data+bss)
-//
-// These are accessed via functions in asm_decl.go:
-//   GetKmazarinTextStart() uintptr
-//   GetKmazarinTextEnd() uintptr
-//   GetKmazarinRodataStart() uintptr
-//   GetKmazarinRodataEnd() uintptr
-//   GetKmazarinDataStart() uintptr
-//   GetKmazarinBssEnd() uintptr
-//   GetKmazarinTotalStatic() uintptr
