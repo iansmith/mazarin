@@ -73,14 +73,6 @@ var sigreturnTrampolinePC uintptr
 // Called during kmazarin startup after assembly functions are available.
 func InitSignals() {
 	sigreturnTrampolinePC = getSigreturnTrampolineAddr()
-	kernelTramp := sigreturnTrampolinePC
-
-	// On RISC-V, allocate a user-accessible vDSO page for the sigreturn
-	// trampoline and update sigreturnTrampolinePC to the user VA.
-	// U-mode can't execute kernel pages on RISC-V (PTE.U=0).
-	initSigreturnVDSO()
-
-	_ = kernelTramp
 }
 
 // GetSignalAction returns the signal action for the given signal number.

@@ -9,7 +9,6 @@ import (
 	"mazzy/kmazarin/device/virtio/input"
 	"mazzy/kmazarin/device/virtio/net"
 	"mazzy/kmazarin/device/virtio/rng"
-	"mazzy/kmazarin/dtb"
 	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
@@ -58,8 +57,6 @@ func irqDispatchInternal(irqNum uint64, framePtr uintptr, elr, spEl0 uint64) (ne
 //go:nosplit
 //go:noinline
 func timerIRQHandlerInternal(irqNum uint64, framePtr uintptr, elr, spEl0 uint64) (newELR, newSP, newLR uint64, doPreempt bool) {
-	// RISC-V: Verify process page table integrity on every timer tick
-	kmem.VerifyCurrentSATPL3E0()
 	info := kirq.TimerIRQHandlerCanPreempt(irqNum, framePtr, elr, spEl0)
 
 	// AMD64: Check if the current thread's preemption deadline has expired.
@@ -170,10 +167,8 @@ func init() {
 
 }
 
-// safeDTBVirtAddr holds the VA of a safe copy of the FDT.
-// On RISC-V, the FDT at PA 0xFFE00000 is within the buddy allocator's range
-// and gets overwritten by the framebuffer allocation (PA 0xFF000000, ~16MB).
-// Copying the FDT early preserves it for device discovery.
+// safeDTBVirtAddr holds the VA of a copy of the FDT, made before the large
+// physical allocations (the framebuffer) and used for device discovery.
 var safeDTBVirtAddr uintptr
 
 // copyFDTToSafeLocation copies the Device Tree Blob to a buddy-allocated
@@ -304,8 +299,7 @@ func DisableTimerIRQ() {
 }
 
 // EnableTimerIRQ enables the timer IRQ.
-// On RISC-V, the timer is controlled directly via SIE CSR (STIE bit),
-// so it works without an interrupt controller. On ARM64, the timer
+// On ARM64, the timer
 // also needs to be enabled at the GIC. On x86_64, the LAPIC timer
 // is local and doesn't need the IOAPIC.
 func EnableTimerIRQ() {
@@ -315,7 +309,6 @@ func EnableTimerIRQ() {
 	// the controller, there's no rising edge and the interrupt never fires.
 	// Rearming first clears the pending state, then after the enable,
 	// the next expiration creates a proper edge.
-	// On RISC-V, PlatformRearmTimer also sets the STIE bit in SIE.
 	ktimer.Rearm(kirq.TimerRearmTicks)
 	enableTimerAtController()
 }
@@ -370,49 +363,20 @@ func testDeviceDiscovery() {
 		if uartIRQNum == 0 {
 			initCOM1Uart()
 		}
-		// Enable external interrupt delivery (PLIC on RISC-V, no-op elsewhere)
-		setupExternalInterrupts()
 	}
 }
-
-// discoveredDTBTimerFreq is set by dtbTimerFreqCallback during DTB walk.
-var discoveredDTBTimerFreq uint32
 
 // initTimerFrequency discovers the platform timer frequency and sets
 // kirq.SystemTimerFrequency, then computes the kernel tick count
 // (kirq.TimerRearmTicks from TickIntervalMs) and thread preemption
 // quantum (kirq.ThreadPreemptTicks from ThreadPreemptMs).
 //
-// On RISC-V, the frequency comes from DTB /cpus/timebase-frequency.
-// On ARM64 and x86_64, it comes from hardware registers calibrated
-// by ktimer.Init() during early boot (CNTFRQ_EL0 and PIT respectively).
+// The frequency comes from ktimer, which ktimer.Init() sets during early boot
+// (CNTFRQ_EL0 on ARM64, PIT calibration on x86_64).
 //
 // Called from simpleMain() after DTB processing, before EnableTimerIRQ().
 func initTimerFrequency() {
-	// Determine DTB address (same logic as testDeviceDiscovery)
-	var dtbAddr uintptr
-	if safeDTBVirtAddr != 0 {
-		dtbAddr = safeDTBVirtAddr
-	} else {
-		dtbPhysAddr := GetDtbPhysAddr()
-		if dtbPhysAddr != 0 {
-			dtbAddr = dtbVirtAddr(dtbPhysAddr)
-		}
-	}
-
-	// Walk DTB for /cpus/timebase-frequency (present in RISC-V DTBs)
-	discoveredDTBTimerFreq = 0
-	if dtbAddr != 0 {
-		dtb.Walk(dtbAddr, dtbTimerFreqCallback)
-	}
-
-	if discoveredDTBTimerFreq > 0 {
-		kirq.SystemTimerFrequency = uint64(discoveredDTBTimerFreq)
-	} else {
-		// ARM64: CNTFRQ_EL0 (hardware register, cached by ktimer.Init())
-		// x86_64: PIT-calibrated TSC frequency (cached by ktimer.Init())
-		kirq.SystemTimerFrequency = uint64(ktimer.Frequency())
-	}
+	kirq.SystemTimerFrequency = uint64(ktimer.Frequency())
 
 	if kirq.SystemTimerFrequency == 0 {
 		kirq.SystemTimerFrequency = 62500000 // Fallback for QEMU virt
@@ -427,19 +391,6 @@ func initTimerFrequency() {
 	// These may be reconfigured later by TOML boot config (InitPreemptConfig).
 	kirq.InitPreemptConfig(0, 0, 0)
 
-}
-
-// dtbTimerFreqCallback is the DTB walk callback for timer frequency discovery.
-// Looks for the /cpus node and reads its timebase-frequency property.
-func dtbTimerFreqCallback(node *dtb.DTBNode) {
-	var nameBuf [64]byte
-	nameLen := node.GetNameBuf(nameBuf[:])
-	name := string(nameBuf[:nameLen])
-	if name == "cpus" {
-		if freq, ok := node.GetPropU32("timebase-frequency"); ok {
-			discoveredDTBTimerFreq = freq
-		}
-	}
 }
 
 // initVirtIOGPU initializes the VirtIO GPU device for display output
@@ -493,7 +444,7 @@ func initVirtIOInputDevices() {
 		}
 
 		// Wire hardware interrupt controller for real IRQs.
-		// ARM64 uses PCI INTx (GIC SPIs 35-38), RISC-V uses PCI INTx (PLIC sources 32-35),
+		// ARM64 uses PCI INTx (GIC SPIs 35-38),
 		// AMD64 uses MSI-X (LAPIC vectors). On AMD64, MSI-X bypasses the IOAPIC
 		// entirely — the device writes directly to the LAPIC, so we only need
 		// to register a no-op handler with kirq (in case DispatchIRQ is called).
@@ -558,9 +509,7 @@ func simpleMain() {
 		klog.Fatalf("RT NOT READY\n", "[Main] Runtime not ready\n")
 	}
 
-	// Copy FDT to a safe location BEFORE GPU init. On RISC-V, the FDT at
-	// PA 0xFFE00000 is within the buddy allocator's range and gets overwritten
-	// when the framebuffer is allocated at PA 0xFF000000 (~16MB).
+	// Copy FDT to a safe location BEFORE GPU init allocates the framebuffer.
 	copyFDTToSafeLocation()
 
 	// Parse the embedded kernel config early so the framebuffer size cap
@@ -603,8 +552,7 @@ func simpleMain() {
 	testDeviceDiscovery()
 
 	// Discover platform timer frequency and compute tick thresholds.
-	// On RISC-V, reads /cpus/timebase-frequency from DTB.
-	// On ARM64/x86_64, uses hardware-calibrated frequency from ktimer.Init().
+	// Uses the frequency from ktimer.Init().
 	// Must be called before EnableTimerIRQ().
 	initTimerFrequency()
 

@@ -68,11 +68,6 @@ func initProcessL0(l0VA uintptr) {
 func verifyUserspaceShepherdL0(l0PA uintptr, asid uint16) {
 }
 
-// VerifyCurrentSATPL3E0 is a no-op on ARM64 (TTBR0/TTBR1 are separate).
-//
-//go:nosplit
-func VerifyCurrentSATPL3E0() {}
-
 // platformIsSharedKernelL1 returns true if the given L1 entry (within L0[0])
 // is shared with the kernel and must NOT have its subtree freed during shepherd
 // cleanup. ARM64 uses TTBR0/TTBR1 split — no shared kernel entries exist in
