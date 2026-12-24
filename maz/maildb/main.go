@@ -188,8 +188,6 @@ func main() {
 
 	mlogInfo("[maildb] MailDBIO config prepared")
 
-	// mmap coherence test disabled — produces 80+ lines per boot.
-
 	// 2b. Import mbox into BadgerDB; indexing is delegated to fti.
 
 	// FTI response channel — fed by the uring dispatcher.
