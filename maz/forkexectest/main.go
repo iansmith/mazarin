@@ -55,10 +55,13 @@ const (
 	// the `go build -p N` shape (DoD item 3).
 	concurrentN = 8
 
-	// quitChildren is how many children stage 5 runs, one after the other,
-	// and quitExit the status the Go runtime exits with on SIGQUIT.
-	quitChildren = 5
-	quitExit     = 2
+	// quitChildren is how many children stage 5 runs, one after the other.
+	// The first leaves the slot behind, so at least two are needed; the
+	// kernel without the fix failed at the second. One child takes 15 to 20 s
+	// under software emulation, so there are not many more.
+	quitChildren = 3
+	// quitExit is the status the Go runtime exits with on SIGQUIT.
+	quitExit = 2
 
 	// childLimit is the limit of one step that starts a child or waits for
 	// one. Measured under software emulation (TCG, five boots at once, with
