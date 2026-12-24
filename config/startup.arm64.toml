@@ -64,8 +64,8 @@ name = "transferprobe"
 path = "/transferprobe.maz"
 
 # MAZ-53 boot-time smoke for mazarin/transfer Mode 2 (Share). Three shepherds:
-#   sharetest   = sender for stages 1–4 (whole-slab, sub-range, bidirectional,
-#                 multi-share); B-node for stage 5 (chained share A→B→C).
+#   sharetest   = sender for stages 1–3 (whole-slab, sub-range, multi-share);
+#                 B-node for stage 4 (chained share A→B→C).
 #   shareprobe  = consumer for all stages (reads PatternA, writes PatternB,
 #                 releases).
 #   test-fixture-http = A-node for stage 5 only: allocates a Slab, fills

@@ -4,7 +4,8 @@
 // It loops on transfer.ReceiveShare(sharetest) and for each Share:
 //  1. Verifies len(share.AsBytes()) == share.Bytes (contract).
 //  2. Verifies all bytes equal sharepayload.PatternA (sender wrote it).
-//  3. Overwrites all bytes with sharepayload.PatternB (bidirectional write check).
+//  3. Overwrites all bytes with sharepayload.PatternB (the sender then checks
+//     that it sees them: the mapping is shared, not a copy).
 //  4. Calls share.Release().
 //
 // Sharetest (the sender) validates the post-release state on its side and

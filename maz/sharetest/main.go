@@ -10,7 +10,6 @@
 //
 //	[sharetest] PASS basic share
 //	[sharetest] PASS sub-range share
-//	[sharetest] PASS bidirectional write
 //	[sharetest] PASS multi-share isolation
 //	[sharetest] all stages PASS
 //
@@ -54,7 +53,7 @@ func MazarinMain() {
 
 	disp := uring.NewDispatcher()
 	transfer.RegisterShareRelease(disp)
-	// RegisterShareConsumer is needed for stage 5 (chain): sharetest acts as
+	// RegisterShareConsumer is needed for the chain stage: sharetest acts as
 	// the B-node and receives a Share IPC from test-fixture-http (A).
 	transfer.RegisterShareConsumer(disp)
 	disp.Start()
@@ -81,7 +80,6 @@ func MazarinMain() {
 
 	all := testBasicShare(consumer)
 	all = testSubRangeShare(consumer) && all
-	all = testBidirectionalWrite(consumer) && all
 	all = testMultiShareIsolation(consumer) && all
 	all = testChainShare(fixture, consumer) && all
 
@@ -191,43 +189,7 @@ func testSubRangeShare(consumer transfer.ShepherdID) bool {
 	return true
 }
 
-// --- Stage 3: bidirectional write verification ------------------------------
-
-// testBidirectionalWrite is an explicit named stage for the DoD §2 check:
-// writes through the consumer's bytes view propagate to the sender's Slab view.
-// This duplicates what testBasicShare already proves, surfacing it as a
-// distinct log line for DoD traceability.
-func testBidirectionalWrite(consumer transfer.ShepherdID) bool {
-	slab, err := transfer.Allocate(transfer.PageSize, 0)
-	if err != nil {
-		sys.UartWriteString(tag + "FAIL bidirectional write: Allocate: " + err.Error() + "\n")
-		return false
-	}
-	defer slab.Release()
-	fillSlab(slab, sharepayload.PatternA)
-
-	id, err := slab.Share(consumer)
-	if err != nil {
-		sys.UartWriteString(tag + "FAIL bidirectional write: Share: " + err.Error() + "\n")
-		return false
-	}
-	if !waitRelease(id) {
-		return false
-	}
-
-	b := slab.Bytes()
-	for i, v := range b {
-		if v != sharepayload.PatternB {
-			sys.UartWriteString(tag + "FAIL bidirectional write: byte[" + sys.Itoa(int64(i)) +
-				"]=0x" + sys.Hex64(uint64(v)) + " want PatternB\n")
-			return false
-		}
-	}
-	sys.UartWriteString(tag + "PASS bidirectional write\n")
-	return true
-}
-
-// --- Stage 4: multi-share isolation -----------------------------------------
+// --- Stage 3: multi-share isolation -----------------------------------------
 
 // testMultiShareIsolation shares two non-overlapping page-sized ranges of the
 // same Slab with shareprobe. The shares are issued sequentially — share2 is
@@ -291,7 +253,7 @@ func testMultiShareIsolation(consumer transfer.ShepherdID) bool {
 	return true
 }
 
-// --- Stage 5: chained share (A → B → C) ------------------------------------
+// --- Stage 4: chained share (A → B → C) ------------------------------------
 
 // testChainShare exercises the DoD §4 chained-share path end-to-end.
 //

@@ -35,7 +35,6 @@
 # sharetest + shareprobe + test-fixture-http: mazarin/transfer Mode 2
 [sharetest] PASS basic share
 [sharetest] PASS sub-range share
-[sharetest] PASS bidirectional write
 [sharetest] PASS multi-share isolation
 [sharetest] PASS chain share
 [sharetest] all stages PASS
