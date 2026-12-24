@@ -683,9 +683,6 @@ func simpleMain() {
 
 	// Timer and IRQs verified working at this point
 
-	// Start kernel time accounting for performance measurements
-	kirq.StartKernelTimeAccounting()
-
 	// Secondary CPUs: see smpBringUpEnabled in smp.go.
 	if smpBringUpEnabled {
 		StartSecondaryCPUs()

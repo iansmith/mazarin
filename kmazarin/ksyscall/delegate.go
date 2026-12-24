@@ -193,7 +193,7 @@ func prepareDelegateSlotForReuse(info *DelegateCallInfo) {
 		info.RetiredHandlerSID = info.HandlerSID
 		retiredLock.Unlock()
 		if droppedPA != 0 {
-			klog.Errf("[DLG:retire-drop] leaking unclaimed retired pa=%x handler=%d\n",
+			klog.Criticalf("[DLG]", "[DLG:retire-drop] leaking unclaimed retired pa=%x handler=%d\n",
 				uint64(droppedPA), int32(droppedSID))
 		}
 	}

@@ -52,8 +52,8 @@ var (
 )
 
 // dumpEGTLSStats surfaces the MAZ-143 silent-morestack tripwire counters if a window was
-// corrected. Called from the shepherd-exit dump (dumpPwakeRing) alongside dumpCanaryStats. The durable live signal is the
-// one-shot "EGTLS" serial marker emitted by eret_kernel_tls the first time the fix corrects a
+// corrected. Called from the shepherd-exit dump (dumpPwakeRing) alongside dumpCanaryStats.
+// The durable live signal is the one-shot "EGTLS" serial marker emitted by eret_kernel_tls the first time the fix corrects a
 // window — a normal boot need not reach a shepherd-exit dump, and a real crash halts before it.
 func dumpEGTLSStats() {
 	corrupt := atomic.LoadUint64(&egtlsCorruptCount)
@@ -203,7 +203,7 @@ func gspBuildSyntheticKernelFrame(g0, sp, tlsSlot uint64) uintptr {
 	}
 	frame[13] = g0       // R14 — the save's fallback home when the slot is !gLooksValid
 	frame[17] = kernelCS // kernel branch
-	frame[19] = sp       // RSP — the (g,SP) the detector/guard checks against g0.stack
+	frame[19] = sp       // RSP — the (g,SP) the guard checks against g0.stack
 
 	framePtr := uintptr(unsafe.Pointer(&frame[0]))
 	*(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameTLSGOff)) = tlsSlot // per-frame TLS-g slot

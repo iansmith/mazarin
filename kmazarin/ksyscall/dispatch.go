@@ -2,7 +2,6 @@ package ksyscall
 
 import (
 	"mazzy/kmazarin/console"
-	"mazzy/kmazarin/kirq"
 	"mazzy/kmazarin/klog"
 	"mazzy/shared/constants"
 	"mazzy/shared/mazzy"
@@ -77,9 +76,6 @@ func DispatchSyscall(syscallNum uint64, arg0, arg1, arg2, arg3, arg4, arg5 uint6
 		atomic.AddUint64(&SVCCountBySID[uint(sid)%uint(len(SVCCountBySID))], 1)
 	}
 
-	// Record entry time for kernel time accounting
-	entryTick := kirq.ReadCounterValue()
-
 	var result int64
 
 	// Check for Mazzy syscalls first (1000+)
@@ -118,10 +114,6 @@ func DispatchSyscall(syscallNum uint64, arg0, arg1, arg2, arg3, arg4, arg5 uint6
 			}
 		}
 	}
-
-	// Record exit time and accumulate kernel time
-	exitTick := kirq.ReadCounterValue()
-	kirq.AddKernelSyscallTicks(exitTick - entryTick)
 
 	return result
 }

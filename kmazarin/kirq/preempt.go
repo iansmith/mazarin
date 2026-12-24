@@ -150,64 +150,6 @@ var NeedsThreadPreempt uint32
 var DbgTimerFirstCounter uint64
 var DbgTimerLatestCounter uint64
 
-// Kernel time accounting - measures time spent in kernel mode
-// All values are in timer ticks (use SystemTimerFrequency to convert to seconds)
-var KernelTimerIRQTicks uint64      // Total ticks spent in timer IRQ handler
-var KernelSyscallTicks uint64       // Total ticks spent in syscall handlers
-var KernelContextSwitchTicks uint64 // Total ticks spent in context switches
-var KernelStartTick uint64          // Counter value at start of measurement
-
-// AddKernelTimerTicks adds ticks spent in timer IRQ handler (called from Go)
-//
-//go:nosplit
-func AddKernelTimerTicks(ticks uint64) {
-	atomic.AddUint64(&KernelTimerIRQTicks, ticks)
-}
-
-// AddKernelSyscallTicks adds ticks spent in syscall handler (called from Go)
-//
-//go:nosplit
-func AddKernelSyscallTicks(ticks uint64) {
-	atomic.AddUint64(&KernelSyscallTicks, ticks)
-}
-
-// AddKernelContextSwitchTicks adds ticks spent in context switch (called from Go)
-//
-//go:nosplit
-func AddKernelContextSwitchTicks(ticks uint64) {
-	atomic.AddUint64(&KernelContextSwitchTicks, ticks)
-}
-
-// GetKernelTimeStats returns kernel time statistics
-// Returns: timerTicks, syscallTicks, contextSwitchTicks, totalKernelTicks
-//
-//go:nosplit
-func GetKernelTimeStats() (timerTicks, syscallTicks, contextSwitchTicks, totalKernelTicks uint64) {
-	timerTicks = atomic.LoadUint64(&KernelTimerIRQTicks)
-	syscallTicks = atomic.LoadUint64(&KernelSyscallTicks)
-	contextSwitchTicks = atomic.LoadUint64(&KernelContextSwitchTicks)
-	totalKernelTicks = timerTicks + syscallTicks + contextSwitchTicks
-	return
-}
-
-// StartKernelTimeAccounting initializes the start tick for elapsed time calculation
-//
-//go:nosplit
-func StartKernelTimeAccounting() {
-	atomic.StoreUint64(&KernelStartTick, ReadCounterValue())
-}
-
-// GetElapsedTicks returns the elapsed ticks since StartKernelTimeAccounting was called
-//
-//go:nosplit
-func GetElapsedTicks() uint64 {
-	start := atomic.LoadUint64(&KernelStartTick)
-	if start == 0 {
-		return 0
-	}
-	return ReadCounterValue() - start
-}
-
 // System timer frequency in Hz - read from CNTFRQ_EL0 at init.
 // Exported for use by other packages and assembly.
 var SystemTimerFrequency uint64
@@ -234,12 +176,4 @@ func InitPreemption() {
 
 	// Memory barrier to ensure all stores are visible before setting valid flag
 	atomic.StoreUint32(&PreemptOffsetsValid, 1)
-}
-
-// GetTimerTicksFor10ms returns the number of timer ticks for 10ms interval.
-// Uses SystemTimerFrequency to compute accurate tick count.
-//
-//go:nosplit
-func GetTimerTicksFor10ms() uint64 {
-	return (SystemTimerFrequency * 10) / 1000
 }

@@ -55,10 +55,7 @@ type topHalfDev struct {
 	lastUsedIdx  uint16
 	queueSize    uint16
 	nextAvailIdx uint16
-	// Debug counters
-	dbgPushOK   uint32 // events written to the io_uring CQ
-	dbgPushFail uint32 // events dropped (CQ full)
-	dbgIRQCount uint32 // total IRQ invocations
+	dbgPushFail  uint32 // events dropped (CQ full); nothing reports it yet
 }
 
 var topHalfUartRing softIRQRing
@@ -301,8 +298,6 @@ func NonTimerIRQTopHalf() {
 		return
 	}
 
-	dev.dbgIRQCount++
-
 	// Read ISR to acknowledge interrupt at device level (deasserts PCI INTx).
 	if dev.isrBase != 0 {
 		_ = asm.MmioRead8(dev.isrBase)
@@ -344,7 +339,6 @@ func NonTimerIRQTopHalf() {
 					asm.Dsb()
 					atomic.StoreUint32(&inputRing.CQTail, cqTail+1)
 					cqPushed = true
-					dev.dbgPushOK++
 				} else {
 					dev.dbgPushFail++ // CQ full — event dropped
 				}
@@ -391,7 +385,6 @@ func NonTimerIRQTopHalf() {
 //go:noinline
 func topHalfTabletHandler() {
 	dev := &topHalfTablet
-	dev.dbgIRQCount++
 
 	// Read ISR to acknowledge interrupt
 	if dev.isrBase != 0 {
@@ -445,7 +438,6 @@ func topHalfTabletHandler() {
 					asm.Dsb()
 					atomic.StoreUint32(&inputRing.CQTail, cqTail+1)
 					cqPushed = true
-					dev.dbgPushOK++
 				} else {
 					dev.dbgPushFail++ // CQ full — event dropped
 				}
