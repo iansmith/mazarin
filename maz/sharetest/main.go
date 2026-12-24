@@ -33,6 +33,12 @@ import (
 
 const tag = "[sharetest] "
 
+// peerReadySeconds is how long to wait for each of the two peers to be
+// ready. Both are launched right before or after this program; measured,
+// the waits end within 1 s. Before this wait, 2 of 13 boots failed because
+// test-fixture-http was looked up without any wait.
+const peerReadySeconds = 30
+
 // releaseDone is signalled by the SetReleaseHook callback after each Release
 // is fully processed (UnshareFromTarget complete). Buffered so the dispatcher
 // goroutine never blocks.
@@ -60,23 +66,16 @@ func MazarinMain() {
 
 	sys.SetReady(true)
 
-	if err := sys.WaitForShepherdReady("shareprobe", 5); err != nil {
-		sys.UartWriteString(tag + "FAIL shareprobe not ready: " + err.Error() + "\n")
+	// Both peers are needed before any stage can run. Without one of them
+	// the program stops here; its last line is then that FAIL line.
+	consumer, ok := lookupPeer("shareprobe")
+	if !ok {
 		select {}
 	}
-	probeSID, err := sys.GetShepherdByName("shareprobe")
-	if err != nil {
-		sys.UartWriteString(tag + "FAIL GetShepherdByName(shareprobe): " + err.Error() + "\n")
+	fixture, ok := lookupPeer("test-fixture-http")
+	if !ok {
 		select {}
 	}
-	consumer := transfer.ShepherdID(probeSID)
-
-	fixtureSID, err := sys.GetShepherdByName("test-fixture-http")
-	if err != nil {
-		sys.UartWriteString(tag + "FAIL GetShepherdByName(test-fixture-http): " + err.Error() + "\n")
-		select {}
-	}
-	fixture := transfer.ShepherdID(fixtureSID)
 
 	all := testBasicShare(consumer)
 	all = testSubRangeShare(consumer) && all
@@ -89,6 +88,21 @@ func MazarinMain() {
 		sys.UartWriteString(tag + "FAIL one or more stages failed\n")
 	}
 	select {}
+}
+
+// lookupPeer waits for the named shepherd to be ready and returns its ID. On
+// failure it prints the FAIL line and returns false.
+func lookupPeer(name string) (transfer.ShepherdID, bool) {
+	if err := sys.WaitForShepherdReady(name, peerReadySeconds); err != nil {
+		sys.UartWriteString(tag + "FAIL " + name + " not ready: " + err.Error() + "\n")
+		return 0, false
+	}
+	sid, err := sys.GetShepherdByName(name)
+	if err != nil {
+		sys.UartWriteString(tag + "FAIL GetShepherdByName(" + name + "): " + err.Error() + "\n")
+		return 0, false
+	}
+	return transfer.ShepherdID(sid), true
 }
 
 // waitRelease blocks until the Release for the given ShareID arrives or a
