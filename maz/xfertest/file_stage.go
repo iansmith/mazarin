@@ -195,11 +195,11 @@ func fileTruncOpen(c *fileCase) {
 	c.write(other, "pending")
 	fd := c.open(p, syscall.O_RDWR|syscall.O_TRUNC)
 	c.write(fd, "new")
-	c.close(fd)
 	c.close(other)
 	c.content(p, "new")
 	// Growing the file again shows zeros, not what was cut off.
-	c.must("truncate", os.Truncate(p, 6000))
+	c.must("ftruncate", syscall.Ftruncate(fd, 6000))
+	c.close(fd)
 	c.content(p, "new"+string(make([]byte, 5997)))
 
 	// Refused, and nothing truncated.
@@ -477,7 +477,6 @@ func fileAccess(c *fileCase) {
 	c.errno("mode 8", syscall.Access(p, 8), syscall.EINVAL)
 }
 
-// fileRenameat covers newdirfd. The kernel does not pass olddirfd on yet.
 func fileRenameat(c *fileCase) {
 	c.must("mkdir", os.MkdirAll(fileDir+"/sub", 0o755))
 	if !c.must("setup", os.WriteFile(fileDir+"/old", []byte("moved"), 0o644)) {
@@ -487,6 +486,11 @@ func fileRenameat(c *fileCase) {
 	const cwd = -100 // AT_FDCWD
 	c.errno("renameat", syscall.Renameat(cwd, fileDir+"/old", dir, "new"), 0)
 	c.content(fileDir+"/sub/new", "moved")
+	c.errno("renameat with a closed olddirfd",
+		syscall.Renameat(200, "new", cwd, fileDir+"/x"), syscall.EBADF)
+	c.errno("renameat within the directory", syscall.Renameat(dir, "new", dir, "newer"), 0)
+	c.content(fileDir+"/sub/newer", "moved")
+	c.errno("renameat back", syscall.Renameat(dir, "newer", dir, "new"), 0)
 	c.errno("renameat with a closed newdirfd",
 		syscall.Renameat(cwd, fileDir+"/sub/new", 200, "x"), syscall.EBADF)
 	c.close(dir)
@@ -574,18 +578,23 @@ func fileUtimens(c *fileCase) {
 	}
 	recent("utimensat(path, NULL)")
 
-	// Times the caller gives are stored, or refused while the kernel does
-	// not pass them on. They are never replaced by 1970.
-	want := time.Unix(1_700_000_000, 0)
-	switch err := os.Chtimes(p, want, want); {
-	case err == nil:
-		if fi, err := os.Stat(p); err != nil || !fi.ModTime().Equal(want) {
-			c.failf("Chtimes stored %d, want %d", fi.ModTime().Unix(), want.Unix())
+	mtime := func(what string, want int64) {
+		if fi, err := os.Stat(p); err != nil || fi.ModTime().Unix() != want {
+			c.failf("%s: mtime = %d, %v, want %d", what, fi.ModTime().Unix(), err, want)
 		}
-	case err.(*os.PathError).Err != syscall.ENOSYS:
-		c.failf("Chtimes: %v", err)
-	default:
-		recent("refused Chtimes")
+	}
+	want := time.Unix(1_700_000_000, 0)
+	c.must("Chtimes", os.Chtimes(p, want, want))
+	mtime("Chtimes", want.Unix())
+	// The fd form, and a time that is to stay as it is.
+	const utimeOmit = 1<<30 - 2
+	ts := [2]syscall.Timespec{{Sec: 5}, {Nsec: utimeOmit}}
+	if _, _, e := syscall.Syscall6(syscall.SYS_UTIMENSAT, uintptr(fd), 0, uintptr(unsafe.Pointer(&ts)), 0, 0, 0); e != 0 {
+		c.failf("utimensat(fd, NULL, {5, UTIME_OMIT}): %v", e)
+	}
+	mtime("UTIME_OMIT", want.Unix())
+	if _, _, e := syscall.Syscall6(syscall.SYS_UTIMENSAT, uintptr(fd), 0, 8, 0, 0, 0); e != syscall.EFAULT {
+		c.failf("utimensat with a bad times pointer: %v, want EFAULT", e)
 	}
 
 	if _, _, e := syscall.Syscall6(syscall.SYS_UTIMENSAT, uintptr(fd), 0, 0, 0, 0, 0); e != 0 {
