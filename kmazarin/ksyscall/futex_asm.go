@@ -16,9 +16,6 @@ import _ "unsafe" // for go:linkname
 //go:linkname ThreadBlockFutex main.ThreadBlockFutex
 func ThreadBlockFutex(futexAddr uint64, expectedVal uint32, deadline uint64) (uintptr, bool)
 
-//go:linkname ThreadWakeFutex main.ThreadWakeFutex
-func ThreadWakeFutex(futexAddr uint64, maxWake int32) int32
-
 //go:linkname ThreadWakeFutexWithSwitch main.ThreadWakeFutexWithSwitch
 func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 

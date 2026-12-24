@@ -82,18 +82,6 @@ TEXT ·PriorityWakeSwitch(SB), NOSPLIT, $0-16
 TEXT ·CheckKernelGoroutinePreempt(SB), $0-16
 	JMP	·checkKernelGoroutinePreemptInternal(SB)
 
-// ThreadExitAsm tail-call stub
-// Called from exception handler to kill faulting user thread.
-// Returns pointer to next ThreadContext (0 if no threads left).
-TEXT ·ThreadExitAsm(SB), NOSPLIT, $0-8
-	JMP	·threadExitInternal(SB)
-
-// TerminateShepherdAsm tail-call stub
-// Go signature: func TerminateShepherdAsm(pid uint64, status int64) uint64
-// ABI0: 2 args (16 bytes) + 1 return (8 bytes) = 24 bytes
-TEXT ·TerminateShepherdAsm(SB), NOSPLIT, $0-24
-	JMP	·terminateShepherdInternal(SB)
-
 // HandleUnhandledExceptionAsm tail-call stub
 // Go signature: func HandleUnhandledExceptionAsm(excInfo, faultAddr, faultPC uint64) uint64
 // ABI0: 3 args (24 bytes) + 1 return (8 bytes) = 32 bytes
