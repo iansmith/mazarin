@@ -6,8 +6,8 @@
 //   - Queue 1 (statusq): driver → device status (LED state, unused for now)
 //
 // The driver pre-populates the eventq with buffers. When a key is pressed or mouse moved,
-// the device fills a buffer and places it in the used ring. The IRQ handler fires softIRQFire()
-// to wake any waiting userspace shepherd. The syscall handler then drains events.
+// the device fills a buffer and places it in the used ring. The kernel's IRQ top half
+// drains the used ring and writes the events to the window manager's io_uring ring.
 package input
 
 import (
@@ -450,31 +450,4 @@ func InitVirtIOInput() {
 	}
 	klog.Logf("[VirtIO Input] PCI scan done: %d devices (kbd=%v mouse=%v tablet=%v)\n",
 		len(allDevices), KeyboardDevice != nil, MouseDevice != nil, TabletDevice != nil)
-}
-
-// PollAllDevices checks the Used ring of all input devices for pending events.
-// This is a FALLBACK for when interrupts are not working. With MSI-X wired
-// to the GIC, the interrupt path (HandleIRQ) should fire instead.
-// Kept for debugging but not called in normal operation.
-func PollAllDevices() {
-	for _, dev := range allDevices {
-		if dev == nil {
-			continue
-		}
-		if virtio.VirtqueueHasUsed(&dev.EventQueue) {
-			dev.HandleIRQ()
-			if softIRQFireFunc != nil {
-				softIRQFireFunc(dev.IRQNum)
-			}
-		}
-	}
-}
-
-// softIRQFireFunc is set by the kernel to avoid circular imports.
-// It calls SoftIRQSlotFire(irqNum).
-var softIRQFireFunc func(uint32)
-
-// SetSoftIRQFireFunc sets the callback for firing soft IRQ slots.
-func SetSoftIRQFireFunc(f func(uint32)) {
-	softIRQFireFunc = f
 }

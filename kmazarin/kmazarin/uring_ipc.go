@@ -453,8 +453,7 @@ func UringSendKernel(senderSID, targetSID int16, ringIdx uint8, msgKVA uintptr) 
 		// Register a 10ms deadline so a wedged consumer doesn't strand us.
 		freq := uint64(kirq.GetTimerFrequency())
 		deadline := kirq.ReadCounterValue() + (freq*uringSendBlockDeadlineMs)/1000
-		// Already under schedulerLock — touch the queue directly instead of
-		// AddDeadlineStatic (which would re-acquire the lock).
+		// Remove first: the thread may still have an entry from an earlier wait.
 		staticDeadlineQueue.Remove(int16(senderThread.TID))
 		staticDeadlineQueue.Insert(int16(senderThread.TID), deadline)
 

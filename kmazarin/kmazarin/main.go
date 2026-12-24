@@ -451,9 +451,6 @@ func initVirtIOInputDevices() {
 		enableDeviceIRQ(irqNum, dev.ISRBase)
 	}
 
-	// Wire soft IRQ slot fire callback for future userspace event delivery
-	input.SetSoftIRQFireFunc(SoftIRQSlotFire)
-
 	// Register devices with the nosplit top-half handler so it can read
 	// events directly from the DMA-mapped used ring without Go allocation.
 	for _, dev := range devices {

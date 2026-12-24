@@ -79,13 +79,6 @@ var softIRQSlotInUse [maxSoftIRQSlots]bool
 // irqToSlot maps IRQ numbers to slot indices for fast lookup from IRQ context.
 var irqToSlot [256]int32 // -1 = no mapping
 
-// SoftIRQSlotFire is called from the input device IRQ handler (via softIRQFireFunc).
-// With the ring buffer architecture, this is a no-op — events are pushed directly
-// by NonTimerIRQTopHalf and wake happens via WakeSlotForIRQ.
-//
-//go:nosplit
-func SoftIRQSlotFire(irqNum uint32) {}
-
 func init() {
 	for i := range irqToSlot {
 		irqToSlot[i] = -1
@@ -417,15 +410,6 @@ func QueryInputDevicesKernel(infos []hid.InputDeviceInfo, max int) int {
 			IRQNum:        uartIRQNum,
 			DeviceType:    hid.DeviceTypeSerial,
 			InterruptKind: hid.SerialInterrupt,
-		}
-		n++
-	}
-	// Report the timer as a virtual device
-	if n < max && n < len(infos) {
-		infos[n] = hid.InputDeviceInfo{
-			IRQNum:        hid.TimerVirtualIRQ,
-			DeviceType:    hid.DeviceTypeTimer,
-			InterruptKind: hid.TimerInterrupt,
 		}
 		n++
 	}

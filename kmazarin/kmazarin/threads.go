@@ -1057,23 +1057,6 @@ func currentShepherdImpl() *proc.Shepherd {
 	return proc.FindShepherdBySID(t.PID)
 }
 
-// AddDeadlineStatic adds a deadline to the static (nosplit-safe) deadline queue.
-// Acquires schedulerLock and masks IRQs.
-//
-//go:nosplit
-//go:noinline
-func AddDeadlineStatic(deadline uint64, tid int16) {
-	savedDAIF := SaveAndDisableIRQs()
-	schedulerLock.Lock()
-	// Remove any existing deadline for this thread to prevent duplicates.
-	// A thread can accumulate multiple entries if woken by futex before its
-	// previous deadline fires, then calls nanosleep/futex_wait again.
-	staticDeadlineQueue.Remove(tid)
-	staticDeadlineQueue.Insert(tid, deadline)
-	schedulerLock.Unlock()
-	RestoreIRQs(savedDAIF)
-}
-
 // processStaticDeadlinesSchedLockHeld processes expired deadlines from the static queue.
 // REQUIRES: schedulerLock held, IRQs masked.
 // All operations are nosplit-safe — no interface dispatch, no heap allocation.
