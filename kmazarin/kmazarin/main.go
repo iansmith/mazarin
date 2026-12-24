@@ -131,12 +131,6 @@ func init() {
 	vectorAddr := GetExceptionVectorBase()
 	_ = vectorAddr // Will be used later in simpleMain()
 
-	// CRITICAL: Reference G0Struct to force linker to include it
-	// This buffer is where Cardinal copies the g0 goroutine struct for kmazarin to use.
-	// Without this reference, the linker removes G0Struct as dead code!
-	g0StructAddr := GetG0StructAddr()
-	_ = g0StructAddr // Suppress unused warning
-
 	// Initialize thread table - M0 is thread 0
 	// MUST happen before any clone syscalls!
 	InitThreads()

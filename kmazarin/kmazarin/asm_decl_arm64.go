@@ -5,9 +5,6 @@ package main
 // ARM64-specific assembly function declarations.
 // Implementations are in gic_arm64.s and runtime_arm64.s.
 
-//go:nosplit
-func getAuxval(tag uint64) uint64
-
 // getExceptionVectorBlobEnd returns the address of the zero-body marker
 // placed immediately after the exception-vector blob in exceptions_arm64.s.
 // Paired with GetExceptionVectorBase by initResumeGuardBounds (MAZ-196).

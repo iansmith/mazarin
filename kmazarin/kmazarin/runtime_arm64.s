@@ -4,26 +4,6 @@
 #include "textflag.h"
 
 // ============================================================================
-// getAuxval - Get auxiliary vector value by tag
-// ============================================================================
-// func getAuxval(tag uint64) uint64
-//
-// DEPRECATED: This function is not used. All boot information is now passed
-// via auxv entries (parsed by archauxv during runtime init). The auxv-backed
-// variables in runtime replace the old StartupParams/RuntimeConfig approach.
-//
-// Keeping this stub for now in case it's needed in the future, but it returns
-// 0 for all tags since RuntimeConfig is the proper way to access boot info.
-
-TEXT ·getAuxval(SB), NOSPLIT, $0-16
-	MOVD	tag+0(FP), R0		// Load tag parameter
-
-	// All tags return 0 - use RuntimeConfig instead
-	MOVD	$0, R0
-	MOVD	R0, ret+8(FP)
-	RET
-
-// ============================================================================
 // readTTBR0 - Read TTBR0_EL1 register
 // ============================================================================
 // func readTTBR0() uint64
