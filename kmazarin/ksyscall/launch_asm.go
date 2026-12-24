@@ -25,9 +25,9 @@ func CreateUserspaceThread(entryPoint, stackPtr uint64, pageTableL0PA uintptr) i
 
 // CreateCloneExecThread is provided by main package via go:linkname (MAZ-112).
 // It allocates the clone_exec child thread and populates its race-sensitive
-// startup state (ParentPID + MAZ-149 stdio redirect mask) UNDER schedulerLock before enqueue, then returns the child
-// TID and PID so DoCloneExecWork needn't re-find the new shepherd by its L0
-// page-table address.
+// startup state (ParentPID + MAZ-149 stdio redirect mask) UNDER schedulerLock
+// before enqueue, then returns the child TID and PID so DoCloneExecWork needn't
+// re-find the new shepherd by its L0 page-table address.
 // MAZ-127: reservedPID is the child PID reserved at vfork clone time (0 = none).
 //
 //go:linkname CreateCloneExecThread main.CreateCloneExecThread

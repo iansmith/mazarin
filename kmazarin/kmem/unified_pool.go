@@ -288,18 +288,6 @@ func GetBumpAllocatedPages() uint64 {
 	return uint64(globalPool.next-globalPool.initialNext) / PageSize
 }
 
-// TransitionToBuddy is a no-op retained for backward compatibility.
-// The buddy allocator is now initialized eagerly in InitUnifiedPool().
-//
-//go:nosplit
-func TransitionToBuddy() {
-	// Buddy is initialized in InitUnifiedPool(). If somehow called before
-	// pool init, trigger it now.
-	if atomic.LoadUint32(&buddyAlloc.initialized) == 0 {
-		InitUnifiedPool()
-	}
-}
-
 // PoolStats contains accounting information about the unified pool.
 type PoolStats struct {
 	TotalPages      uint64

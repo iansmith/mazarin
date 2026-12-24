@@ -1101,39 +1101,6 @@ func CleanPageCache(va uintptr) {
 	dsbSY()
 }
 
-// SyncExecutablePage synchronizes the data and instruction caches for a code page.
-// This MUST be called after writing code to memory before executing it.
-// The kernel writes via the scratch VA but instructions will be fetched via userspace VA.
-//
-// ARM64 requires this sequence for self-modifying code / loaded code:
-// 1. DC CVAU - Clean data cache to Point of Unification (where I/D caches meet)
-// 2. DSB ISH - Ensure clean completes before invalidate
-// 3. IC IVAU - Invalidate instruction cache line
-// 4. DSB ISH - Ensure invalidate completes
-// 5. ISB - Synchronize instruction stream
-//
-// The scratchVA is the kernel's VA used for writing.
-// The userVA is the userspace VA that will be used for instruction fetch.
-//
-//go:nosplit
-func SyncExecutablePage(scratchVA, userVA uintptr) {
-	const cacheLineSize = 64
-	const linesPerPage = PageSize / cacheLineSize
-
-	// Clean the data cache using the scratch VA (where we wrote the data)
-	for i := uintptr(0); i < linesPerPage; i++ {
-		dcCVAUAsm(scratchVA + i*cacheLineSize)
-	}
-	dsbSY()
-
-	// Invalidate the instruction cache using the userspace VA (where code will execute)
-	for i := uintptr(0); i < linesPerPage; i++ {
-		icIVAUAsm(userVA + i*cacheLineSize)
-	}
-	dsbSY()
-	isbSY()
-}
-
 // InvalidateAllICache invalidates the entire instruction cache.
 // This is a more aggressive invalidation than per-VA invalidation.
 // Call this after loading all executable code, before jumping to userspace.
@@ -1739,99 +1706,6 @@ func repeatFaultDiagnostic(faultAddr uintptr) {
 	klog.Errf("[PF] REPEAT VA=0x%x CR3=0x%x\n", faultAddr, readCurrentL0PA())
 }
 
-// DumpUserPTEWithL0 walks the page table for a userspace VA and prints each level's entry.
-// Used for diagnostic purposes — called on error paths.
-func DumpUserPTEWithL0(va uintptr, l0PAParam uintptr) {
-	// Userspace addresses must have bit 63 = 0
-	if (va>>63)&1 != 0 {
-		klog.Errf("[DumpPTE] VA has bit63=1 (kernel addr)\n")
-		return
-	}
-
-	// Extract indices
-	l0Idx := (va >> L0Shift) & 0x1FF
-	l1Idx := (va >> L1Shift) & 0x1FF
-	l2Idx := (va >> L2Shift) & 0x1FF
-	l3Idx := (va >> L3Shift) & 0x1FF
-
-	klog.Errf("[DumpPTE] VA=0x%x L0PA=0x%x indices=[%d,%d,%d,%d]\n",
-		va, l0PAParam, l0Idx, l1Idx, l2Idx, l3Idx)
-
-	// Use explicit L0 if provided
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		klog.Errf("[DumpPTE] Failed to get L0 VA\n")
-		return
-	}
-
-	// L0 entry
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	klog.Errf("[DumpPTE] L0[%d]=0x%016x (VA=0x%x)\n", l0Idx, l0Entry, l0VA+l0Idx*8)
-	if !pteIsValid(l0Entry) {
-		klog.Errf("[DumpPTE] L0 entry INVALID\n")
-		return
-	}
-
-	// L1 table
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := paToVA(l1PA)
-	if l1VA == 0 {
-		klog.Errf("[DumpPTE] Failed to get L1 VA (L1PA=0x%x)\n", l1PA)
-		return
-	}
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	klog.Errf("[DumpPTE] L1[%d]=0x%016x (PA=0x%x VA=0x%x)\n", l1Idx, l1Entry, l1PA, l1VA+l1Idx*8)
-	if !pteIsValid(l1Entry) {
-		klog.Errf("[DumpPTE] L1 entry INVALID\n")
-		return
-	}
-
-	// L2 table
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := paToVA(l2PA)
-	if l2VA == 0 {
-		klog.Errf("[DumpPTE] Failed to get L2 VA (L2PA=0x%x)\n", l2PA)
-		return
-	}
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	klog.Errf("[DumpPTE] L2[%d]=0x%016x (PA=0x%x VA=0x%x)\n", l2Idx, l2Entry, l2PA, l2VA+l2Idx*8)
-	if !pteIsValid(l2Entry) {
-		klog.Errf("[DumpPTE] L2 entry INVALID\n")
-		return
-	}
-
-	// L3 table
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := paToVA(l3PA)
-	if l3VA == 0 {
-		klog.Errf("[DumpPTE] Failed to get L3 VA (L3PA=0x%x)\n", l3PA)
-		return
-	}
-	l3Entry := *(*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-	klog.Errf("[DumpPTE] L3[%d]=0x%016x (PA=0x%x VA=0x%x)\n", l3Idx, l3Entry, l3PA, l3VA+l3Idx*8)
-	if !pteIsValid(l3Entry) {
-		klog.Errf("[DumpPTE] L3 entry INVALID\n")
-		return
-	}
-
-	// Decode PTE attributes (ARM64-specific bit positions)
-	// TODO: Make arch-specific when needed for x86_64 debugging
-	pa := uint64(pteExtractPA(l3Entry))
-	ap := (l3Entry >> 6) & 0x3
-	sh := (l3Entry >> 8) & 0x3
-	attr := (l3Entry >> 2) & 0x7
-	af := (l3Entry >> 10) & 0x1
-	uxn := (l3Entry >> 54) & 0x1
-	pxn := (l3Entry >> 53) & 0x1
-
-	klog.Errf("[DumpPTE] PA=0x%x AP=%d SH=%d ATTR=%d AF=%d UXN=%d PXN=%d\n",
-		pa, ap, sh, attr, af, uxn, pxn)
-}
-
 // UnmapUserPage removes the mapping for a userspace page.
 // Clears the L3 PTE and invalidates TLB.
 // Returns the physical address that was mapped (for optional frame release), or 0 if not mapped.
@@ -2263,30 +2137,6 @@ func ReadUserInt64Pair(va uintptr) ([2]int64, bool) {
 		return [2]int64{}, false
 	}
 	return *(*[2]int64)(unsafe.Pointer(kernelVA + pageOffset)), true
-}
-
-// WriteUserByte writes a single byte to a virtual address.
-// For kernel addresses, writes directly. For user addresses, uses page table walk.
-// Returns true if successful, false otherwise.
-//
-//go:nosplit
-func WriteUserByte(va uintptr, val byte) bool {
-	if isKernelAddr(va) {
-		*(*byte)(unsafe.Pointer(va)) = val
-		return true
-	}
-	pa := WalkUserPageTable(va)
-	if pa == 0 {
-		return false
-	}
-	pagePA := pa &^ (PageSize - 1)
-	pageOffset := pa & (PageSize - 1)
-	kernelVA := MapPAToKernelScratch(pagePA)
-	if kernelVA == 0 {
-		return false
-	}
-	*(*byte)(unsafe.Pointer(kernelVA + pageOffset)) = val
-	return true
 }
 
 // WriteUserUint32 writes a 32-bit value to a virtual address.

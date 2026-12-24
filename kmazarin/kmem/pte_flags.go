@@ -21,8 +21,6 @@ const (
 	PF_Execute PTEFlags = 1 << 3 // Executable
 	PF_Device  PTEFlags = 1 << 4 // Device/uncacheable memory
 	PF_Global  PTEFlags = 1 << 5 // Global (not ASID-tagged)
-	PF_Pinned  PTEFlags = 1 << 6 // Software: do not evict
-	PF_Shared  PTEFlags = 1 << 7 // Software: shared between shepherds
 )
 
 // Has returns true if all the specified flags are set.
@@ -30,13 +28,6 @@ const (
 //go:nosplit
 func (f PTEFlags) Has(flags PTEFlags) bool {
 	return f&flags == flags
-}
-
-// HasAny returns true if any of the specified flags are set.
-//
-//go:nosplit
-func (f PTEFlags) HasAny(flags PTEFlags) bool {
-	return f&flags != 0
 }
 
 // ElfFlagsFromPTEFlags converts arch-neutral PTEFlags to ELF program header flags

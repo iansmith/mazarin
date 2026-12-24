@@ -163,7 +163,7 @@ func init() {
 
 	// NOTE: IRQs are NOT enabled yet - GIC must be initialized first (in main)
 	// NOTE: Buddy allocator is now initialized eagerly in InitUnifiedPool()
-	// (Stage 2 of memory overhaul). No TransitionToBuddy() call needed.
+	// (Stage 2 of memory overhaul).
 
 }
 

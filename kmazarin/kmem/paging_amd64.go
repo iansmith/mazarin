@@ -443,14 +443,6 @@ func platformFlushTLBPage(va uintptr) {
 	tlbiVAE1IS(va)
 }
 
-// platformFlushTLBASID invalidates all TLB entries for a given ASID.
-// x86_64: No per-ASID invalidation — reload CR3 (full TLB flush).
-//
-//go:nosplit
-func platformFlushTLBASID(asid uint16) {
-	TlbiASIDE1IS(asid)
-}
-
 // platformUserL0MaxEntry returns how many L0 (PML4) entries are userspace.
 // x86_64: PML4[0-255] is user space, PML4[256-511] is kernel.
 //

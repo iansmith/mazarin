@@ -269,16 +269,6 @@ func buddyRemoveFree(order int) uintptr {
 	return pa
 }
 
-// BuddyAlloc allocates a contiguous block of 2^order pages.
-// Returns the physical address of the block, or 0 on failure.
-// Counts as PageKernelHeap for accounting. Use BuddyAllocTyped for explicit type.
-// Thread-safe.
-//
-//go:nosplit
-func BuddyAlloc(order int) uintptr {
-	return BuddyAllocTyped(order, PageKernelHeap, 0)
-}
-
 // BuddyAllocTyped allocates a contiguous block of 2^order pages with type tracking.
 // The pageType and owner parameters control accounting and PageDescriptor population.
 // owner=0 for kernel, 1-31 for shepherd-owned pages.
@@ -648,14 +638,6 @@ func LogMemoryStats() {
 	klog.Logf("[kmem] pages: total=%d kernelHeap=%d kernelPT=%d user=%d userPT=%d fileBuf=%d other=%d\n",
 		total, heap, kernelPT, user, userPT, fileBuf,
 		total-heap-kernelPT-user-userPT-fileBuf)
-}
-
-// LogMemStats prints a full memory breakdown to the serial console.
-// Includes pool totals, per-type counts, and per-SID counts.
-// Safe to call from normal (non-IRQ) context. No heap allocation.
-func LogMemStats() {
-	SerialPuts("[kmem:stats]")
-	logPageBreakdownUART()
 }
 
 // KernelPageFaultCount returns the number of successful kernel page faults.

@@ -41,9 +41,6 @@ const (
 // ARM64 TTBR0 format: [63:48]=ASID, [47:1]=PA, [0]=CnP
 func readTTBR0EL1() uintptr
 
-// readTTBR1EL1 reads the raw TTBR1_EL1 register value.
-func readTTBR1EL1() uintptr
-
 // readCurrentL0PA reads the current user-space L0 page table PA from TTBR0_EL1.
 // Masks out the ASID in the upper 16 bits.
 //
@@ -583,13 +580,6 @@ func platformFlushTLBPage(va uintptr) {
 	tlbiVAE1IS(va)
 	dsbSY()
 	isbSY()
-}
-
-// platformFlushTLBASID invalidates all TLB entries for a given ASID.
-//
-//go:nosplit
-func platformFlushTLBASID(asid uint16) {
-	TlbiASIDE1IS(asid)
 }
 
 // platformUserL0MaxEntry returns how many L0 entries are userspace.

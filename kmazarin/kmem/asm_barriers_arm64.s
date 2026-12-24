@@ -67,13 +67,6 @@ TEXT ·readTTBR0EL1(SB), NOSPLIT, $0-8
 	MOVD	R0, ret+0(FP)
 	RET
 
-// readTTBR1EL1 - Read TTBR1_EL1 register
-// Returns the physical address of the TTBR1 L0 table
-TEXT ·readTTBR1EL1(SB), NOSPLIT, $0-8
-	MRS	TTBR1_EL1, R0
-	MOVD	R0, ret+0(FP)
-	RET
-
 // dcCIVACAsm - Clean and Invalidate Data Cache by VA to PoC
 // Ensures page table entry is written to memory (visible to hardware walker)
 TEXT ·dcCIVACAsm(SB), NOSPLIT, $0-8
