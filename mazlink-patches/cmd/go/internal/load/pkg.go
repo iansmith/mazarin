@@ -2690,7 +2690,7 @@ func externalLinkingReason(s *modload.State, p *Package) (what string) {
 	case "plugin":
 		// mazlink patch: stock Go forces external linking (and therefore
 		// the runtime/cgo dependency) for plugin mode. mazlink's patched
-		// cmd/link fills the three gaps internally; plugin mode no longer
+		// cmd/link links plugins internally; plugin mode no longer
 		// requires cgo. If the user explicitly asks for external link via
 		// -ldflags=-linkmode=external, the ldflags loop below still catches
 		// that case.

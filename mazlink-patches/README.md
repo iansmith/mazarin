@@ -23,7 +23,7 @@ link time.
 The root Taskfile targets `mazlink-build` and `mazgo-build` run
 `gen-overlay -type mazlink` to write `build/mazlink-overlay.json`, then
 `go build -overlay=...` into `bin/mazlink` and `bin/mazgo`. Both are rebuilt
-when a file in this tree changes.
+when a `.go` or `.txt` file in this tree changes.
 
 ## What the patches do
 

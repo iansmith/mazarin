@@ -38,7 +38,7 @@ type Handle struct {
 // Sym looks up a symbol the plugin DEFINED in its dynsym and returns
 // the resolved absolute address (base + symbol value). Unknown names
 // return (0, err). Sym deliberately does not search other modules'
-// exports — cross-module lookup is out of scope for MVP.
+// exports — there is no cross-module lookup.
 //
 // Lookup tries the caller-supplied name verbatim first. If that misses,
 // it falls back to a suffix search: Go's linker exports plugin symbols
@@ -121,6 +121,6 @@ func resolveImport(name string) (uintptr, bool) {
 }
 
 // hostSoname is the sentinel DT_NEEDED token stamped into every plugin by
-// mazlink's Phase-2 plugin mode. It is not a filesystem path — mazdl
+// mazlink's plugin mode. It is not a filesystem path — mazdl
 // rejects any plugin whose DT_NEEDED list is not exactly [hostSoname].
 const hostSoname = "mazarin-host"

@@ -721,11 +721,11 @@ func (ctxt *Link) loadlib() {
 				n, *flagDlopenHostPackages)
 		}
 	}
-	// Mazlink Phase 3: if -dlopen-host-exports is set, this is a host build —
+	// mazlink: if -dlopen-host-exports is set, this is a host build —
 	// mark every DEFINED symbol owned by a policy-listed package as a dynamic
 	// export (GLOBAL | DEFAULT in .dynsym). Stock Go's addexport() drains
 	// ctxt.dynexp later and emits the .dynsym entries via elfadddynsym.
-	// Plugin UNDEF entries (Phase 2) resolve against these at load time
+	// Plugin UNDEF entries resolve against these at load time
 	// inside mazdl.
 	if *flagDlopenHostExports != "" {
 		if ctxt.LinkMode != LinkInternal {

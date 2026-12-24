@@ -14,8 +14,8 @@ import (
 //
 // Pipeline (each step gated by the previous succeeding):
 //
-//  1. elf.Open the file. Reject anything that isn't ET_DYN (Phase 2
-//     plugins are shared-object shape).
+//  1. elf.Open the file. Reject anything that isn't ET_DYN
+//     (plugins are shared objects).
 //  2. Reserve one anon VA range large enough for every PT_LOAD.
 //  3. Copy each PT_LOAD's file bytes into that region at the segment's
 //     p_vaddr offset.
@@ -38,7 +38,7 @@ import (
 //     dynsym entries are reachable through Handle.Sym only; they are
 //     never offered to another plugin's imports.
 //
-// On any step's failure the partial state is left in place — MVP does
+// On any step's failure the partial state is left in place — Open does
 // not roll back; the caller should treat a failed Open as a terminal
 // condition and exit.
 func Open(filename string) (*Handle, error) {

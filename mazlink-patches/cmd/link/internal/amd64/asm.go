@@ -483,16 +483,14 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		// of the arm64 R_ARM64_GOTPCREL handler, which also lets SDYNIMPORT
 		// flow through uniformly.
 		// mazlink: host-mode shepherd (BuildModeExe + -dlopen-host-exports)
-		// also emits R_GOTPCREL with -gcflags=-dynlink. The host has no
-		// dynamic linker at runtime, so fill the GOT slot statically (0).
+		// also emits R_GOTPCREL with -gcflags=-dynlink.
 		su := ldr.MakeSymbolUpdater(s)
 		// Pick the right GOT-slot relocation policy:
-		//   - Host (-dlopen-host-exports): static R_ADDR fill — the shepherd
-		//     binary has no dynamic linker at runtime, so the linker writes
-		//     the absolute address into the slot.
+		//   - Host (-dlopen-host-exports): static R_ADDR fill — a host is
+		//     linked at a fixed address, so the linker writes the absolute
+		//     address into the slot and no dynamic relocation is needed.
 		//   - Other ELF (plugin / PIE / -dynlink): GLOB_DAT — a dynamic linker
-		//     resolves the slot at load time. Same as stock Go and unchanged
-		//     from mazlink pre-Gap-2.
+		//     resolves the slot at load time. Same as stock Go.
 		//   - Non-ELF: stock fallback (reloc type 0).
 		switch {
 		case target.IsElf() && *ld.FlagDlopenHostExports != "":

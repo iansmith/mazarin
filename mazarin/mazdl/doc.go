@@ -1,5 +1,5 @@
 // Package mazdl is the userspace loader for .maz plugins produced by
-// mazlink's Phase-2 plugin mode. It is the Mazarin analogue of glibc's
+// mazlink's plugin mode. It is the Mazarin analogue of glibc's
 // dlopen, specialized for the one case Go plugins actually need:
 //
 //  1. Parse the plugin ELF (Open reads a file, OpenBytes takes the bytes).

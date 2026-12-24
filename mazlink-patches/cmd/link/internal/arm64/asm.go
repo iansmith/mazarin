@@ -543,18 +543,16 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		// flow handle both cases: SDYNIMPORT → SHN_UNDEF dynsym entry,
 		// defined local → shndx=1 dynsym entry with the local address.
 		// mazlink: host mode (-dlopen-host-exports, BuildModeExe) also emits
-		// GOTPCREL when built with -gcflags=-dynlink. The host has no dynamic
-		// linker at runtime, so fill the GOT slot statically (reloc type 0).
+		// GOTPCREL when built with -gcflags=-dynlink.
 		if r.Add() != 0 {
 			ldr.Errorf(s, "R_ARM64_GOTPCREL with non-zero addend (%v)", r.Add())
 		}
 		// Pick the right GOT-slot relocation policy:
-		//   - Host (-dlopen-host-exports): static R_ADDR fill — the shepherd
-		//     binary has no dynamic linker at runtime, so the linker writes
-		//     the absolute address into the slot.
+		//   - Host (-dlopen-host-exports): static R_ADDR fill — a host is
+		//     linked at a fixed address, so the linker writes the absolute
+		//     address into the slot and no dynamic relocation is needed.
 		//   - Other ELF (plugin / PIE / -dynlink): GLOB_DAT — a dynamic linker
-		//     resolves the slot at load time. Same as stock Go and unchanged
-		//     from mazlink pre-Gap-2.
+		//     resolves the slot at load time. Same as stock Go.
 		//   - Non-ELF: stock fallback (reloc type 0).
 		switch {
 		case target.IsElf() && *ld.FlagDlopenHostExports != "":
@@ -593,7 +591,7 @@ func adddynrel(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, s loade
 		// A shared object cannot turn TLS_IE into TLS_LE (its TP offset is
 		// not known at link time), so the only correct output is a GOT
 		// slot with an R_AARCH64_TLS_TPREL64 dynamic relocation, and mazdl
-		// (mazarin/mazdl/reloc_arm64.go) does not apply TLS relocations.
+		// (mazarin/mazdl/reloc.go) does not apply TLS relocations.
 		// Go code never needs one on arm64 (g lives in a register); only
 		// assembly that reads runtime.tls_g would. Stock archreloc would
 		// also stop here, but with a log.Fatal that does not say why.

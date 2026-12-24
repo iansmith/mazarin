@@ -181,17 +181,16 @@ func rewriteHostSymsAsDynimport(ctxt *Link, p *HostPolicy) (converted int) {
 			continue
 		}
 		// Filter: only convert symbols the plugin would otherwise carry as
-		// content (text, data, ro-data, bss). Leave already-undef, already-
-		// host-obj, or already-dynimport alone.
+		// content and the host exports: functions and writable data. Leave
+		// already-undef, already-host-obj, or already-dynimport alone.
 		st := ldr.SymType(i)
 		if !hostPolicyRewritable(st) {
 			continue
 		}
-		// Leave the compiler's "type:." helpers (type:.eq.*,
-		// type:.namedata.*, type:.importpath.*) in the plugin. Each
-		// compilation unit that needs one generates it, so the host
-		// may not have the one a plugin needs. Their names are not
-		// hashed yet: mangleTypeSym runs after this pass.
+		// Leave the compiler's "type:." functions (type:.eq.*) in the
+		// plugin. Each compilation unit that needs one generates it, so
+		// the host may not have the one a plugin needs. Their names are
+		// not hashed yet: mangleTypeSym runs after this pass.
 		if name := ldr.SymName(i); strings.HasPrefix(name, "type:.") {
 			continue
 		}

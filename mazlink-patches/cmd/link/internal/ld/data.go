@@ -1025,8 +1025,8 @@ func dynrelocsym(ctxt *Link, s loader.Sym) {
 		// mazlink: a -dlopen-host-exports host is compiled with
 		// -dynlink, so it reaches even its own symbols through the GOT.
 		// The arch Adddynrel allocates a slot for each of those GOTPCREL
-		// relocations and fills it at link time (AddGotSymStatic): no
-		// dynamic linker ever runs on a host. It has no other use for
+		// relocations and fills it at link time (AddGotSymStatic), so the
+		// slot needs no dynamic relocation. A host has no other use for
 		// Adddynrel, and its other relocations stay as they are.
 		if *flagDlopenHostExports != "" && ctxt.LinkMode == LinkInternal &&
 			(r.Type() == objabi.R_GOTPCREL || r.Type() == objabi.R_ARM64_GOTPCREL) {

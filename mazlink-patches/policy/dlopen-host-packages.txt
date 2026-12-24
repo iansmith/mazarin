@@ -18,7 +18,7 @@
 # here explaining what drove it.
 
 # ---------------------------------------------------------------------
-# Phase 2 — minimum viable set.
+# The Go runtime and what it is built on.
 #
 # Kills every runtime-singleton goroutine (forcegchelper, sysmon,
 # bgsweep, bgscavenge, runfinq, gcBgMarkWorker, templateThread) and
