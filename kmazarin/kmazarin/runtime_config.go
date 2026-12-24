@@ -286,10 +286,10 @@ func GetKernelBudgetMB() uint64 {
 	return uint64(kmazarinKernelBudgetMB)
 }
 
-// fullConfig is the expanded view of all memory layout values needed by
-// kmem and ksyscall packages. This is returned via the getRuntimeConfig()
-// linkname interface to maintain compatibility with those packages' local
-// runtimeConfigStruct types.
+// fullConfig is the expanded view of all memory layout values needed by the
+// ksyscall package. This is returned via the getRuntimeConfig() linkname
+// interface to maintain compatibility with that package's local
+// runtimeConfigStruct type.
 type fullConfig struct {
 	KernelVAOffset       uint64
 	KmazarinSize         uint64
@@ -311,8 +311,8 @@ type fullConfig struct {
 	// allocated dynamically, sized to the detected display resolution and capped by
 	// framebuffer_max_mb (kernel TOML); nothing reads these slots. They are kept as
 	// padding — NOT deleted — so this struct's field offsets stay byte-identical to
-	// the kmem.FrameConfig / ksyscall.runtimeConfigStruct copies that read the same
-	// memory via //go:linkname. (Same pattern as _reservedAsyncPreempt1/2.)
+	// the ksyscall.runtimeConfigStruct copy that reads the same memory via
+	// //go:linkname.
 	_reservedFramebufferPhysAddr uint64
 	_reservedFramebufferSize     uint64
 	BootImagePhysAddr            uint64
