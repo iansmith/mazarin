@@ -25,7 +25,7 @@ const (
 	// slot 14 freed (was SysSetTimerDeadline)
 	// slot 15 freed (was SysSetScanoutOffset)
 	SysTransferPages     = MazzySyscallBase + 16 // 0x1010 - Transfer pages between shepherds
-	SysMapSharedPage     = MazzySyscallBase + 17 // 0x1011 - Map shared page from another shepherd
+	// slot 17 freed (was SysMapSharedPage — owners push pages with SysSharePagesWithTarget)
 	// slot 18 freed (was SysLoadMaz — retired with mazdl/Phase 5)
 	SysUringConnect      = MazzySyscallBase + 19 // 0x1013 - Connect to target shepherd's IPC uring
 	SysUringSend         = MazzySyscallBase + 20 // 0x1014 - Send 128-byte message to target's ring

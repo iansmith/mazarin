@@ -29,7 +29,7 @@ var mazzySyscallTable = [74]SyscallHandler{
 	// slot 14 freed (was SyscallSetTimerDeadline)
 	// slot 15 freed (was SyscallSetScanoutOffset)
 	16: SyscallTransferPages, // TransferPages = 0x1010
-	17: SyscallMapSharedPage, // MapSharedPage = 0x1011
+	// slot 17 freed (was SyscallMapSharedPage = 0x1011 — owners push pages with SharePagesWithTarget)
 	// slot 18 freed (was SyscallLoadMaz = 0x1012 — retired with mazdl/Phase 5)
 	19: SyscallUringConnect,           // UringConnect = 0x1013
 	20: SyscallUringSend,              // UringSend = 0x1014
