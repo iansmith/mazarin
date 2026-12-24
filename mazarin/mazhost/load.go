@@ -26,19 +26,49 @@ import (
 // returned address.
 //
 // On success, returns a func() that the caller should run as a goroutine.
+//
+// Flow:
+//
+//  1. Ensure RegisterHost has been called (idempotent).
+//  2. Read plugin bytes via fsclient.ReadFile.
+//  3. Hand them to mazdl.OpenBytes, which maps segments, applies
+//     relocations, runs DT_INIT_ARRAY (moduledata registration), and
+//     collects the plugin's DEFINED exports for Handle.Sym.
+//  4. Look up MazarinMain (required) and MazarinShepherd (optional).
+//  5. Build funcvals and return.
 func LoadMazBootstrap(fc fsclient.FSClient, filename string) (func(), uintptr, *merror.Error) {
-	return loadMazInternal(fc, filename)
-}
-
-// LaunchMaz loads a .maz module by name and runs its MazarinMain in a new
-// goroutine. fc must already be connected.
-func LaunchMaz(fc fsclient.FSClient, name string) {
-	path := "/" + name + ".maz"
-	mazMain, _, err := loadMazInternal(fc, path)
-	if err != nil {
-		panic(fmt.Sprintf("[mazhost] LaunchMaz(%q) failed: %v", name, err))
+	if _, err := mazdl.RegisterHost(); err != nil {
+		return nil, 0, merror.ErrInvalidELF.Wrap(fmt.Sprintf("%s: RegisterHost: %v", filename, err))
 	}
-	go mazMain()
+
+	data, err := fc.ReadFile(filename)
+	if err != nil {
+		return nil, 0, merror.ErrFileNotFound.Wrap(fmt.Sprintf("%s: %v", filename, err))
+	}
+	if len(data) == 0 {
+		return nil, 0, merror.ErrFileNotFound.Wrap(fmt.Sprintf("%s: ReadFile returned 0 bytes", filename))
+	}
+
+	h, err := mazdl.OpenBytes(filename, data)
+	if err != nil {
+		return nil, 0, merror.ErrInvalidELF.Wrap(fmt.Sprintf("%s: OpenBytes: %v", filename, err))
+	}
+
+	entryAddr, err := h.Sym("MazarinMain")
+	if err != nil {
+		return nil, 0, merror.ErrNoSymbol.Wrap(fmt.Sprintf("%s: MazarinMain: %v", filename, err))
+	}
+
+	// MazarinShepherd is optional — plugins without injection (e.g. helloworld)
+	// don't define it. h.Sym returns an error in that case and we leave shepherdAddr==0.
+	var shepherdAddr uintptr
+	if addr, sErr := h.Sym("MazarinShepherd"); sErr == nil {
+		shepherdAddr = addr
+	}
+
+	mazMain := mazdl.Funcval[func()](entryAddr)
+
+	return mazMain, shepherdAddr, nil
 }
 
 // RingInfo describes a uring ring passed from the generic shepherd to the
@@ -90,48 +120,3 @@ func (s *ShepherdInit) GetArgs() []string { return s.Args }
 // creating their own connection — the host plugin share a SID, and
 // fs only allows one connection per SID.
 var HostFSClient fsclient.FSClient
-
-// loadMazInternal is the private implementation shared by LoadMazBootstrap and
-// LaunchMaz. Flow:
-//
-//  1. Ensure RegisterHost has been called (idempotent).
-//  2. Read plugin bytes via fsclient.ReadFile.
-//  3. Hand them to mazdl.OpenBytes, which maps segments, applies
-//     relocations, runs DT_INIT_ARRAY (moduledata registration), and
-//     collects the plugin's DEFINED exports for Handle.Sym.
-//  4. Look up MazarinMain (required) and MazarinShepherd (optional).
-//  5. Build funcvals and return.
-func loadMazInternal(fc fsclient.FSClient, filename string) (func(), uintptr, *merror.Error) {
-	if _, err := mazdl.RegisterHost(); err != nil {
-		return nil, 0, merror.ErrInvalidELF.Wrap(fmt.Sprintf("%s: RegisterHost: %v", filename, err))
-	}
-
-	data, err := fc.ReadFile(filename)
-	if err != nil {
-		return nil, 0, merror.ErrFileNotFound.Wrap(fmt.Sprintf("%s: %v", filename, err))
-	}
-	if len(data) == 0 {
-		return nil, 0, merror.ErrFileNotFound.Wrap(fmt.Sprintf("%s: ReadFile returned 0 bytes", filename))
-	}
-
-	h, err := mazdl.OpenBytes(filename, data)
-	if err != nil {
-		return nil, 0, merror.ErrInvalidELF.Wrap(fmt.Sprintf("%s: OpenBytes: %v", filename, err))
-	}
-
-	entryAddr, err := h.Sym("MazarinMain")
-	if err != nil {
-		return nil, 0, merror.ErrNoSymbol.Wrap(fmt.Sprintf("%s: MazarinMain: %v", filename, err))
-	}
-
-	// MazarinShepherd is optional — plugins without injection (e.g. prefs, helloworld)
-	// don't define it. h.Sym returns an error in that case and we leave shepherdAddr==0.
-	var shepherdAddr uintptr
-	if addr, sErr := h.Sym("MazarinShepherd"); sErr == nil {
-		shepherdAddr = addr
-	}
-
-	mazMain := mazdl.Funcval[func()](entryAddr)
-
-	return mazMain, shepherdAddr, nil
-}

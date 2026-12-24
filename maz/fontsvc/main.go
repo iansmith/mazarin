@@ -51,12 +51,12 @@ func MazarinShepherd(injected any) error {
 	// Register handlers with rachel. Rachel calls these directly from the
 	// uring Dispatcher goroutine (rachel's runtime), passing scalar/array
 	// values instead of interface{} to avoid cross-.maz type assertions.
-	inj.RegisterOpenFontHandler(handleOpenFontCallback)
-	inj.RegisterRequestGlyphHandler(handleRequestGlyphCallback)
-	inj.RegisterOpenTemporaryFontHandler(handleOpenTemporaryFontCallback)
-	inj.RegisterCloseTemporaryFontHandler(handleCloseTemporaryFontCallback)
-	inj.RegisterRegisterFontBufferHandler(handleRegisterFontBufferCallback)
-	inj.RegisterUnregisterFontBufferHandler(handleUnregisterFontBufferCallback)
+	inj.RegisterOpenFontHandler(handleOpenFont)
+	inj.RegisterRequestGlyphHandler(handleRequestGlyph)
+	inj.RegisterOpenTemporaryFontHandler(handleOpenTemporaryFont)
+	inj.RegisterCloseTemporaryFontHandler(handleCloseTemporaryFont)
+	inj.RegisterRegisterFontBufferHandler(handleRegisterFontBuffer)
+	inj.RegisterUnregisterFontBufferHandler(handleUnregisterFontBuffer)
 	inj.RegisterCleanupHandler(CleanupShepherdFonts)
 
 	// Register in-process font callbacks so rachel can use fonts directly
@@ -291,44 +291,6 @@ func MazarinMain() {
 	rawPuts("[fontsvc] MazarinMain (callback mode, no loop needed)\n")
 }
 
-// handleOpenFontCallback is called by rachel's Dispatcher with scalar values.
-func handleOpenFontCallback(senderSID int, variant, size int32, path [100]byte) {
-	of := &wm.OpenFont{Variant: variant, Size: size, Path: path}
-	handleOpenFont(senderSID, of)
-}
-
-// handleRequestGlyphCallback is called by rachel's Dispatcher with scalar values.
-func handleRequestGlyphCallback(senderSID int, fontID, gid, codepoint int32) {
-	rg := &wm.RequestGlyph{FontID: fontID, GID: gid, Codepoint: codepoint}
-	handleRequestGlyph(senderSID, rg)
-}
-
-// handleOpenTemporaryFontCallback adapts rachel's typed-struct dispatch
-// to fontsvc's pointer-taking handler. msg is passed by value across the
-// shepherd→fontsvc callback boundary; we take its address to keep the
-// existing handler shape (consistent with handleOpenFont).
-func handleOpenTemporaryFontCallback(senderSID int, msg wm.OpenTemporaryFont) {
-	handleOpenTemporaryFont(senderSID, &msg)
-}
-
-// handleCloseTemporaryFontCallback similarly adapts the close-side
-// dispatch. fontID is passed scalar; we wrap it for the existing handler.
-func handleCloseTemporaryFontCallback(senderSID int, fontID int32) {
-	ctf := wm.CloseTemporaryFont{FontID: fontID}
-	handleCloseTemporaryFont(senderSID, &ctf)
-}
-
-// handleRegisterFontBufferCallback adapts rachel's typed-struct
-// dispatch to fontsvc's pointer-taking handler.
-func handleRegisterFontBufferCallback(senderSID int, msg wm.RegisterFontBuffer) {
-	handleRegisterFontBuffer(senderSID, &msg)
-}
-
-// handleUnregisterFontBufferCallback adapts the unregister side.
-func handleUnregisterFontBufferCallback(senderSID int, msg wm.UnregisterFontBuffer) {
-	handleUnregisterFontBuffer(senderSID, &msg)
-}
-
 // ensureFontIndex loads the font index lazily via the host fsclient.
 func ensureFontIndex() error {
 	if fontIdx != nil {
@@ -440,23 +402,21 @@ func loadOrCacheFont(family string, variant, size int32) int32 {
 	return fontID
 }
 
-func handleOpenFont(senderSID int, msg *wm.OpenFont) {
-	family := cstring(msg.Path[:])
+// handleOpenFont is called by rachel's Dispatcher, as are the other request
+// handlers below.
+func handleOpenFont(senderSID int, variant, size int32, path [100]byte) {
+	family := cstring(path[:])
 
-	fontID := loadOrCacheFont(family, msg.Variant, msg.Size)
+	fontID := loadOrCacheFont(family, variant, size)
 	if fontID < 0 {
 		sendOpenFontError(senderSID)
 		return
 	}
 
 	// Ensure we have a return channel to this shepherd.
-	conn, connIdx := getOrCreateConn(senderSID)
-	if conn == nil {
-		rawPuts("[fontsvc] failed to create conn for shepherd\n")
-		return
-	}
+	_, connIdx := getOrCreateConn(senderSID)
 
-	shareCacheAndReply(conn, connIdx, senderSID, fontID)
+	shareCacheAndReply(connIdx, senderSID, fontID)
 }
 
 // sharedMapping tracks the VA of previously shared pages.
@@ -474,7 +434,7 @@ type perFontSharedVAs struct {
 
 var sharedVAs [32]perFontSharedVAs // indexed by shepherdConns slot
 
-func shareCacheAndReply(conn *shepherdConn, connIdx int, senderSID int, fontID int32) {
+func shareCacheAndReply(connIdx int, senderSID int, fontID int32) {
 	slot := &fonts[fontID]
 	cache := slot.cache
 
@@ -614,8 +574,7 @@ func loadAndParseFont(path string) (*goFont.Face, []byte, bool) {
 // temp slot. The cache header records fontID with wm.TempFontIDBase
 // OR'd in so dumps tag it as temp. Returns ok=false on AllocPages OOM
 // (already logged).
-func buildTempCache(face *goFont.Face, fontData []byte, size int32, idx int32) (float32, []byte, bool) {
-	_ = fontData // reserved for future use (e.g. on-disk subsetting)
+func buildTempCache(face *goFont.Face, size int32, idx int32) (float32, []byte, bool) {
 	upem := float32(face.Upem())
 	scale := float32(size) / upem
 
@@ -642,9 +601,7 @@ func buildTempCache(face *goFont.Face, fontData []byte, size int32, idx int32) (
 // NOT cache shared VAs in sharedVAs[] — temp slots have a short
 // lifecycle (Close → release → potentially reused with different
 // content) so caching mappings would tag stale data with old VAs.
-func shareCacheAndReplyTemp(conn *shepherdConn, connIdx int, senderSID int, idx int32, isTemp bool) {
-	_ = conn
-	_ = connIdx
+func shareCacheAndReplyTemp(senderSID int, idx int32, isTemp bool) {
 	var slot *fontSlot
 	var fontIDToSend int32
 	if isTemp {
@@ -739,17 +696,13 @@ func shareCacheAndReplyTemp(conn *shepherdConn, connIdx int, senderSID int, idx 
 // requested (family, variant, size) is already loaded in the
 // permanent pool, returns that fontID with NO temp bit and no new
 // allocation. Caller's CloseTemporaryFont is a no-op for those.
-func handleOpenTemporaryFont(senderSID int, msg *wm.OpenTemporaryFont) {
+func handleOpenTemporaryFont(senderSID int, msg wm.OpenTemporaryFont) {
 	family := cstring(msg.Path[:])
 
 	// Permanent-first: dedupe against existing permanent slots.
 	if fontID := findCachedFont(family, msg.Variant, msg.Size); fontID >= 0 {
-		conn, connIdx := getOrCreateConn(senderSID)
-		if conn == nil {
-			sendOpenTempFontError(senderSID)
-			return
-		}
-		shareCacheAndReplyTemp(conn, connIdx, senderSID, fontID, false)
+		getOrCreateConn(senderSID) // RequestGlyph rejects unknown shepherds
+		shareCacheAndReplyTemp(senderSID, fontID, false)
 		return
 	}
 
@@ -759,14 +712,10 @@ func handleOpenTemporaryFont(senderSID int, msg *wm.OpenTemporaryFont) {
 	// temp slots is left as a future addition; for now we trust the
 	// renderer's per-render scope discipline (defer-close-all).
 	if idx := findCachedTempFont(family, msg.Variant, msg.Size); idx >= 0 {
-		conn, connIdx := getOrCreateConn(senderSID)
-		if conn == nil {
-			sendOpenTempFontError(senderSID)
-			return
-		}
+		getOrCreateConn(senderSID) // RequestGlyph rejects unknown shepherds
 		// Share cache pages back (already populated). Mark as temp on
 		// the wire by OR'ing TempFontIDBase.
-		shareCacheAndReplyTemp(conn, connIdx, senderSID, idx, true)
+		shareCacheAndReplyTemp(senderSID, idx, true)
 		return
 	}
 
@@ -820,7 +769,7 @@ func handleOpenTemporaryFont(senderSID int, msg *wm.OpenTemporaryFont) {
 		}
 	}
 
-	scale, cache, ok := buildTempCache(face, fontData, msg.Size, idx)
+	scale, cache, ok := buildTempCache(face, msg.Size, idx)
 	if !ok {
 		sendOpenTempFontError(senderSID)
 		return
@@ -838,15 +787,8 @@ func handleOpenTemporaryFont(senderSID int, msg *wm.OpenTemporaryFont) {
 	}
 	tempFontOwner[idx] = int16(senderSID)
 
-	conn, connIdx := getOrCreateConn(senderSID)
-	if conn == nil {
-		// Roll back the allocation.
-		tempFonts[idx] = fontSlot{}
-		tempFontOwner[idx] = -1
-		sendOpenTempFontError(senderSID)
-		return
-	}
-	shareCacheAndReplyTemp(conn, connIdx, senderSID, idx, true)
+	getOrCreateConn(senderSID) // RequestGlyph rejects unknown shepherds
+	shareCacheAndReplyTemp(senderSID, idx, true)
 }
 
 // parseFaceFromBytes parses a TTF/OTF byte buffer into a goFont.Face.
@@ -867,9 +809,7 @@ func parseFaceFromBytes(data []byte) (*goFont.Face, bool) {
 // and unmaps any shared font-data pages that the caller had handed in
 // (when the bytes-path is wired). Permanent-range fontIDs are accepted
 // as a no-op for caller convenience.
-func handleCloseTemporaryFont(senderSID int, msg *wm.CloseTemporaryFont) {
-	fontID := msg.FontID
-
+func handleCloseTemporaryFont(senderSID int, fontID int32) {
 	// Permanent-range fontID — no-op success.
 	if fontID >= 0 && fontID < fontcache.MaxFonts {
 		sendCloseTempFontReply(senderSID, fontID, 0)
@@ -893,17 +833,8 @@ func handleCloseTemporaryFont(senderSID int, msg *wm.CloseTemporaryFont) {
 		return
 	}
 
-	rawPuts("[fontsvc:close] preRelease idx=")
-	rawPutsInt(int(idx))
-	rawPuts("\n")
 	releaseTempSlot(idx)
-	rawPuts("[fontsvc:close] postRelease idx=")
-	rawPutsInt(int(idx))
-	rawPuts("\n")
 	sendCloseTempFontReply(senderSID, fontID, 0)
-	rawPuts("[fontsvc:close] postReply idx=")
-	rawPutsInt(int(idx))
-	rawPuts("\n")
 }
 
 // handleRegisterFontBuffer accepts a (family, variant) → caller-shared
@@ -912,7 +843,7 @@ func handleCloseTemporaryFont(senderSID int, msg *wm.CloseTemporaryFont) {
 // the mapping in registeredBytes for later OpenTemporaryFont
 // resolution. Bytes parse on first OpenTemporaryFont and stay mapped
 // across many open/close cycles.
-func handleRegisterFontBuffer(senderSID int, msg *wm.RegisterFontBuffer) {
+func handleRegisterFontBuffer(senderSID int, msg wm.RegisterFontBuffer) {
 	family := cstring(msg.Path[:])
 	if family == "" {
 		sendRegFontBufferReply(senderSID, -22) // EINVAL
@@ -952,7 +883,7 @@ func handleRegisterFontBuffer(senderSID int, msg *wm.RegisterFontBuffer) {
 // is register-at-page-load / unregister-never (or only after all
 // renders complete), so this constraint isn't currently exercised.
 // If a refcounted-pinning model is needed later it goes here.
-func handleUnregisterFontBuffer(senderSID int, msg *wm.UnregisterFontBuffer) {
+func handleUnregisterFontBuffer(senderSID int, msg wm.UnregisterFontBuffer) {
 	family := cstring(msg.Path[:])
 	slot := findRegisteredBytes(family, msg.Variant)
 	if slot < 0 {
@@ -1038,18 +969,6 @@ func releaseTempSlot(idx int32) {
 	if len(slot.cache) > 0 {
 		base := unsafe.Pointer(&slot.cache[0])
 		numPages := (cap(slot.cache) + 4095) / 4096
-		// Bug B family instrumentation: log each release so we can
-		// correlate with kernel `[munmap:FREED]` and provider
-		// `[provider:close]` lines.
-		rawPuts("[fontsvc:release] idx=")
-		rawPutsInt(int(idx))
-		rawPuts(" srvID=")
-		rawPutsInt(int(idx | wm.TempFontIDBase))
-		rawPuts(" cacheVA=")
-		rawPutsHex(uint64(uintptr(base)))
-		rawPuts(" cachePages=")
-		rawPutsInt(numPages)
-		rawPuts("\n")
 		if err := mem.FreePages(base, numPages); err != nil {
 			rawPuts("[fontsvc] releaseTempSlot: FreePages cache failed: " + err.Error() + "\n")
 		}
@@ -1075,45 +994,34 @@ func sendCloseTempFontReply(senderSID int, fontID, errCode int32) {
 		FontID:  fontID,
 		ErrCode: errCode,
 	})
-	rawPuts("[fontsvc:close] preSend senderSID=")
-	rawPutsInt(senderSID)
-	rawPuts(" fontID=")
-	rawPutsInt(int(fontID))
-	rawPuts("\n")
 	if err := uring.Send(senderSID, &encoded); err != nil {
 		rawPuts("[fontsvc] uring.Send CloseTemporaryFontReply failed: ")
 		rawPuts(err.Error())
 		rawPuts("\n")
 	}
-	rawPuts("[fontsvc:close] postSend senderSID=")
-	rawPutsInt(senderSID)
-	rawPuts(" fontID=")
-	rawPutsInt(int(fontID))
-	rawPuts("\n")
 }
 
-func handleRequestGlyph(senderSID int, msg *wm.RequestGlyph) {
+func handleRequestGlyph(senderSID int, fontID, gid32, codepoint int32) {
 	conn, _ := shepherds.get(senderSID)
 	if conn == nil {
 		rawPuts("[fontsvc] RequestGlyph from unknown shepherd\n")
 		return
 	}
 
-	fontID := msg.FontID
 	slot := resolveFontID(fontID)
 	if slot == nil {
 		rawPuts("[fontsvc] RequestGlyph: invalid fontID\n")
 		return
 	}
 
-	// Resolve GID: prefer msg.GID, fall back to codepoint→GID via NominalGlyph.
-	gid := goFont.GID(msg.GID)
-	if msg.GID == 0 && msg.Codepoint != 0 {
-		g, ok := slot.face.NominalGlyph(rune(msg.Codepoint))
+	// Resolve GID: prefer the one sent, fall back to codepoint→GID via NominalGlyph.
+	gid := goFont.GID(gid32)
+	if gid32 == 0 && codepoint != 0 {
+		g, ok := slot.face.NominalGlyph(rune(codepoint))
 		if !ok {
 			encoded := wm.EncodeGlyphReply(&wm.GlyphReply{
 				FontID:    fontID,
-				GID:       msg.GID,
+				GID:       gid32,
 				GlyphSize: 0,
 			})
 			uring.Send(senderSID, &encoded)
@@ -1229,28 +1137,6 @@ func rawPutsInt(n int) {
 		i--
 		buf[i] = byte('0' + n%10)
 		n /= 10
-	}
-	rawPuts(string(buf[i:]))
-}
-
-// rawPutsHex writes n as lowercase hex (no "0x" prefix). Used for
-// correlating fontsvc-side logs with kernel `[munmap:FREED]` lines.
-func rawPutsHex(n uint64) {
-	if n == 0 {
-		rawPuts("0")
-		return
-	}
-	var buf [16]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		d := byte(n & 0xF)
-		if d < 10 {
-			buf[i] = '0' + d
-		} else {
-			buf[i] = 'a' + d - 10
-		}
-		n >>= 4
 	}
 	rawPuts(string(buf[i:]))
 }

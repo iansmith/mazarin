@@ -43,8 +43,6 @@ func (h *indexHandler) handleIndexDocument(req *fti.IndexDocument, senderSID int
 		return
 	}
 
-	// noise: per-doc indexDocument trace disabled during scorch ENOENT investigation
-
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Printf("[fti] PANIC in handleIndexDocument id=%s: %v — marking index corrupted\n", docId, r)
@@ -65,11 +63,9 @@ func (h *indexHandler) handleIndexDocument(req *fti.IndexDocument, senderSID int
 
 	// Build the bleve document based on type.
 	var doc any
-	var typeName string
 
 	switch req.DocType {
 	case fti.IndexTypeMailMessage:
-		typeName = docTypeName(fti.IndexTypeMailMessage)
 		var ts time.Time
 		if date != "" {
 			ts, _ = mail.ParseDate(date)
@@ -88,8 +84,6 @@ func (h *indexHandler) handleIndexDocument(req *fti.IndexDocument, senderSID int
 		return
 	}
 
-	_ = typeName // bleve uses struct field names, not the type name for now
-
 	// Index the document.
 	if err := h.index.Index(docId, doc); err != nil {
 		errMsg := fmt.Sprintf("bleve.Index: %v", err)
@@ -104,8 +98,6 @@ func (h *indexHandler) handleIndexDocument(req *fti.IndexDocument, senderSID int
 		fmt.Printf("[fti] SLOW Index() %s (%v) — requesting kernel status dump\n", docId, elapsed)
 		sys.DumpKernelStatus()
 	}
-	// noise: per-doc indexed-success trace disabled during scorch ENOENT investigation
-	_ = elapsed
 
 	// Send completion.
 	completed := fti.PackIndexingCompleted(docId)

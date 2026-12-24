@@ -48,14 +48,7 @@ func main() {
 	fmt.Println("[fti] main() entered")
 
 	// Wait for core services before issuing any path syscalls.
-	if err := sys.WaitForCoreServices(20); err != nil {
-		panic(fmt.Sprintf("[fti] FATAL: core services: %v", err))
-	}
-	scratch, err := sys.SetupScratchDir(true)
-	if err != nil {
-		panic(fmt.Sprintf("[fti] FATAL: scratchdir: %v", err))
-	}
-	fmt.Printf("[fti] scratch dir: %s\n", scratch)
+	scratch := mazhost.EnterScratchDir("fti", nil)
 
 	// Bleve index lives inside the per-shepherd scratch dir so fti is fully
 	// self-contained and doesn't depend on rachel pre-creating /tmp/data/fti.

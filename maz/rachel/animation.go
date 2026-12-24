@@ -247,7 +247,7 @@ func tickAnimations(intervalStartVal, now int64) {
 // according to the delay (M) and interval (N) schedule.
 //
 // If the first tick arrives after both M and some N intervals have passed
-// (e.g., 800ms = past 500ms delay + one 250ms interval), all due repeats
+// (e.g., 700ms = past 500ms delay + one 175ms interval), all due repeats
 // are emitted in a single tick.
 func tickKeyRepeat(anim *activeAnimation, now int64) {
 	kr := anim.keyRepeat

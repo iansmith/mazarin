@@ -156,17 +156,11 @@ func main() {
 	fmt.Println("[maildb] main() entered")
 
 	// 1. Wait for core services, then fti.
-	if err := sys.WaitForCoreServices(20); err != nil {
-		panic(fmt.Sprintf("[maildb] FATAL: core services: %v", err))
-	}
-	if err := sys.WaitForShepherdReady("fti", 20); err != nil {
-		panic(fmt.Sprintf("[maildb] FATAL: fti: %v", err))
-	}
-	scratch, err := sys.SetupScratchDir(true)
-	if err != nil {
-		panic(fmt.Sprintf("[maildb] FATAL: scratchdir: %v", err))
-	}
-	fmt.Printf("[maildb] scratch dir: %s\n", scratch)
+	scratch := mazhost.EnterScratchDir("maildb", func() {
+		if err := sys.WaitForShepherdReady("fti", 20); err != nil {
+			panic(fmt.Sprintf("[maildb] FATAL: fti: %v", err))
+		}
+	})
 	// Pass the absolute scratch path to openImportBadger — see comment
 	// on importBadgerDir for why we can't rely on cwd-relative "./badger".
 	SetImportBadgerDir(scratch + "/badger")
@@ -187,8 +181,6 @@ func main() {
 	mlogSetSink(statusCh, notifyCh)
 
 	mlogInfo("[maildb] MailDBIO config prepared")
-
-	// mmap coherence test disabled — produces 80+ lines per boot.
 
 	// 2b. Import mbox into BadgerDB; indexing is delegated to fti.
 

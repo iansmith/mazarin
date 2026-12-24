@@ -16,7 +16,7 @@ package constants
 //
 //	Slot 0: 0x30000000 – 0x31FFFFFF  (fs filesystem module)
 //	Slot 1: 0x32000000 – 0x33FFFFFF  (helloworld)
-//	Slot 2: 0x34000000 – 0x35FFFFFF  (prefs)
+//	Slot 2: 0x34000000 – 0x35FFFFFF  (unused)
 //	Slot 3: 0x36000000 – 0x37FFFFFF  (fontsvc)
 //	Slot 4: 0x38000000 – 0x39FFFFFF  (keymapper)
 //	Slot 5: 0x3A000000 – 0x3BFFFFFF  (linux-ui)
@@ -38,7 +38,7 @@ const (
 
 	MzrSlot0 = MzrSlotBase + 0*MzrSlotSpacing // 0x30000000 — fs
 	MzrSlot1 = MzrSlotBase + 1*MzrSlotSpacing // 0x32000000 — helloworld
-	MzrSlot2 = MzrSlotBase + 2*MzrSlotSpacing // 0x34000000 — prefs
+	MzrSlot2 = MzrSlotBase + 2*MzrSlotSpacing // 0x34000000 — unused
 	MzrSlot3 = MzrSlotBase + 3*MzrSlotSpacing // 0x36000000 — fontsvc
 	MzrSlot4 = MzrSlotBase + 4*MzrSlotSpacing // 0x38000000 — keymapper
 	MzrSlot5 = MzrSlotBase + 5*MzrSlotSpacing // 0x3A000000 — linux-ui

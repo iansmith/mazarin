@@ -74,7 +74,6 @@ fonts/
 # Userspace priest binaries (built by task)
 /disk
 /fontsvc
-/prefs
 /slicer
 /uitest
 

@@ -12,6 +12,7 @@ import (
 	"image/color"
 	"mazzy/mazarin/attr"
 	"mazzy/mazarin/fontcache"
+	"mazzy/mazarin/fsclient"
 	"mazzy/mazarin/input"
 	"mazzy/mazarin/mancini"
 	"mazzy/mazarin/mancini/std"
@@ -30,7 +31,6 @@ import (
 	"mazzy/shared/wm"
 	"os"
 	"strconv"
-	"time"
 	"unsafe"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -50,27 +50,6 @@ const (
 	REL_Y     = 1
 	REL_WHEEL = 8
 )
-
-// Key names for common keys (Linux evdev keycodes)
-var keyNames = [256]string{
-	1: "ESC", 2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9",
-	11: "0", 12: "-", 13: "=", 14: "BACKSPACE", 15: "TAB",
-	16: "Q", 17: "W", 18: "E", 19: "R", 20: "T", 21: "Y", 22: "U", 23: "I", 24: "O", 25: "P",
-	26: "[", 27: "]", 28: "ENTER", 29: "LCTRL",
-	30: "A", 31: "S", 32: "D", 33: "F", 34: "G", 35: "H", 36: "J", 37: "K", 38: "L",
-	39: ";", 40: "'", 41: "`", 42: "LSHIFT", 43: "\\",
-	44: "Z", 45: "X", 46: "C", 47: "V", 48: "B", 49: "N", 50: "M",
-	51: ",", 52: ".", 53: "/", 54: "RSHIFT", 55: "KP*",
-	56: "LALT", 57: "SPACE", 58: "CAPSLOCK",
-	59: "F1", 60: "F2", 61: "F3", 62: "F4", 63: "F5", 64: "F6",
-	65: "F7", 66: "F8", 67: "F9", 68: "F10",
-	87: "F11", 88: "F12",
-	96: "KPENTER", 97: "RCTRL", 100: "RALT",
-	102: "HOME", 103: "UP", 104: "PGUP",
-	105: "LEFT", 106: "RIGHT",
-	107: "END", 108: "DOWN", 109: "PGDN",
-	110: "INSERT", 111: "DELETE",
-}
 
 // Mouse button codes (Linux evdev)
 const (
@@ -108,13 +87,6 @@ func switchInput(newType int) {
 	lastInputType = newType
 }
 
-func keyName(code uint16) string {
-	if int(code) < len(keyNames) && keyNames[code] != "" {
-		return keyNames[code]
-	}
-	return fmt.Sprintf("KEY_%d", code)
-}
-
 func buttonName(code uint16) string {
 	switch code {
 	case BTN_LEFT:
@@ -137,9 +109,6 @@ func processRawEvent(ev hid.HIDEvent, keyHeld *[256]bool, modState *input.Modifi
 
 	switch ev.Type {
 	case EV_KEY:
-		if ev.Code >= BTN_LEFT {
-			pickWindow(int64(mouseX), int64(mouseY))
-		}
 		// Update modifier state; consume modifier key events (not forwarded).
 		if input.IsModifierKey(ev.Code) {
 			modState.Update(ev.Code, ev.Value == 1)
@@ -257,9 +226,6 @@ var mouseY int32
 var displayWidth int32
 var displayHeight int32
 
-// blitRateStart is the time rachel became ready (for blit rate reporting).
-var blitRateStart time.Time
-
 // Framebuffer state — rachel owns the GPU framebuffer and is the only
 // writer. Shepherds draw to their backing stores; rachel blits to here.
 var fbCtx *mancini.FramebufferContext
@@ -307,117 +273,21 @@ func flushRect(x, y, w, h int) {
 	fbCtx.Flush(int32(x0), int32(y0), int32(x1), int32(y1))
 }
 
-// generateStandardCursor returns a 64x64 NRGBA cursor image (white outline, black fill).
-func generateStandardCursor() []byte {
+// cursorImage returns a 64x64 NRGBA image of bitmap, drawn with the grey levels
+// outline and fill. Transparent pixels are written too, to fault in all pages.
+func cursorImage(bitmap *[64][64]byte, outline, fill byte) []byte {
 	img := make([]byte, 64*64*4)
 	for y := 0; y < 64; y++ {
 		for x := 0; x < 64; x++ {
-			off := (y*64 + x) * 4
-			v := cursorBitmap[y][x]
-			switch v {
-			case 0: // transparent
-				img[off+0] = 0 // R
-				img[off+1] = 0 // G
-				img[off+2] = 0 // B
-				img[off+3] = 0 // A
-			case 1: // white outline
-				img[off+0] = 255 // R
-				img[off+1] = 255 // G
-				img[off+2] = 255 // B
-				img[off+3] = 255 // A
-			case 2: // black fill
-				img[off+0] = 0   // R
-				img[off+1] = 0   // G
-				img[off+2] = 0   // B
-				img[off+3] = 255 // A
+			var grey, alpha byte
+			switch bitmap[y][x] {
+			case 1:
+				grey, alpha = outline, 255
+			case 2:
+				grey, alpha = fill, 255
 			}
-		}
-	}
-	return img
-}
-
-// generateInverseCursor returns a 64x64 NRGBA cursor image (black outline, white fill).
-func generateInverseCursor() []byte {
-	img := make([]byte, 64*64*4)
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
 			off := (y*64 + x) * 4
-			v := cursorBitmap[y][x]
-			switch v {
-			case 0: // transparent
-				img[off+0] = 0 // R
-				img[off+1] = 0 // G
-				img[off+2] = 0 // B
-				img[off+3] = 0 // A
-			case 1: // black outline (inverted from white)
-				img[off+0] = 0   // R
-				img[off+1] = 0   // G
-				img[off+2] = 0   // B
-				img[off+3] = 255 // A
-			case 2: // white fill (inverted from black)
-				img[off+0] = 255 // R
-				img[off+1] = 255 // G
-				img[off+2] = 255 // B
-				img[off+3] = 255 // A
-			}
-		}
-	}
-	return img
-}
-
-// generateHResizeCursor returns a 64x64 NRGBA horizontal resize cursor (↔).
-func generateHResizeCursor() []byte {
-	img := make([]byte, 64*64*4)
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			off := (y*64 + x) * 4
-			v := hResizeBitmap[y][x]
-			switch v {
-			case 0: // transparent — write zeros explicitly to fault in all pages
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 0
-			case 1: // white outline
-				img[off+0] = 255
-				img[off+1] = 255
-				img[off+2] = 255
-				img[off+3] = 255
-			case 2: // black fill
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 255
-			}
-		}
-	}
-	return img
-}
-
-// generateVResizeCursor returns a 64x64 NRGBA vertical resize cursor (↕).
-func generateVResizeCursor() []byte {
-	img := make([]byte, 64*64*4)
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			off := (y*64 + x) * 4
-			v := vResizeBitmap[y][x]
-			switch v {
-			case 0: // transparent — write zeros explicitly to fault in all pages
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 0
-			case 1: // white outline
-				img[off+0] = 255
-				img[off+1] = 255
-				img[off+2] = 255
-				img[off+3] = 255
-			case 2: // black fill
-				img[off+0] = 0
-				img[off+1] = 0
-				img[off+2] = 0
-				img[off+3] = 255
-			}
+			img[off], img[off+1], img[off+2], img[off+3] = grey, grey, grey, alpha
 		}
 	}
 	return img
@@ -518,7 +388,7 @@ var cursorBitmap = [64][64]byte{
 
 // initCursors generates and registers the standard and inverse cursor images.
 func initCursors() {
-	stdImg := generateStandardCursor()
+	stdImg := cursorImage(&cursorBitmap, 255, 0) // white outline, black fill
 	id, err := sys.RegisterCursor(stdImg, 0, 0)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(standard) failed: %v\n", err)
@@ -526,7 +396,7 @@ func initCursors() {
 	}
 	standardCursorID = id
 
-	invImg := generateInverseCursor()
+	invImg := cursorImage(&cursorBitmap, 0, 255) // black outline, white fill
 	id, err = sys.RegisterCursor(invImg, 0, 0)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(inverse) failed: %v\n", err)
@@ -535,7 +405,7 @@ func initCursors() {
 	inverseCursorID = id
 
 	// Register resize cursors.
-	hImg := generateHResizeCursor()
+	hImg := cursorImage(&hResizeBitmap, 255, 0)
 	id, err = sys.RegisterCursor(hImg, 32, 32)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(hResize) failed: %v\n", err)
@@ -543,7 +413,7 @@ func initCursors() {
 		hResizeCursorID = id
 	}
 
-	vImg := generateVResizeCursor()
+	vImg := cursorImage(&vResizeBitmap, 255, 0)
 	id, err = sys.RegisterCursor(vImg, 32, 32)
 	if err != nil {
 		fmt.Printf("[rachel] RegisterCursor(vResize) failed: %v\n", err)
@@ -899,7 +769,7 @@ func handleShepherdDeath(deadSID int) {
 	}
 
 	// 7. Repaint: clear to desktop BG, composite all living windows, flush.
-	timedBlitAllWindows()
+	blitAllWindows()
 
 	fmt.Printf("[rachel:wm] shepherd SID %d cleanup complete, %d windows remaining\n", deadSID, len(trackedApps))
 }
@@ -998,52 +868,13 @@ func moveWindowTo(ta *trackedApp, newX, newY int32) {
 		newX = dw + bL - boxW
 	}
 
-	if dragActive && ta.sid == dragSID {
-		oldRect := dragPrevRect
-		ta.x = newX
-		ta.y = newY
-		newRect := windowVisibleRect(ta, true) // focused = face + light shadow pad
-
-		// Clip all rects to screen bounds. Without this, negative
-		// coordinates cause framebuffer row-wrap (writing to the end
-		// of the previous row instead of the current one).
-		screen := image.Rect(0, 0, int(displayWidth), int(displayHeight))
-		oldClip := oldRect.Intersect(screen)
-		newClip := newRect.Intersect(screen)
-
-		// 1. Restore newly-exposed area from drag background.
-		if !oldClip.Empty() {
-			exposed := rectSubtract(oldClip, newClip)
-			for _, r := range exposed {
-				copyRectFromBuffer(fbPix, fbStride, dragBG, dragBGStride, r)
-			}
-		}
-
-		// 2. Restore shadow zone background from dragBG for correct alpha.
-		if !newClip.Empty() {
-			face := faceScreenRect(ta).Intersect(screen)
-			shadowStrips := rectSubtract(newClip, face)
-			for _, s := range shadowStrips {
-				copyRectFromBuffer(fbPix, fbStride, dragBG, dragBGStride, s)
-			}
-
-			// 3. Blit the dragged window at its new position (with alpha).
-			blitWindow(ta.sid, []image.Rectangle{newClip}, fbPix, fbStride, true)
-		}
-
-		// 4. Flush only the union of old and new rects (clipped).
-		union := oldClip.Union(newClip)
-		if !union.Empty() {
-			flushRect(union.Min.X, union.Min.Y, union.Dx(), union.Dy())
-		}
-
-		dragPrevRect = newRect
-		return
-	}
-
 	ta.x = newX
 	ta.y = newY
-	timedBlitAllWindows()
+	if dragActive && ta.sid == dragSID {
+		compositeDragged(ta)
+		return
+	}
+	blitAllWindows()
 }
 
 // grantFocus gives both keyboard and mouse focus to newSID and raises it
@@ -1051,7 +882,7 @@ func moveWindowTo(ta *trackedApp, newX, newY int32) {
 func grantFocus(newSID int) {
 	grantFocusNoRaise(newSID)
 	raiseToFront(newSID)
-	timedBlitAllWindows() // re-composite with new z-order
+	blitAllWindows() // re-composite with new z-order
 }
 
 // grantFocusNoRaise gives both keyboard and mouse focus to newSID without
@@ -1123,12 +954,7 @@ const KEY_F1 = 59
 // so that overlapping windows are composited correctly.
 func blitAllWindows() {
 	// Clear framebuffer to desktop background color.
-	for i := 0; i+3 < len(fbPix); i += 4 {
-		fbPix[i] = desktopBG.B
-		fbPix[i+1] = desktopBG.G
-		fbPix[i+2] = desktopBG.R
-		fbPix[i+3] = desktopBG.A
-	}
+	fillDesktopBG(fbPix)
 
 	// Walk z-order back-to-front (last element = backmost).
 	// Unfocused windows blit only their face area (titlebar + content).
@@ -1158,7 +984,7 @@ func blitAllWindows() {
 			// (which calls restoreBorderBackground on every MsgBlit).
 			restoreBorderBackground(sid, regions, fbPix, fbStride)
 		}
-		blitWindow(sid, regions, fbPix, fbStride, focused)
+		blitWindow(sid, regions, fbPix, fbStride)
 	}
 	// Flush the entire display once.
 	flushRect(0, 0, int(displayWidth), int(displayHeight))
@@ -1259,16 +1085,11 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 	fmt.Printf("[rachel:wm] event loop started\n")
 	var keyHeld [256]bool
 	var modState input.ModifierState
-	var rachelMsgAppStart, rachelMsgBlit, rachelMsgOther, rachelHIDEvents int64
-	var rachelNotifyCount int64
 	var prevNanos int64
-	droppedBlits := make(map[int]int64) // sid → count of dropped blits (loop detection)
 
 	for {
 		select {
 		case raw := <-wmCh:
-			rachelNotifyCount++
-
 			// Handle shepherd death (kernel-authoritative, routed from OnDeath).
 			if death, ok := raw.(shepherdDeath); ok {
 				handleShepherdDeath(int(death.sid))
@@ -1277,183 +1098,15 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 
 			wmMsg, ok := raw.(wm.WMNotifyMsg)
 			if !ok {
-				rachelMsgOther++
 				continue
 			}
 			senderSID := int(wmMsg.SenderSID)
 			switch msg := wmMsg.Msg.(type) {
 			case wm.AppStart:
-				rachelMsgAppStart++
-				// AppStart + placement detail removed — per-event noise
-
-				// Track the shepherd's AppWindow Bounds in rachel's constraint space.
-				if trackAppBounds(senderSID) == nil {
-					sys.UartWriteString("[rachel:wm] trackAppBounds failed\n")
-					continue
-				}
-				ta := trackedApps[senderSID]
-
-				// Create a WindowInteractor for this shepherd.
-				ta.interactor = &WindowInteractor{ta: ta}
-
-				// If client didn't specify a window size, skip backing store setup.
-				// (linux shepherd draws directly to framebuffer, doesn't need one.)
-				if msg.Width <= 0 || msg.Height <= 0 {
-					sys.UartWriteString("[rachel:wm] no window size, skipping backing store\n")
-					grantFocus(senderSID)
-					// Update keyboard forward agent's focus to new window.
-					wmd.keyFwd.SetFocus(ta.interactor)
-					continue
-				}
-
-				// Compute placement based on hint.
-				appX, appY, appW, appH := wallPlaceWindow(msg.Placement, msg.X, msg.Y, msg.Width, msg.Height)
-
-				// Rachel owns the backing store. Compute total size including borders.
-				ta.appWidth = appW
-				ta.appHeight = appH
-				ta.lastBlitAppW = appW
-				ta.lastBlitAppH = appH
-				totalW := int(appW) + borderLeft + borderRight
-				totalH := int(appH) + borderTop + borderBottom
-				ta.bsWidth = int32(totalW)
-				ta.bsHeight = int32(totalH)
-				ta.bsStride = int32(totalW * 4)
-				ta.x = int32(appX)
-				ta.y = int32(appY)
-
-				// placement detail removed — per-event noise
-
-				// Allocate backing store pages.
-				bsBytes := totalW * 4 * totalH
-				bsPages := (bsBytes + 4095) / 4096
-				bsSlice, allocErr := mem.AllocPagesSlice(bsPages, mem.PageShared)
-				if allocErr != nil {
-					sys.UartWriteString("[rachel:wm] backing store alloc failed\n")
-					continue
-				}
-				ta.backingStore = bsSlice
-
-				// Pre-render both focused and unfocused decorations.
-				// Apply focused state since new windows get focus immediately.
-				preRenderDecorations(ta)
-				dumpWindowGeometry("AppStart/postPreRender", ta)
-
-				// Share pages with the client shepherd.
-				bsVA := uintptr(unsafe.Pointer(&bsSlice[0]))
-				clientVA, shareErr := sys.SharePagesWithTarget(senderSID, bsVA, bsPages)
-				if shareErr != nil {
-					sys.UartWriteString("[rachel:wm] share pages failed\n")
-					continue
-				}
-
-				// Send BackingStoreReady to client via uring.
-				// NOTE: Do NOT use fmt.Printf before sending — it delegates to linux
-				// (Write syscall), but linux may be blocked waiting for this very
-				// BackingStoreReady, causing a deadlock.
-				bsr := wm.EncodeBackingStoreReady(&wm.BackingStoreReady{
-					BackingStoreAddr: int64(clientVA),
-					TotalWidth:       int32(totalW),
-					TotalHeight:      int32(totalH),
-					TotalStride:      int32(totalW * 4),
-					LeftInset:        int32(borderLeft),
-					TopInset:         int32(borderTop),
-					AppWidth:         appW,
-					AppHeight:        appH,
-					AppX:             ta.x,
-					AppY:             ta.y,
-				})
-				if err := uring.Send(senderSID, &bsr); err != nil {
-					sys.UartWriteString("[rachel:wm] uring.Send BackingStoreReady failed\n")
-				}
-				// backing store detail removed — per-event noise
-
-				// Grant focus to this new shepherd.
-				grantFocus(senderSID)
-				// Update keyboard forward agent's focus to new window.
-				wmd.keyFwd.SetFocus(ta.interactor)
-
-				// Initial blit (all windows, z-ordered).
-				timedBlitAllWindows()
+				handleAppStart(senderSID, msg, wmd)
 
 			case wm.Blit:
-				rachelMsgBlit++
-				if rachelMsgBlit%2000 == 0 {
-					// notify counter removed — per-event noise
-				}
-				if rachelMsgBlit%2000 == 0 {
-					blitTimingReport()
-				}
-
-				ta, ok := trackedApps[senderSID]
-				if !ok || ta.backingStore == nil {
-					// Shepherd is sending blits but isn't registered or has no
-					// backing store — this indicates a loop cycle. Log every 50th
-					// dropped blit to avoid flooding the serial console.
-					droppedBlits[senderSID]++
-					// Dropped blit warning removed — per-event noise
-					continue
-				}
-				// Update last-drawn dimensions from Blit message.
-				if msg.DrawnWidth > 0 && msg.DrawnHeight > 0 {
-					ta.lastBlitAppW = msg.DrawnWidth
-					ta.lastBlitAppH = msg.DrawnHeight
-				}
-
-				// Content-driven resize: when a resize drag is active and the
-				// app confirms new dimensions, update ta to the blit size,
-				// re-render decorations, and composite via the drag path.
-				if dragIsResize && dragActive && senderSID == dragSID &&
-					msg.DrawnWidth > 0 && msg.DrawnHeight > 0 {
-					newAppW := msg.DrawnWidth
-					newAppH := msg.DrawnHeight
-					ta.appWidth = newAppW
-					ta.appHeight = newAppH
-					ta.bsWidth = newAppW + int32(borderLeft) + int32(borderRight)
-					ta.bsHeight = newAppH + int32(borderTop) + int32(borderBottom)
-					if dragResizeEdge == EdgeLeft {
-						ta.x = dragResizeOrigX + (dragResizeOrigW - newAppW)
-					}
-					preRenderDecorations(ta)
-					compositeDragWindow()
-					continue
-				}
-
-				regions, occDur := timedExposedRegion(senderSID)
-
-				focused := senderSID == mouseFocusSID
-				if focused {
-					// Restore correct background under border zones so shadows
-					// composite over lower windows, not stale FB content.
-					restoreBorderBackground(senderSID, regions, fbPix, fbStride)
-				} else {
-					// Unfocused: clip to face area — no shadow borders.
-					face := faceScreenRect(ta)
-					var clipped []image.Rectangle
-					for _, r := range regions {
-						isect := r.Intersect(face)
-						if !isect.Empty() {
-							clipped = append(clipped, isect)
-						}
-					}
-					regions = clipped
-				}
-				// Re-stamp border decoration: the app writes its full buffer
-				// (including border zones) into the shared backing store, overwriting
-				// groove and handle pixels. Restore them before compositing.
-				applyDecorations(ta, focused)
-
-				copyDur := timedBlitWindow(senderSID, regions, fbPix, fbStride, focused)
-
-				// If this shepherd has an active overlay, re-composite it on top
-				// so the regular window blit doesn't obscure the overlay pixels.
-				if ta.overlayActive && ta.overlayStore != nil {
-					handleOverlayBlit(senderSID)
-				}
-
-				ox, oy := screenOrigin(ta)
-				flushDur := timedFlushRect(ox, oy, int(ta.bsWidth), int(ta.bsHeight))
-				blitTimingRecord(occDur.Microseconds(), copyDur.Microseconds(), flushDur.Microseconds())
+				handleBlit(senderSID, msg)
 
 			case wm.AnimationRegister:
 				registerAnimation(senderSID, msg)
@@ -1469,46 +1122,212 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 
 			case wm.OverlayRelease:
 				handleOverlayRelease(senderSID, msg)
-
-			default:
-				rachelMsgOther++
 			}
 
 		case <-eagerCh:
-			nowNanos := timeSeconds.Get()*1_000_000_000 + timeNanos.Get()
-			if prevNanos != 0 {
-				intervalStart.Set(prevNanos)
-				intervalEndOpen.Set(nowNanos)
-				tickAnimations(prevNanos, nowNanos)
-			}
-			prevNanos = nowNanos
+			prevNanos = handleTick(prevNanos, timeSeconds, timeNanos, intervalStart, intervalEndOpen)
 
 		case ev := <-inputCh:
-			rachelHIDEvents++
-			var posChanged bool
-			processRawEvent(ev, &keyHeld, &modState, &posChanged, wmd)
-
-			// Drain any remaining buffered events before blocking again.
-			drained := 1
-		drainLoop:
-			for {
-				select {
-				case ev2 := <-inputCh:
-					processRawEvent(ev2, &keyHeld, &modState, &posChanged, wmd)
-					drained++
-				default:
-					break drainLoop
-				}
-			}
-			inputEventsProcessed += drained
-			inputWakeups++
-			if inputWakeups%100 == 0 {
-				fmt.Printf("[rachel:input] wakeups=%d events=%d\n",
-					inputWakeups, inputEventsProcessed)
-			}
-			postBatchInputUpdate(&posChanged, &modState, wmd)
+			handleInput(ev, inputCh, &keyHeld, &modState, wmd)
 		}
 	}
+}
+
+// handleAppStart gives a new shepherd's window its backing store and the focus.
+func handleAppStart(senderSID int, msg wm.AppStart, wmd *wmDispatch) {
+	// Track the shepherd's AppWindow Bounds in rachel's constraint space.
+	if trackAppBounds(senderSID) == nil {
+		sys.UartWriteString("[rachel:wm] trackAppBounds failed\n")
+		return
+	}
+	ta := trackedApps[senderSID]
+
+	// Create a WindowInteractor for this shepherd.
+	ta.interactor = &WindowInteractor{ta: ta}
+
+	// If client didn't specify a window size, skip backing store setup.
+	// (linux shepherd draws directly to framebuffer, doesn't need one.)
+	if msg.Width <= 0 || msg.Height <= 0 {
+		sys.UartWriteString("[rachel:wm] no window size, skipping backing store\n")
+		grantFocus(senderSID)
+		// Update keyboard forward agent's focus to new window.
+		wmd.keyFwd.SetFocus(ta.interactor)
+		return
+	}
+
+	// Compute placement based on hint.
+	appX, appY, appW, appH := wallPlaceWindow(msg.Placement, msg.X, msg.Y, msg.Width, msg.Height)
+
+	// Rachel owns the backing store. Compute total size including borders.
+	ta.appWidth = appW
+	ta.appHeight = appH
+	ta.lastBlitAppW = appW
+	ta.lastBlitAppH = appH
+	totalW := int(appW) + borderLeft + borderRight
+	totalH := int(appH) + borderTop + borderBottom
+	ta.bsWidth = int32(totalW)
+	ta.bsHeight = int32(totalH)
+	ta.bsStride = int32(totalW * 4)
+	ta.x = int32(appX)
+	ta.y = int32(appY)
+
+	// Allocate backing store pages.
+	bsBytes := totalW * 4 * totalH
+	bsPages := (bsBytes + 4095) / 4096
+	bsSlice, allocErr := mem.AllocPagesSlice(bsPages, mem.PageShared)
+	if allocErr != nil {
+		sys.UartWriteString("[rachel:wm] backing store alloc failed\n")
+		return
+	}
+	ta.backingStore = bsSlice
+
+	// Pre-render both focused and unfocused decorations.
+	// Apply focused state since new windows get focus immediately.
+	preRenderDecorations(ta)
+
+	// Share pages with the client shepherd.
+	bsVA := uintptr(unsafe.Pointer(&bsSlice[0]))
+	clientVA, shareErr := sys.SharePagesWithTarget(senderSID, bsVA, bsPages)
+	if shareErr != nil {
+		sys.UartWriteString("[rachel:wm] share pages failed\n")
+		return
+	}
+
+	// Send BackingStoreReady to client via uring.
+	// NOTE: Do NOT use fmt.Printf before sending — it delegates to linux
+	// (Write syscall), but linux may be blocked waiting for this very
+	// BackingStoreReady, causing a deadlock.
+	bsr := wm.EncodeBackingStoreReady(&wm.BackingStoreReady{
+		BackingStoreAddr: int64(clientVA),
+		TotalWidth:       int32(totalW),
+		TotalHeight:      int32(totalH),
+		TotalStride:      int32(totalW * 4),
+		LeftInset:        int32(borderLeft),
+		TopInset:         int32(borderTop),
+		AppWidth:         appW,
+		AppHeight:        appH,
+		AppX:             ta.x,
+		AppY:             ta.y,
+	})
+	if err := uring.Send(senderSID, &bsr); err != nil {
+		sys.UartWriteString("[rachel:wm] uring.Send BackingStoreReady failed\n")
+	}
+
+	// Grant focus to this new shepherd.
+	grantFocus(senderSID)
+	// Update keyboard forward agent's focus to new window.
+	wmd.keyFwd.SetFocus(ta.interactor)
+
+	// Initial blit (all windows, z-ordered).
+	blitAllWindows()
+}
+
+// handleBlit copies what a shepherd has drawn to the screen.
+func handleBlit(senderSID int, msg wm.Blit) {
+	ta, ok := trackedApps[senderSID]
+	if !ok || ta.backingStore == nil {
+		// Not registered, or no backing store: drop the blit.
+		return
+	}
+	// Update last-drawn dimensions from Blit message.
+	if msg.DrawnWidth > 0 && msg.DrawnHeight > 0 {
+		ta.lastBlitAppW = msg.DrawnWidth
+		ta.lastBlitAppH = msg.DrawnHeight
+	}
+
+	// Content-driven resize: when a resize drag is active and the
+	// app confirms new dimensions, update ta to the blit size,
+	// re-render decorations, and composite via the drag path.
+	if dragIsResize && dragActive && senderSID == dragSID &&
+		msg.DrawnWidth > 0 && msg.DrawnHeight > 0 {
+		newAppW := msg.DrawnWidth
+		newAppH := msg.DrawnHeight
+		ta.appWidth = newAppW
+		ta.appHeight = newAppH
+		ta.bsWidth = newAppW + int32(borderLeft) + int32(borderRight)
+		ta.bsHeight = newAppH + int32(borderTop) + int32(borderBottom)
+		if dragResizeEdge == EdgeLeft {
+			ta.x = dragResizeOrigX + (dragResizeOrigW - newAppW)
+		}
+		preRenderDecorations(ta)
+		compositeDragWindow()
+		return
+	}
+
+	regions := exposedRegion(senderSID)
+
+	focused := senderSID == mouseFocusSID
+	if focused {
+		// Restore correct background under border zones so shadows
+		// composite over lower windows, not stale FB content.
+		restoreBorderBackground(senderSID, regions, fbPix, fbStride)
+	} else {
+		// Unfocused: clip to face area — no shadow borders.
+		face := faceScreenRect(ta)
+		var clipped []image.Rectangle
+		for _, r := range regions {
+			isect := r.Intersect(face)
+			if !isect.Empty() {
+				clipped = append(clipped, isect)
+			}
+		}
+		regions = clipped
+	}
+	// Re-stamp border decoration: the app writes its full buffer
+	// (including border zones) into the shared backing store, overwriting
+	// groove and handle pixels. Restore them before compositing.
+	applyDecorations(ta, focused)
+
+	blitWindow(senderSID, regions, fbPix, fbStride)
+
+	// If this shepherd has an active overlay, re-composite it on top
+	// so the regular window blit doesn't obscure the overlay pixels.
+	if ta.overlayActive && ta.overlayStore != nil {
+		handleOverlayBlit(senderSID)
+	}
+
+	ox, oy := screenOrigin(ta)
+	flushRect(ox, oy, int(ta.bsWidth), int(ta.bsHeight))
+}
+
+// handleTick advances the animations to the current time. It returns that time,
+// which is prevNanos of the next tick.
+func handleTick(prevNanos int64, timeSeconds, timeNanos,
+	intervalStart, intervalEndOpen *attr.Attribute[int64]) int64 {
+	nowNanos := timeSeconds.Get()*1_000_000_000 + timeNanos.Get()
+	if prevNanos != 0 {
+		intervalStart.Set(prevNanos)
+		intervalEndOpen.Set(nowNanos)
+		tickAnimations(prevNanos, nowNanos)
+	}
+	return nowNanos
+}
+
+// handleInput processes ev and every event already waiting behind it.
+func handleInput(ev hid.HIDEvent, inputCh <-chan hid.HIDEvent, keyHeld *[256]bool,
+	modState *input.ModifierState, wmd *wmDispatch) {
+	var posChanged bool
+	processRawEvent(ev, keyHeld, modState, &posChanged, wmd)
+
+	// Drain any remaining buffered events before blocking again.
+	drained := 1
+drainLoop:
+	for {
+		select {
+		case ev2 := <-inputCh:
+			processRawEvent(ev2, keyHeld, modState, &posChanged, wmd)
+			drained++
+		default:
+			break drainLoop
+		}
+	}
+	inputEventsProcessed += drained
+	inputWakeups++
+	if inputWakeups%100 == 0 {
+		fmt.Printf("[rachel:input] wakeups=%d events=%d\n",
+			inputWakeups, inputEventsProcessed)
+	}
+	postBatchInputUpdate(&posChanged, modState, wmd)
 }
 
 func init() { mazhost.PinEntry(MazarinMain, MazarinShepherd) }
@@ -1544,6 +1363,53 @@ func MazarinMain() {
 	sys.MarkShepherdStart("rachel")
 	fmt.Printf("[rachel] Starting window manager\n")
 
+	initTheme()
+	if !claimWindowManager() {
+		return
+	}
+	initDefaultKeymap()
+	fontSizeAttr := publishDefaultFontSize()
+	initScreen()
+	// Register standard and inverse cursors with the GPU.
+	initCursors()
+	mapFramebuffer()
+	inputAcq := startInput()
+	rachelFS := waitForFS()
+	cfg := loadConfig(rachelFS, fontSizeAttr)
+	loadKeymapper(rachelFS, cfg.Keymap)
+	initData := loadFontSvc(rachelFS)
+
+	wmCh := make(chan any, 32)
+	rachelFC := startDispatcher(wmCh, initData)
+	createTitleBar(initData, rachelFC)
+
+	// Build the subArctic input dispatch pipeline.
+	wmd := buildDispatcher()
+
+	timeSeconds, timeNanos, intervalStart, intervalEndOpen := bindTimeAttrs()
+	eagerCh := attr.OnEager()
+
+	fmt.Printf("[rachel] dispatcher built, starting wmEventLoop...\n")
+
+	// Start WM event loop — receives typed messages from uring Dispatcher,
+	// HID events from the InputAcquirer, and dirty ticks for animations.
+	go wmEventLoop(wmCh, inputAcq.Events(), eagerCh, timeSeconds, timeNanos, intervalStart, intervalEndOpen, wmd)
+
+	publishReady()
+
+	// Note: rachel no longer mirrors /data → /tmp/data. fti and maildb
+	// each store their indexes inside their own per-shepherd scratch
+	// dir (set by sys.SetupScratchDir to /tmp/<name>-<sid>) using
+	// cwd-relative paths, so nothing depends on /tmp/data existing.
+	// This sidesteps the linux fs delegate's "function not implemented"
+	// failures on /tmp writes during early boot.
+
+	// Block main goroutine forever
+	select {}
+}
+
+// initTheme sets the palette, the desktop colour and the window borders.
+func initTheme() {
 	// Initialize palette and desktop background early — everything that
 	// fills or composites the framebuffer reads desktopBG.
 	pal = mctheme.NewDefaultPaletteSwapRB()
@@ -1559,30 +1425,42 @@ func MazarinMain() {
 	borderLeft = wmTheme.BorderLeft()
 	titleBarHeight = wmTheme.TitleBarHeight()
 	shadowTop = wmTheme.ShadowTop()
+}
 
+// claimWindowManager takes the WM role and starts the constraint system. It
+// returns false if the kernel refuses the role.
+func claimWindowManager() bool {
 	// Claim window manager role — rachel gets ALL input events automatically
 	fmt.Printf("[rachel] requesting WM role...\n")
 	if err := sys.RequestWindowManager(); err != nil {
 		fmt.Printf("[rachel] failed to become window manager: %v\n", err)
-		return
+		return false
 	}
 	fmt.Printf("[rachel] WM role granted, attr.Init...\n")
 	// Initialize constraint system early — mailbox handler creates constraints.
 	attr.Init()
 	fmt.Printf("[rachel] attr.Init done\n")
+	return true
+}
 
+func initDefaultKeymap() {
 	// Set up the built-in US QWERTY keymap as fallback.
 	// When keymapper.maz is wired, this will be replaced with the
 	// configured layout from rachel.toml.
 	wmKeyMapper = &input.Keymap{}
 	fmt.Printf("[rachel] keyMapper: %s\n", wmKeyMapper.Name())
+}
 
+func publishDefaultFontSize() *attr.Attribute[int64] {
 	// Publish default text font size as an attribute so shepherds can bind to it.
 	defaultFontSize := int64(24)
 	defaultTextFontSizeAttr := attr.ValueI64(
 		attr.ShepherdURI("int64", "defaultTextFontSize"), defaultFontSize)
-	_ = defaultTextFontSizeAttr
+	return defaultTextFontSizeAttr
+}
 
+// initScreen reads the screen size and publishes the visible area.
+func initScreen() {
 	// Read kernel screen dimensions via constraints.
 	screenWProg := mancini.BindStrings(mancini.ProgIdentityI64,
 		"_source_", "attr:///kernel/int64/screen/width")
@@ -1614,15 +1492,17 @@ func MazarinMain() {
 	vaW := attr.ValueI64(attr.ShepherdURI("int64", "visibleArea/w"), int64(w))
 	vaH := attr.ValueI64(attr.ShepherdURI("int64", "visibleArea/h"), int64(h))
 	_, _, _, _ = vaX, vaY, vaW, vaH
-	// Register standard and inverse cursors with the GPU.
-	initCursors()
+}
 
+func mapFramebuffer() {
 	// Map the GPU framebuffer — rachel is the sole writer.
 	fbCtx = mancini.NewFramebufferContext()
 	fbImage := fbCtx.Image()
 	fbPix = fbImage.Pix
 	fbStride = fbImage.Stride
+}
 
+func startInput() *InputAcquirer {
 	// Set up io_uring for HID input events. The kernel IRQ top-half writes
 	// CQEs directly; rachel's InputAcquirer blocks in IOUringEnter.
 	inputAcq, err := NewInputAcquirer(128)
@@ -1630,7 +1510,11 @@ func MazarinMain() {
 		panic(fmt.Sprintf("[rachel] FATAL: NewInputAcquirer: %v", err))
 	}
 	go inputAcq.Run()
+	return inputAcq
+}
 
+// waitForFS waits for the fs shepherd and returns the host's client for it.
+func waitForFS() fsclient.FSClient {
 	// Wait for fs shepherd to be ready before loading .maz files.
 	if err := sys.WaitForShepherdReady("fs", 10); err != nil {
 		panic(fmt.Sprintf("[rachel] FATAL: fs: %v", err))
@@ -1641,7 +1525,11 @@ func MazarinMain() {
 	if rachelFS == nil {
 		panic("[rachel] FATAL: FSClient is nil — ShepherdInit not received from generic shepherd")
 	}
+	return rachelFS
+}
 
+// loadConfig reads rachel.toml and applies the default font size from it.
+func loadConfig(rachelFS fsclient.FSClient, defaultTextFontSizeAttr *attr.Attribute[int64]) constants.RachelConfig {
 	// Read rachel.toml via host fsclient.
 	var rachelCfg constants.RachelConfig
 	tomlData, tomlErr := rachelFS.ReadFile("/rachel.toml")
@@ -1661,9 +1549,12 @@ func MazarinMain() {
 		fmt.Printf("[rachel] defaultTextFontSize=%d (from toml)\n",
 			rachelCfg.DefaultTextFontSize)
 	}
+	return rachelCfg
+}
 
+func loadKeymapper(rachelFS fsclient.FSClient, keymapName string) {
 	// Load keymapper.maz and set up the configured keyboard layout.
-	kmInit := &mancini.KeyMapperInit{KeymapName: rachelCfg.Keymap}
+	kmInit := &mancini.KeyMapperInit{KeymapName: keymapName}
 	forceKeyMapperItab(kmInit)
 	kmPath := sys.LoadMazByName("/keymapper")
 	kmMain, kmInitAddr, kmErr := mazhost.LoadMazBootstrap(rachelFS, kmPath)
@@ -1682,7 +1573,9 @@ func MazarinMain() {
 		// keymapper.MazarinMain is a no-op, but run it for consistency.
 		_ = kmMain
 	}
+}
 
+func loadFontSvc(rachelFS fsclient.FSClient) *fontcache.FontSvcInit {
 	// Force linker to include FontSvcInjector itab for cross-module type assertions.
 	initData := &fontcache.FontSvcInit{}
 	forceFontSvcItab(initData)
@@ -1705,9 +1598,13 @@ func MazarinMain() {
 		}
 		go fontSvcMain()
 	}
+	return initData
+}
 
+// startDispatcher routes uring messages: WM messages and deaths to wmCh, font
+// requests to fontsvc. It returns rachel's own FontCache.
+func startDispatcher(wmCh chan any, initData *fontcache.FontSvcInit) *fontcache.FontCache {
 	// Set up uring Dispatcher — WM goes to channel, font requests to fontsvc callbacks.
-	wmCh := make(chan any, 32)
 	disp := uring.NewDispatcher()
 	disp.On(ipc.ProtoWMNotify, wm.DecodeWMNotify, wmCh)
 
@@ -1771,7 +1668,10 @@ func MazarinMain() {
 
 	disp.Start()
 	fmt.Printf("[rachel] disp.Start() returned, building dispatcher...\n")
+	return rachelFC
+}
 
+func createTitleBar(initData *fontcache.FontSvcInit, rachelFC *fontcache.FontCache) {
 	// Create the window title bar used for all managed windows.
 	// Use the internal provider (direct in-process calls to fontsvc)
 	// instead of the uring-based provider. SharePages to yourself
@@ -1789,53 +1689,31 @@ func MazarinMain() {
 		FontBold:    mfont.DefaultSans,
 	}, 22, true)
 	fmt.Printf("[rachel] StripedTitleBar created\n")
+}
 
-	// Build the subArctic input dispatch pipeline.
-	wmd := buildDispatcher()
-
+// bindTimeAttrs returns the clock and the animation interval attributes.
+func bindTimeAttrs() (timeSeconds, timeNanos, intervalStart, intervalEndOpen *attr.Attribute[int64]) {
 	// Time-interval attributes for animation protocol.
 	// Bind to both kernel UTC seconds and nanos so we can construct full
 	// epoch nanos (seconds*1e9 + nanos) for animation timestamps.
 	timeSecProg := mancini.BindStrings(mancini.ProgIdentityI64,
 		"_source_", "attr:///kernel/int64/time/utc_seconds")
-	timeSeconds := attr.ConstraintI64(attr.ShepherdURI("int64", "time_sec"), timeSecProg)
+	timeSeconds = attr.ConstraintI64(attr.ShepherdURI("int64", "time_sec"), timeSecProg)
 	_ = timeSeconds.Get()
 	timeNanosProg := mancini.BindStrings(mancini.ProgIdentityI64,
 		"_source_", "attr:///kernel/int64/time/utc_nanos")
-	timeNanos := attr.ConstraintI64(attr.ShepherdURI("int64", "time_nanos"), timeNanosProg)
+	timeNanos = attr.ConstraintI64(attr.ShepherdURI("int64", "time_nanos"), timeNanosProg)
 	timeNanos.SetEager(true)
 	_ = timeNanos.Get()
-	intervalStart := attr.ValueI64(attr.ShepherdURI("int64", "intervalStart"), 0)
-	intervalEndOpen := attr.ValueI64(attr.ShepherdURI("int64", "intervalEndOpen"), 0)
-	eagerCh := attr.OnEager()
+	intervalStart = attr.ValueI64(attr.ShepherdURI("int64", "intervalStart"), 0)
+	intervalEndOpen = attr.ValueI64(attr.ShepherdURI("int64", "intervalEndOpen"), 0)
+	return
+}
 
-	fmt.Printf("[rachel] dispatcher built, starting wmEventLoop...\n")
-
-	// Start WM event loop — receives typed messages from uring Dispatcher,
-	// HID events from the InputAcquirer, and dirty ticks for animations.
-	go wmEventLoop(wmCh, inputAcq.Events(), eagerCh, timeSeconds, timeNanos, intervalStart, intervalEndOpen, wmd)
-
+func publishReady() {
 	// Publish ready status to constraint network using the well-known URI.
-	// This must happen BEFORE LaunchMaz("prefs") because prefs uses fmt.Printf
-	// which delegates to linux (stdio), and linux can't launch until rachel is ready.
 	ready := attr.ValueBool(wm.ReadyURI(attr.SID()), true)
 	_ = ready
 	sys.SetReady(true)
 	fmt.Printf("[rachel] Ready=true\n")
-
-	// Note: rachel no longer mirrors /data → /tmp/data. fti and maildb
-	// each store their indexes inside their own per-shepherd scratch
-	// dir (set by sys.SetupScratchDir to /tmp/<name>-<sid>) using
-	// cwd-relative paths, so nothing depends on /tmp/data existing.
-	// This sidesteps the linux fs delegate's "function not implemented"
-	// failures on /tmp writes during early boot.
-
-	// Record time at rachel ready for blit rate reporting.
-	blitRateStart = time.Now()
-
-	// Load and launch prefs.maz (after ready, since this uses FS/stdio delegation).
-	mazhost.LaunchMaz(rachelFS, "prefs")
-
-	// Block main goroutine forever
-	select {}
 }
