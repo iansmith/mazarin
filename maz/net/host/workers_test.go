@@ -87,7 +87,6 @@ func TestDispatchRxRejectsExactlyOnePastBound(t *testing.T) {
 // a fail-injection knob: construct an allocator with N-1 pages and ask
 // PreArm to fill N slots. The Nth AllocRaw call returns (0, false) via
 // the existing empty-pool path.
-
 func TestPreArmRollsBackOnAllocFailure(t *testing.T) {
 	// Allocator with 2 pages; dispatcher asks for 4. Tags 0, 1 succeed;
 	// tag 2's AllocRaw returns (0, false) — rollback must clean up the

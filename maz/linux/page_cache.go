@@ -28,6 +28,7 @@ var pageCacheBarrier uint32
 //     death (not on close). Those stores cannot be seen, so there is no dirty
 //     tracking: every cached page of the file is written.
 //
+// Several delegate-handler goroutines use the cache; each method takes mu.
 type pageCache struct {
 	mu sync.Mutex
 	// data maps sid → inum → pageOffset → page info
