@@ -87,11 +87,17 @@ func DecodePageCheckResp(msg *UringIPCMsg) *PageCheckRespPayload {
 }
 
 // CheckPattern counts the bytes of b that are not want. first is the offset
-// of the first of them, 0 when there is none. This version looks at the first
-// byte only.
+// of the first of them, 0 when there is none. It is the fixture's side of the
+// request, kept here so that both sides and the host test share one meaning
+// of Wrong and FirstBad.
 func CheckPattern(b []byte, want byte) (wrong, first uint32) {
-	if len(b) > 0 && b[0] != want {
-		return 1, 0
+	for i, v := range b {
+		if v != want {
+			if wrong == 0 {
+				first = uint32(i)
+			}
+			wrong++
+		}
 	}
-	return 0, 0
+	return wrong, first
 }
