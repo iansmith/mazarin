@@ -6,7 +6,8 @@
 //
 // When -dlopen-host-packages=<policy> is passed, the linker converts every
 // function and writable variable owned by a policy-listed Go package into
-// an UNDEF dynamic import (sym.SDYNIMPORT). Stock Go's linker infrastructure then routes:
+// an UNDEF dynamic import (sym.SDYNIMPORT). Stock Go's linker infrastructure
+// then routes:
 //
 //   - function call sites (R_CALL / R_CALLARM64) through .plt (via addpltsym),
 //     which in turn emits R_*_JUMP_SLOT into .rela.plt and an UNDEF entry in
@@ -366,9 +367,9 @@ func hostPolicyRewritable(k sym.SymKind) bool {
 	return false
 }
 
-// emitHostExportsDynsym walks every
-// loaded symbol, and for each DEFINED symbol whose owning Go package is on
-// the policy list, mark it as a dynamic cgo export. Stock Go's addexport()
+// emitHostExportsDynsym walks every loaded symbol and marks each DEFINED
+// symbol whose owning Go package is on the policy list as a dynamic cgo
+// export. Stock Go's addexport()
 // pass (called from asmb) walks ctxt.dynexp and hands each entry to
 // Adddynsym, which in turn calls elfadddynsym — the result is a
 // GLOBAL|DEFAULT dynsym entry with STT_FUNC (for text) or STT_OBJECT (for
