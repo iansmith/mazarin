@@ -140,9 +140,6 @@ type Process struct {
 	SegmentSpans [16]segSpan
 }
 
-// currentProcess holds the currently loaded process (if any)
-var currentProcess *Process
-
 // LaunchFromMemory loads and launches a shepherd from in-memory ELF data.
 // Used for the embedded fs shepherd — no disk I/O needed.
 func LaunchFromMemory(elfData []byte, name string) int64 {
@@ -186,9 +183,6 @@ func LaunchFromMemory(elfData []byte, name string) int64 {
 		klog.Errf("[Launch] loadELF FAILED: %v\n", err)
 		return -5
 	}
-
-	// Store process info
-	currentProcess = loadedProc
 
 	// Final I-cache invalidation before userspace
 	kmem.InvalidateAllICache()
