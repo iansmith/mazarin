@@ -30,7 +30,6 @@ import (
 	"mazzy/shared/wm"
 	"os"
 	"strconv"
-	"time"
 	"unsafe"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -256,9 +255,6 @@ var mouseY int32
 // dimension attributes. Mouse clamping and tablet mapping use these values.
 var displayWidth int32
 var displayHeight int32
-
-// blitRateStart is the time rachel became ready (for blit rate reporting).
-var blitRateStart time.Time
 
 // Framebuffer state — rachel owns the GPU framebuffer and is the only
 // writer. Shepherds draw to their backing stores; rachel blits to here.
@@ -899,7 +895,7 @@ func handleShepherdDeath(deadSID int) {
 	}
 
 	// 7. Repaint: clear to desktop BG, composite all living windows, flush.
-	timedBlitAllWindows()
+	blitAllWindows()
 
 	fmt.Printf("[rachel:wm] shepherd SID %d cleanup complete, %d windows remaining\n", deadSID, len(trackedApps))
 }
@@ -1043,7 +1039,7 @@ func moveWindowTo(ta *trackedApp, newX, newY int32) {
 
 	ta.x = newX
 	ta.y = newY
-	timedBlitAllWindows()
+	blitAllWindows()
 }
 
 // grantFocus gives both keyboard and mouse focus to newSID and raises it
@@ -1051,7 +1047,7 @@ func moveWindowTo(ta *trackedApp, newX, newY int32) {
 func grantFocus(newSID int) {
 	grantFocusNoRaise(newSID)
 	raiseToFront(newSID)
-	timedBlitAllWindows() // re-composite with new z-order
+	blitAllWindows() // re-composite with new z-order
 }
 
 // grantFocusNoRaise gives both keyboard and mouse focus to newSID without
@@ -1374,16 +1370,10 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				wmd.keyFwd.SetFocus(ta.interactor)
 
 				// Initial blit (all windows, z-ordered).
-				timedBlitAllWindows()
+				blitAllWindows()
 
 			case wm.Blit:
 				rachelMsgBlit++
-				if rachelMsgBlit%2000 == 0 {
-					// notify counter removed — per-event noise
-				}
-				if rachelMsgBlit%2000 == 0 {
-					blitTimingReport()
-				}
 
 				ta, ok := trackedApps[senderSID]
 				if !ok || ta.backingStore == nil {
@@ -1419,7 +1409,7 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 					continue
 				}
 
-				regions, occDur := timedExposedRegion(senderSID)
+				regions := exposedRegion(senderSID)
 
 				focused := senderSID == mouseFocusSID
 				if focused {
@@ -1443,7 +1433,7 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				// groove and handle pixels. Restore them before compositing.
 				applyDecorations(ta, focused)
 
-				copyDur := timedBlitWindow(senderSID, regions, fbPix, fbStride, focused)
+				blitWindow(senderSID, regions, fbPix, fbStride, focused)
 
 				// If this shepherd has an active overlay, re-composite it on top
 				// so the regular window blit doesn't obscure the overlay pixels.
@@ -1452,8 +1442,7 @@ func wmEventLoop(wmCh <-chan any, inputCh <-chan hid.HIDEvent,
 				}
 
 				ox, oy := screenOrigin(ta)
-				flushDur := timedFlushRect(ox, oy, int(ta.bsWidth), int(ta.bsHeight))
-				blitTimingRecord(occDur.Microseconds(), copyDur.Microseconds(), flushDur.Microseconds())
+				flushRect(ox, oy, int(ta.bsWidth), int(ta.bsHeight))
 
 			case wm.AnimationRegister:
 				registerAnimation(senderSID, msg)
@@ -1827,9 +1816,6 @@ func MazarinMain() {
 	// cwd-relative paths, so nothing depends on /tmp/data existing.
 	// This sidesteps the linux fs delegate's "function not implemented"
 	// failures on /tmp writes during early boot.
-
-	// Record time at rachel ready for blit rate reporting.
-	blitRateStart = time.Now()
 
 	// Block main goroutine forever
 	select {}

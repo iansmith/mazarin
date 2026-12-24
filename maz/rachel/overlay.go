@@ -206,7 +206,7 @@ func teardownOverlay(sid int, ta *trackedApp) {
 
 	// Repaint the area that was under the overlay — blit all windows
 	// to restore correct content.
-	timedBlitAllWindows()
+	blitAllWindows()
 
 	// Clear overlay state.
 	ovID := ta.overlayID

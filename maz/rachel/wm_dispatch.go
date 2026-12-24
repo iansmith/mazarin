@@ -558,8 +558,6 @@ func (a *DragAgent) startDragResize(wi *WindowInteractor, pressX, pressY int32, 
 	ta.bsStride = maxTotalW * 4
 
 	// Re-render decorations for current (not yet resized) dimensions.
-	decorTimingReset()
-	decorPhaseReset()
 	preRenderDecorations(ta)
 
 	// Share oversized buffer with target app.
@@ -684,8 +682,6 @@ func (a *DragAgent) dragMoveResize(ev *input.InputEvent, wi *WindowInteractor) {
 // for a given drag — if BackingStoreReady arrives interleaved with resizes,
 // the app will skip a draw that should have been the final one.
 func (a *DragAgent) dragEndResize(wi *WindowInteractor) {
-	decorTimingReport()
-	decorPhaseReport()
 	dragIsResize = false
 	ta := wi.ta
 
