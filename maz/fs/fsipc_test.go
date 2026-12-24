@@ -186,3 +186,28 @@ func TestStatfs(t *testing.T) {
 		t.Fatalf("%d bytes free before a write of 32 KB, %d after", before, after)
 	}
 }
+
+// Each mount numbers its own inodes, so the numbers repeat.
+func TestFileIDs(t *testing.T) {
+	f := newTestFS(t)
+	id := func(path string) uint32 {
+		r := f.do("open "+path, f.srv.ipcOpen, path, ipc.FSIPCReqPayload{}, 0)
+		return uint32(r.Result0 >> 32)
+	}
+	f.create("/tmp/a")
+	f.create("/tmp/b")
+	inums := map[uint64]int{}
+	ids := map[uint32]bool{}
+	for _, path := range []string{"/run", "/data", "/tmp/a", "/tmp/b"} {
+		f.do("stat "+path, f.srv.ipcStat, path, ipc.FSIPCReqPayload{}, 0)
+		dev, inum := binary.LittleEndian.Uint64(f.area), binary.LittleEndian.Uint64(f.area[8:])
+		if got, want := id(path), ipc.FileID(dev, uint32(inum)); got != want {
+			t.Errorf("%s: open says file %#x, stat %#x", path, got, want)
+		}
+		inums[inum]++
+		ids[id(path)] = true
+	}
+	if len(inums) != 2 || len(ids) != 4 {
+		t.Fatalf("%d inode numbers and %d IDs, want 2 and 4", len(inums), len(ids))
+	}
+}
