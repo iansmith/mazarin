@@ -105,12 +105,14 @@ const (
 	limitNetExample = 120 * time.Second
 )
 
-// The stages print under four tags; each tag has its Runner.
+// One Runner for each tag that stages under a limit print with.
 var (
-	stages      = teststage.New(tag, func(line string) { sys.UartWriteString(line) })
-	pipeStages  = teststage.New(pipeTag, func(line string) { sys.UartWriteString(line) })
-	chdirStages = teststage.New(chdirTag, func(line string) { sys.UartWriteString(line) })
+	stages      = teststage.New(tag, uart)
+	pipeStages  = teststage.New(pipeTag, uart)
+	chdirStages = teststage.New(chdirTag, uart)
 )
+
+func uart(line string) { sys.UartWriteString(line) }
 
 //go:noinline
 func MazarinMain() {
@@ -284,36 +286,33 @@ func (p *pagePeer) deliver(v any) {
 	}
 }
 
-// check asks the peer to compare length bytes at va, in the peer's address
-// space, with want, and then, if fill is true, to overwrite them with
-// fillWith. It returns the peer's count of wrong bytes and the offset of the
-// first one. The wait for the answer has no limit of its own: the caller is a
-// stage under Runner.Run, and the wait ends when that stage is given up.
-// Answers to earlier requests are skipped.
-func (p *pagePeer) check(st *teststage.Stage, va uintptr, length int, want byte, fill bool, fillWith byte) (wrong, firstBad uint32, ok bool) {
-	req := ipc.PageCheckReqPayload{
-		ReqID:  p.nextID.Add(1),
-		Length: uint32(length),
-		VA:     uint64(va),
-		Want:   want,
-		Fill:   fillWith,
-	}
-	if fill {
-		req.Flags = ipc.PageCheckFill
-	}
+// check sends req to the peer, which compares a range of its own address
+// space with req.Want (and then overwrites it, if req.Flags says so). It
+// returns whether every byte was right; if not, it prints the FAIL line of the
+// system call named what. The wait for the answer has no limit of its own: the
+// caller is a stage under Runner.Run, and the wait ends when that stage is
+// given up. Answers to earlier requests are skipped.
+func (p *pagePeer) check(st *teststage.Stage, what string, req ipc.PageCheckReqPayload) bool {
+	req.ReqID = p.nextID.Add(1)
 	msg := ipc.EncodePageCheckReq(&req, int16(os.Getpid()))
 	if err := uring.Send(p.sid, &msg); err != nil {
-		st.Say("FAIL: page check request to " + peerSym + ": " + err.Error())
-		return 0, 0, false
+		st.Say("FAIL: " + what + ": page check request to " + peerSym + ": " + err.Error())
+		return false
 	}
 	for {
 		select {
 		case resp := <-p.resp:
-			if resp.ReqID == req.ReqID {
-				return resp.Wrong, resp.FirstBad, true
+			if resp.ReqID != req.ReqID {
+				continue
 			}
+			if resp.Wrong != 0 {
+				st.Say("FAIL: " + what + ": the target reads " + sys.Itoa(int64(resp.Wrong)) + " of " +
+					sys.Itoa(int64(req.Length)) + " bytes wrong, first at offset " + sys.Itoa(int64(resp.FirstBad)))
+				return false
+			}
+			return true
 		case <-st.GivenUp():
-			return 0, 0, false
+			return false
 		}
 	}
 }
@@ -348,13 +347,9 @@ func testTransferDMAClump(st *teststage.Stage, peer *pagePeer) bool {
 			sys.Hex64(uint64(flags)) + "): it is in both address spaces")
 		return false
 	}
-	wrong, firstBad, ok := peer.check(st, dstVA, size, patternA, false, 0)
-	if !ok {
-		return false
-	}
-	if wrong != 0 {
-		st.Say("FAIL: TransferDMAClump: the target reads " + sys.Itoa(int64(wrong)) + " of " +
-			sys.Itoa(int64(size)) + " bytes wrong at dstVA, first at offset " + sys.Itoa(int64(firstBad)))
+	if !peer.check(st, "TransferDMAClump", ipc.PageCheckReqPayload{
+		VA: uint64(dstVA), Length: uint32(size), Want: patternA,
+	}) {
 		return false
 	}
 	st.Say("PASS TransferDMAClump dstVA=0x" + sys.Hex64(uint64(dstVA)) +
@@ -477,21 +472,17 @@ func testShareNetPage(st *teststage.Stage, peer *pagePeer) bool {
 		st.Say("FAIL: ShareNetPageWithClient took the page from the owner (no mapping left at the owner's VA)")
 		return false
 	}
-	wrong, firstBad, ok := peer.check(st, clientVA, len(clump2.Buf), patternB, true, patternA)
-	if !ok {
+	if !peer.check(st, "ShareNetPageWithClient", ipc.PageCheckReqPayload{
+		VA: uint64(clientVA), Length: uint32(len(clump2.Buf)), Want: patternB,
+		Flags: ipc.PageCheckFill, Fill: patternA,
+	}) {
 		return false
 	}
-	if wrong != 0 {
-		st.Say("FAIL: ShareNetPageWithClient: the client reads " + sys.Itoa(int64(wrong)) + " of " +
-			sys.Itoa(int64(len(clump2.Buf))) + " bytes wrong at clientVA, first at offset " + sys.Itoa(int64(firstBad)))
+	if wrong, first := ipc.CheckPattern(clump2.Buf, patternA); wrong != 0 {
+		st.Say("FAIL: ShareNetPageWithClient: the client's write is not visible to the owner (" +
+			sys.Itoa(int64(wrong)) + " bytes, first at offset " + sys.Itoa(int64(first)) +
+			"): the client has a copy, not the page")
 		return false
-	}
-	for i, b := range clump2.Buf {
-		if b != patternA {
-			st.Say("FAIL: ShareNetPageWithClient: the client's write is not visible to the owner (byte " +
-				sys.Itoa(int64(i)) + " = 0x" + sys.Hex64(uint64(b)) + "): the client has a copy, not the page")
-			return false
-		}
 	}
 	st.Say("PASS ShareNetPageWithClient clientVA=0x" + sys.Hex64(uint64(clientVA)) +
 		" (client read " + sys.Itoa(int64(len(clump2.Buf))) + " bytes, owner sees the client's write)")
@@ -742,14 +733,8 @@ const bwStallLimit = 15 * time.Second
 // system-call handler, where the timer does not preempt. The wake of a
 // delegate call comes from the linux shepherd, which cannot run on that CPU
 // before this thread has switched away, that is, after the save. So no wake
-// can land in the window. Measured for MAZ-277: the count for this shepherd
-// rose by 0 during this stage in every boot looked at (10 on ARM64, 3 on
-// amd64), while [schedtest]'s short sleeps, whose own deadline can expire
-// inside the window, raised the machine-wide count by about 800.
-//
-// The stage therefore prints the count and does not assert on it: requiring
-// it to be above 0 would fail every boot, and running more rounds until one
-// is seen would never end. When a second CPU runs, the printed value shows
+// can land in the window, and the count does not rise during this stage. It is
+// printed and not asserted: when a second CPU runs, the printed value shows
 // whether the race is reached, and the assertion can be added then.
 //
 // The two sides depend on each other: when one stops, the other blocks on
