@@ -4482,6 +4482,9 @@ func readyThreadWithKind(t *Thread, kind uint32, head bool) {
 //go:nosplit
 func applyParkedWake(t *Thread, kind uint32) {
 	atomic.AddUint64(&parkedWakeApplied, 1)
+	if owner := proc.FindShepherdBySID(t.PID); owner != nil {
+		atomic.AddUint64(&owner.ParkedWakesApplied, 1)
+	}
 	atomic.StoreUint32(&t.PendingWakeKind, WakeKindNone)
 	readyThreadWithKind(t, kind, false)
 }

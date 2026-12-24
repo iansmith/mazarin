@@ -153,9 +153,11 @@ func runSmokeTests() bool {
 	ok = testTransferPagesFlags(targetSID) && ok
 
 	// --- MAZ-204 stage: block/wake stress ---
-	// Drive thousands of delegate block/wake cycles across two goroutines
-	// (→ two CPUs) to exercise the publish→save race window. Each pipe
-	// write+read is a delegate round-trip that blocks the calling thread.
+	// Drive thousands of delegate block/wake cycles from two goroutines, each
+	// on its own kernel thread. Each pipe write or read is a delegate
+	// round-trip that blocks the calling thread. On the one CPU the machine
+	// runs on, the two threads never run at the same moment; see the stage
+	// for what that leaves untested.
 	ok = testBlockWakeStress() && ok
 
 	// --- Final stage: console-backpressure survival (MAZ-193) ---
@@ -532,10 +534,30 @@ const bwRounds = 5000
 const bwStallLimit = 15 * time.Second
 
 // testBlockWakeStress drives thousands of delegate block/wake cycles from
-// two concurrent goroutines. Each pipe write+read is a full delegate
-// round-trip that blocks the calling thread (ThreadBlockedDelegate →
-// wake → save context). Two goroutines ensure two kernel threads
-// exercising concurrent block/wake to stress the publish→save handshake.
+// two concurrent goroutines. Each pipe write or read is a full delegate
+// round-trip that blocks the calling thread (ThreadBlockedDelegate → wake →
+// save context). Each goroutine is locked to its own kernel thread.
+//
+// What it proves today: 10,000 blocking delegate calls from two threads all
+// return (no lost wake, no hang).
+//
+// What it was written for and does NOT reach today is the publish→save race
+// (MAZ-204): a thread marks itself blocked, and its wake arrives before its
+// context has been saved. The kernel parks such a wake, applies it after the
+// save and counts it (applyParkedWake). The machine runs on one CPU
+// (secondary CPUs are never started), and the window lies inside the
+// system-call handler, where the timer does not preempt. The wake of a
+// delegate call comes from the linux shepherd, which cannot run on that CPU
+// before this thread has switched away, that is, after the save. So no wake
+// can land in the window. Measured for MAZ-277: the count for this shepherd
+// rose by 0 during this stage in every boot looked at (10 on ARM64, 3 on
+// amd64), while [schedtest]'s short sleeps, whose own deadline can expire
+// inside the window, raised the machine-wide count by about 800.
+//
+// The stage therefore prints the count and does not assert on it: requiring
+// it to be above 0 would fail every boot, and running more rounds until one
+// is seen would never end. When a second CPU runs, the printed value shows
+// whether the race is reached, and the assertion can be added then.
 //
 // The two sides depend on each other: when one stops, the other blocks on
 // the pipe (the reader on an empty one, the writer on a full one) and never
@@ -558,6 +580,8 @@ func testBlockWakeStress() bool {
 	}
 	defer r.Close()
 	defer w.Close()
+
+	parked0 := sys.ParkedWakeCount()
 
 	// Rounds completed by each side, and whether it has returned.
 	var wRound, rRound atomic.Int64
@@ -628,7 +652,9 @@ func testBlockWakeStress() bool {
 		return false
 	}
 
-	sys.UartWriteString(bwTag + "PASS " + sys.Itoa(int64(bwRounds)) + " write+read delegate round-trips\n")
+	parked := sys.ParkedWakeCount() - parked0
+	sys.UartWriteString(bwTag + "PASS " + sys.Itoa(int64(bwRounds)) +
+		" write+read delegate round-trips (parked wakes=" + sys.Itoa(int64(parked)) + ")\n")
 	return true
 }
 

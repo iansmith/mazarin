@@ -6,6 +6,7 @@ import (
 	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
+	"sync/atomic"
 )
 
 // mazzySyscallTable holds Mazzy-specific syscall handlers.
@@ -152,6 +153,14 @@ const DebugMarkerHandlerCtxDrops = 0xDBD
 // handler-context drop count. Wired by kmazarin main at boot.
 var HandlerCtxDropsFn func() uint64
 
+// DebugMarkerParkedWakes returns, via the syscall's int64 return value, how
+// many wakes of the calling shepherd's threads arrived before the thread's
+// context was saved and were applied after the save (the publish-to-save
+// race of MAZ-204; see applyParkedWake). Test-only: xfertest's block/wake
+// stress stage samples it to show that the race it is for was reached.
+// Userspace wrapper: mazarin/sys.ParkedWakeCount.
+const DebugMarkerParkedWakes = 0xDBE
+
 // consoleFloodTest is the DebugMarkerConsoleFlood implementation. Split
 // out of the nosplit SyscallDebugPrint dispatcher because klog.Errf
 // formats and allocates — same reason other klog-using syscall handlers
@@ -223,6 +232,13 @@ func SyscallDebugPrint(marker, v1, v2, v3, v4, v5 uint64) int64 {
 			return 0
 		}
 		return int64(HandlerCtxDropsFn())
+	}
+	if marker == DebugMarkerParkedWakes {
+		caller := proc.CurrentShepherd()
+		if caller == nil {
+			return 0
+		}
+		return int64(atomic.LoadUint64(&caller.ParkedWakesApplied))
 	}
 	if marker == DebugMarkerGetPTEFlags {
 		// v1 = userspace VA. Walk the active page table (the caller's,

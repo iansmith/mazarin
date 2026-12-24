@@ -101,6 +101,20 @@ func HandlerCtxDropCount() uint64 {
 	return uint64(r1)
 }
 
+// ParkedWakeCount returns how many wakes of this shepherd's threads the
+// kernel has applied late: the wake arrived after the thread had marked
+// itself blocked and before its context was saved, so it was parked and
+// applied once the save was done (the publish-to-save race, MAZ-204).
+// Test-only: xfertest's block/wake stress stage samples it before and after
+// to show the race was reached. Marker 0xDBE is reserved by
+// ksyscall.DebugMarkerParkedWakes.
+//
+//go:nosplit
+func ParkedWakeCount() uint64 {
+	r1, _, _ := RawSyscall(mazzy.SysDebugPrint, 0xDBE, 0, 0, 0, 0, 0)
+	return uint64(r1)
+}
+
 // GetPTEFlags returns the caller's L3 PTE permission flags for va as ELF
 // permission bits: bit 0 = ELF_PF_X (execute), bit 1 = ELF_PF_W (write),
 // bit 2 = ELF_PF_R (read — always set for a valid mapping). Returns 0 if
