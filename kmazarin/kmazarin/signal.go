@@ -243,14 +243,6 @@ func DeliverPendingSignal(thread *Thread) {
 	thread.InSignalHandler = 1
 }
 
-// SignalSelfTest is a no-op retained for call-site compatibility.
-func SignalSelfTest(label string) {
-}
-
-// SignalDeliveryStats is a no-op retained for call-site compatibility.
-func SignalDeliveryStats() {
-}
-
 // HandleUnhandledException handles a userspace exception that was not resolved
 // by the page fault handler. Maps the hardware exception to a Linux signal,
 // delivers it to a registered handler, or terminates the shepherd.
