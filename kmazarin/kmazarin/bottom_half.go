@@ -381,24 +381,6 @@ func RingDrain(r *softIRQRing, buf []hid.HIDEvent, max int) int {
 	return n
 }
 
-// classifyInputEvent maps an HID event to an InputClass for focus routing.
-// dev == &topHalfKbd means keyboard device; nil or other means mouse/tablet.
-// Returns -1 if the event doesn't map to any input class (e.g. EV_SYN).
-//
-//go:nosplit
-func classifyInputEvent(dev *topHalfDev, evtType, evtCode uint16) int {
-	switch evtType {
-	case hid.EvKey:
-		if evtCode < hid.BtnMouse {
-			return hid.InputClassKeyboard
-		}
-		return hid.InputClassMouseClick
-	case hid.EvRel, hid.EvAbs:
-		return hid.InputClassMouseMove
-	}
-	return -1 // EV_SYN or unknown — don't route
-}
-
 // NonTimerIRQTopHalf is called directly from the assembly exception handler
 // (on the exception stack with g set to kmazarin g0) for non-timer IRQs.
 // Reads the virtqueue used ring, pushes HIDEvents into the per-device
