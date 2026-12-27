@@ -3,7 +3,6 @@ package main
 import (
 	"runtime"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"mazzy/maz/internal/sigprobe"
@@ -112,7 +111,9 @@ func sigBadPointers() string {
 	return ""
 }
 
-// sigTkill: tkill sends its signal. It used to do nothing and return 0.
+// sigTkill: tkill sends its signal, and a signal to the calling thread comes
+// before the call returns. The kernel used to deliver only at some thread
+// switches, so it could take minutes.
 func sigTkill() string {
 	if _, _, e := syscall.RawSyscall(syscall.SYS_TKILL, 32000, uintptr(syscall.SIGURG), 0); e != syscall.ESRCH {
 		return "a thread that does not exist: " + sys.Itoa(int64(e))
@@ -126,13 +127,8 @@ func sigTkill() string {
 	if _, _, e := syscall.RawSyscall(syscall.SYS_TKILL, uintptr(syscall.Gettid()), uintptr(syscall.SIGUSR1), 0); e != 0 {
 		return "this thread: " + e.Error()
 	}
-	// The scheduler delivers it when it switches to this thread again.
-	for start := time.Now(); sigprobe.Runs == 0; {
-		if time.Since(start) > 30*time.Second {
-			return "no signal after 30 s"
-		}
-		ts := syscall.Timespec{Nsec: int64(time.Millisecond)}
-		syscall.RawSyscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0)
+	if sigprobe.Runs != 1 {
+		return "handler runs " + sys.Itoa(int64(sigprobe.Runs)) + " when tkill returned, want 1"
 	}
 	return ""
 }

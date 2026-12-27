@@ -142,6 +142,41 @@ func topHalfGCWakeImpl() {
 // otherwise exceeds the 792-byte nosplit stack limit by 8 bytes.
 var deliverSignalHook func(t *Thread)
 
+// deliverIfPending makes t enter its signal handler if a signal waits for it.
+// Every path that gives a thread the CPU calls it after the thread's Context is
+// complete, with interrupts off: the switches, and signalAtSyscallExit for a
+// thread that keeps the CPU.
+//
+//go:nosplit
+func deliverIfPending(t *Thread) {
+	if t.PendingSignals != 0 && t.InSignalHandler == 0 {
+		deliverSignalHook(t)
+	}
+}
+
+// signalAtSyscallExit is called at the end of a user program's system call that
+// does not switch threads. If a signal waits for the thread, it saves the
+// thread's registers from the exception frame, makes it enter the handler and
+// returns its Context for the caller to load; otherwise it returns 0. So a
+// signal a thread sends itself comes before the call returns, as on Linux, and
+// a thread that a signal woke from a sleep while no other thread was ready gets
+// it too: no switch happens there.
+//
+//go:nosplit
+//go:noinline
+func signalAtSyscallExit(framePtr uint64) uint64 {
+	t := GetCurrentThread()
+	if t == nil || t.PendingSignals == 0 || t.InSignalHandler != 0 || t.SignalSP == 0 {
+		return 0
+	}
+	// Interrupts stay off until the caller has loaded the Context, as in a
+	// switch.
+	SaveAndDisableIRQs()
+	SaveContextFromFrame(uintptr(framePtr))
+	deliverIfPending(t)
+	return uint64(uintptr(unsafe.Pointer(&t.Context)))
+}
+
 // tryPickupWorkHook calls tryPickupWorkIdleCPU via an indirect function
 // pointer to break the nosplit chain through findReadyThreadWithStealing →
 // stealWorkFromOtherCPUs → StaticQueue.PopBack → panicIndex.
@@ -547,8 +582,8 @@ func threadLookupByPID(pid int16) *Thread {
 // SyscallKill / SyscallTgkill after setting PendingSignals.
 //
 // Only transitions ThreadBlockedFutex, ThreadSleeping, and
-// ThreadBlockedSoftIRQ — if the thread is already Running or Ready the
-// signal will be delivered at the next context switch naturally.
+// ThreadBlockedSoftIRQ — for a Running or Ready thread see the end of the
+// function.
 //
 //go:nosplit
 func WakeThreadForSignal(t *Thread) {
@@ -582,7 +617,8 @@ func WakeThreadForSignal(t *Thread) {
 		// Defer signal delivery until io_uring completions arrive —
 		// the IRQ top-half or timeout will wake this thread.
 	}
-	// ThreadRunning / ThreadReady: signal delivered at next context switch
+	// ThreadReady: delivered when the thread gets the CPU. ThreadRunning: at the
+	// end of its system call, or after the next preemption.
 
 	schedulerLock.Unlock()
 	RestoreIRQs(savedDAIF)
@@ -1709,9 +1745,7 @@ func SaveThread0AndYield() uint64 {
 	}
 
 	// Deliver pending signals before ERET to this thread.
-	if next.PendingSignals != 0 && next.InSignalHandler == 0 {
-		deliverSignalHook(next)
-	}
+	deliverIfPending(next)
 
 	return uint64(uintptr(unsafe.Pointer(&next.Context)))
 }
@@ -3641,8 +3675,8 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 			// Deliver pending signals at this stack depth (shallower than inside
 			// tryPickupWorkIdleCPU) to stay within nosplit stack budget.
 			next := GetCurrentThread()
-			if next != nil && next.PendingSignals != 0 && next.InSignalHandler == 0 {
-				deliverSignalHook(next)
+			if next != nil {
+				deliverIfPending(next)
 			}
 		}
 		return ctxPtr
@@ -3789,9 +3823,7 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 	}
 
 	// Deliver pending signals before ERET to this thread.
-	if next.PendingSignals != 0 && next.InSignalHandler == 0 {
-		deliverSignalHook(next)
-	}
+	deliverIfPending(next)
 
 	return uint64(uintptr(unsafe.Pointer(&next.Context)))
 }
@@ -3989,6 +4021,10 @@ func doContextSwitchImpl(sf *SchedulerFunc, framePtr uintptr, targetIdx int32) *
 	if badResumeRIP(newThread) {
 		badResumeHalt(newThread, "ctxswitch")
 	}
+
+	// Deliver pending signals before ERET to this thread. Most threads get the
+	// CPU here, from another thread's system call.
+	deliverIfPending(newThread)
 
 	return &newThread.Context
 }

@@ -43,6 +43,12 @@ TEXT ·GetSyscallSwitchTarget(SB), NOSPLIT, $16-8
 	MOVQ	AX, ret+0(FP)
 	RET
 
+// SignalAtSyscallExit delivers a signal at the end of a user system call.
+// Go signature: func SignalAtSyscallExit(framePtr uint64) uint64
+// Returns the ThreadContext to load, 0 = return normally.
+TEXT ·SignalAtSyscallExit(SB), NOSPLIT, $0-16
+	JMP	·signalAtSyscallExit(SB)
+
 // DoContextSwitch - must use CALL (has return value)
 // x86_64: CALL pushes return addr, so args at 0(SP), 8(SP); return at 16(SP)
 TEXT ·DoContextSwitch(SB), NOSPLIT, $32-24

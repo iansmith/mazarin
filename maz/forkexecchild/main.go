@@ -48,9 +48,8 @@ import (
 	"time"
 )
 
-// quitLimit is how long --quit waits for its signal. The kernel delivers one
-// only at some of its thread switches, which can take seconds on a busy
-// machine, so the signal is sent over and over with a short sleep between.
+// quitLimit is how long --quit waits for its signal. kill picks a thread of the
+// process, and that one gets the signal when it next runs.
 const quitLimit = 60 * time.Second
 
 func main() {

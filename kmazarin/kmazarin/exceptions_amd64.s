@@ -742,8 +742,16 @@ syscall_exit_no_ctx:
 	JMP	exception_return
 
 syscall_no_switch:
-	MOVL	$0, ·svcDepth(SB)		// Clear before exception return
-	JMP	exception_return
+	// A signal for this thread goes in now, unless the call came from the kernel.
+	CMPQ	136(BP), $0x08		// CS from exception frame
+	JEQ	syscall_exit_no_ctx
+	MOVQ	BP, DI			// frame pointer = GPR frame base (anchored)
+	GO_CALL_1_1(·SignalAtSyscallExit, DI)
+	TESTQ	AX, AX
+	JZ	syscall_exit_no_ctx
+	MOVQ	AX, R12			// the thread's own ThreadContext
+	MOVL	$0, ·svcDepth(SB)		// Clear before the context load
+	JMP	load_context_and_iretq
 
 handle_page_fault:
 	// XMM registers already saved at common_exception_entry.

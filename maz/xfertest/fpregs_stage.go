@@ -304,13 +304,8 @@ func fpCaseSyscall() bool {
 // worker must see its own values, whether or not the handler ran in between.
 // No handler run at all means nothing was tested, and fails.
 //
-// Why the sleep: the kernel delivers a pending signal only when it switches
-// the thread in from the timer path, from thread 0's yield or onto an idle
-// CPU, not when another thread's system call switches it in and not while it
-// keeps running. A thread that spins is, on a busy machine, nearly always
-// switched in by another thread's system call: with two spinning workers and
-// a third thread sending 5288 signals in 8 s, the handler ran 0 times. A
-// thread that sleeps is often picked up by an idle CPU when it wakes.
+// The signal comes at the end of the call that sends it. The sleep adds a
+// thread switch after it, so that the values also go through a saved context.
 func fpCaseSignal() bool {
 	if !fpregs.SignalCase {
 		sys.UartWriteString(fpTag + "SKIP signal: no handler for this architecture\n")

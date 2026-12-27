@@ -68,6 +68,12 @@ TEXT ·GetSyscallSwitchTarget(SB), NOSPLIT, $16-8
 	MOVD	R0, ret+0(FP)
 	RET
 
+// SignalAtSyscallExit delivers a signal at the end of a user system call.
+// Go signature: func SignalAtSyscallExit(framePtr uint64) uint64
+// Returns the ThreadContext to load, 0 = return normally.
+TEXT ·SignalAtSyscallExit(SB), NOSPLIT, $0-16
+	JMP	·signalAtSyscallExit(SB)
+
 // DoContextSwitch saves current context and returns new context pointer
 // Go signature: func DoContextSwitch(framePtr uint64, targetPtr uint64) uint64
 // ABI0: 2 args (16 bytes) + 1 return (8 bytes) = 24 bytes

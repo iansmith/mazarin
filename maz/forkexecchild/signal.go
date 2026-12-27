@@ -59,7 +59,7 @@ func runSignalCase(name string) int {
 		sigprobe.Trap()
 		return lived
 	case "lost-stack-tgkill":
-		// The scheduler delivers this one, when it switches to the thread.
+		// This one is delivered at the end of the system call.
 		if _, e := sigprobe.Install(syscall.SIGUSR1, 0); e != 0 || !lostStack() {
 			return broken
 		}
