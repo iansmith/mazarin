@@ -767,7 +767,7 @@ func MazarinMain() {
 		sysid.Ftruncate, sysid.Getdents64, sysid.Readlinkat,
 		sysid.Faccessat, sysid.Fchmodat, sysid.Utimensat,
 		sysid.Getcwd, sysid.Chdir, sysid.Fchdir,
-		sysid.Ioctl, sysid.Writev, sysid.Readv,
+		sysid.Ioctl,
 		sysid.Statfs, sysid.Fstatfs, sysid.Fsync, sysid.Fdatasync,
 		sysid.Flock, sysid.Pread64, sysid.Pwrite64,
 		sysid.Execve, sysid.Wait4,

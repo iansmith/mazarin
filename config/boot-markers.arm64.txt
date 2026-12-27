@@ -55,6 +55,8 @@
 [forkexectest] PASS clean failure
 [forkexectest] PASS exit in handler
 [forkexectest] PASS signal kills
+# `[forkexectest] PASS coreutils` is not listed: the stage prints SKIP when the
+# image has no /bin (task coreutils-arm64). A FAIL line of it fails the boot.
 [forkexectest] PASS all checks done
 
 # xfertest, in the order its stages run

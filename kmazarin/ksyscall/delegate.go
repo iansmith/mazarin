@@ -253,6 +253,12 @@ func isDelegateReady(pid proc.ShepherdId) bool {
 //
 //go:noinline
 func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
+	// A Writev (from SyscallWritev) differs from a Write only in where the
+	// data is copied from; the handler gets a Write.
+	vectored := id == sysid.Writev
+	if vectored {
+		id = sysid.Write
+	}
 	handlerSID := int16(atomic.LoadInt32(&syscallDelegates[id].pid))
 	if handlerSID < 0 {
 		return -38 // ENOSYS
@@ -275,6 +281,25 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 
 	switch id {
 	case sysid.Write, sysid.Pwrite64:
+		if vectored {
+			// arg1 = iovec array, arg2 = its length. From here on arg2 is
+			// what it is for a Write: the number of bytes.
+			pa, va := allocEmptyDataPage(handlerSID, handlerShepherd)
+			if pa == 0 {
+				return -12 // ENOMEM
+			}
+			page := unsafe.Slice((*byte)(unsafe.Pointer(kmem.MapPAToKernelScratch(pa))), 4096)
+			n, errno := gatherIovecs(page, arg1, arg2)
+			if errno != 0 {
+				reclaimDataPage(pa, va, handlerSID, handlerShepherd)
+				return errno
+			}
+			dataPagePA = pa
+			handlerDataVA = va
+			dataLen = uint32(n)
+			arg2 = n
+			break
+		}
 		// Write/Pwrite64: copy caller's buffer into data page
 		if arg1 != 0 && arg2 > 0 {
 			count := arg2
@@ -1300,6 +1325,12 @@ func SyscallReply(arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
 				returnVal = -14 // EFAULT
 			}
 		}
+		// The stat calls are answered with the size of the struct. Their
+		// caller gets 0: a C library takes anything else for a failure.
+		switch info.SysID {
+		case sysid.Fstat, sysid.Fstatat, sysid.Statfs, sysid.Fstatfs:
+			returnVal = min(returnVal, 0)
+		}
 	}
 
 	// Reclaim the data page
@@ -1360,7 +1391,7 @@ const utimensatTimesBytes = 32
 func isCopyBackSyscall(id sysid.ID) bool {
 	switch id {
 	case sysid.Read, sysid.Pread64, sysid.Fstat, sysid.Getdents64, sysid.Getcwd,
-		sysid.Fstatfs, sysid.Statfs, sysid.Fstatat, sysid.Readlinkat, sysid.Readv,
+		sysid.Fstatfs, sysid.Statfs, sysid.Fstatat, sysid.Readlinkat,
 		sysid.Pipe2, sysid.Wait4:
 		return true
 	}

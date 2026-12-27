@@ -256,13 +256,16 @@ func SyscallMadvise(addr, length, advice, _, _, _ uint64) int64 {
 	return 0
 }
 
-// SyscallBrk changes the program break
-// We don't support brk, return current value (no change)
+// SyscallBrk changes the program break.
+// We don't support brk: there is no heap at the break. Linux returns the break
+// that is in force, so a caller sees a refusal as a result that is not the
+// address it asked for. It is 0 here, for every request. To return the address
+// itself says that the memory is there; musl's malloc then writes to it and
+// the program dies. When refused, it uses mmap.
 //
 //go:nosplit
-func SyscallBrk(addr, _, _, _, _, _ uint64) int64 {
-	// Return the requested address unchanged (no-op)
-	return int64(addr)
+func SyscallBrk(_, _, _, _, _, _ uint64) int64 {
+	return 0
 }
 
 // ============================================================================

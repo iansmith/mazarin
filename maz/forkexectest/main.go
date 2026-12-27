@@ -27,6 +27,9 @@
 //	Stage 6 (MAZ-231): children that give the kernel a signal frame, handler or
 //	                 signal stack it cannot use. The kernel must kill each of
 //	                 them, and nothing else.
+//	Stage 7: programs of GNU coreutils from /bin, which are C programs with
+//	                 musl's library: what they print, and the files they make
+//	                 in /tmp. Skipped when the image has no /bin.
 //
 // Every step that waits for a child (Start, Wait, Output, wait4) runs under a
 // time limit (maz/internal/teststage). A child exit that is never reported
@@ -37,6 +40,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -93,9 +97,11 @@ func main() {
 	if canStart {
 		ok = stageExitInHandler() && ok
 		ok = stageSignalKills() && ok
+		ok = stageCoreutils() && ok
 	} else {
 		stages.Say("SKIP exit in handler: no child can be started")
 		stages.Say("SKIP signal kills: no child can be started")
+		stages.Say("SKIP coreutils: no child can be started")
 	}
 
 	if ok {
@@ -341,6 +347,68 @@ func stageSignalKills() bool {
 	}
 	if ok {
 		stages.Say(fmt.Sprintf("PASS signal kills: %d children", len(signalKillCases)))
+	}
+	return ok
+}
+
+// stageCoreutils runs programs of /bin one after the other: that they start,
+// get memory from malloc and a stack, read the disk, and write to a pipe and to /tmp. The
+// results are compared with what Go finds.
+func stageCoreutils() bool {
+	const file, dir = "/startup.toml", "/tmp/coreutils"
+	if _, err := os.Stat("/bin/ls"); err != nil {
+		stages.Say("SKIP coreutils: the image has no /bin (tools/coreutils/build.sh makes it)")
+		return true
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		stages.Say(fmt.Sprintf("FAIL coreutils: %v", err))
+		return false
+	}
+	lines := strings.Count(string(text), "\n")
+	copied := dir + "/copy"
+	cases := []struct {
+		args string
+		want string
+		code int
+	}{
+		{"echo hello", "hello\n", 0},
+		{"false", "", 1},
+		{"cat " + file, string(text), 0},
+		{"ls /data", "mail\n", 0},
+		{"wc -l " + file, fmt.Sprintf("%d %s\n", lines, file), 0},
+		{"seq 3", "1\n2\n3\n", 0},
+		{"sha256sum " + file, fmt.Sprintf("%x  %s\n", sha256.Sum256(text), file), 0},
+		{"mkdir " + dir, "", 0},
+		{"cp " + file + " " + copied, "", 0},
+		{"cat " + copied, string(text), 0},
+		{"stat -c %s " + copied, fmt.Sprintf("%d\n", len(text)), 0},
+		{"dd status=none if=" + file + " of=" + copied, "", 0},
+		{"du -b " + copied, fmt.Sprintf("%d\t%s\n", len(text), copied), 0},
+		{"chmod -R 700 " + dir, "", 0},
+		{"mkdir -p " + dir + "/sub/sub", "", 0},
+		{"ls -R " + dir, fmt.Sprintf("%[1]s:\ncopy\nsub\n\n%[1]s/sub:\nsub\n\n%[1]s/sub/sub:\n", dir), 0},
+		{"rm -r " + dir, "", 0},
+		{"ls " + dir, "", 2},
+	}
+	ok := true
+	for _, c := range cases {
+		ok = stages.Run("coreutils: "+c.args, childLimit, func(st *teststage.Stage) bool {
+			args := strings.Fields(c.args)
+			cmd := exec.Command("/bin/"+args[0], args[1:]...)
+			cmd.Stdin = os.Stdin
+			cmd.Stderr = os.Stderr
+			out, err := cmd.Output()
+			code, _, ok := exitInfo(cmd, err)
+			if !ok || code != c.code || string(out) != c.want {
+				st.Say(fmt.Sprintf("FAIL coreutils: %s: status=%d want=%d err=%v, %d bytes of output, want %d: %.80q", c.args, code, c.code, err, len(out), len(c.want), out))
+				return false
+			}
+			return true
+		}) && ok
+	}
+	if ok {
+		stages.Say(fmt.Sprintf("PASS coreutils: %d programs", len(cases)))
 	}
 	return ok
 }

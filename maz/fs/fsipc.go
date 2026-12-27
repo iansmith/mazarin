@@ -819,6 +819,28 @@ func ext2ToErrno(err error) int32 {
 	}
 }
 
+// direntType returns the d_type of a linux_dirent64 (DT_REG, DT_DIR, ...) for
+// the type ext2 keeps in a directory entry. The two number them differently.
+func direntType(ft uint8) byte {
+	switch ft {
+	case ext2.FTFile:
+		return 8
+	case ext2.FTDir:
+		return 4
+	case ext2.FTChar:
+		return 2
+	case ext2.FTBlk:
+		return 6
+	case ext2.FTFifo:
+		return 1
+	case ext2.FTSock:
+		return 12
+	case ext2.FTLink:
+		return 10
+	}
+	return 0 // DT_UNKNOWN: the caller asks stat
+}
+
 // marshalDirents writes ext2 directory entries as linux_dirent64 into buf.
 // Starts from startIdx, returns (bytes written, entries written).
 func marshalDirents(buf []byte, entries []ext2.DirEntry, startIdx int) (int, int) {
@@ -836,7 +858,7 @@ func marshalDirents(buf []byte, entries []ext2.DirEntry, startIdx int) (int, int
 		le.PutUint64(buf[off:], uint64(de.Inode))
 		le.PutUint64(buf[off+8:], uint64(i+1))
 		le.PutUint16(buf[off+16:], uint16(reclen))
-		buf[off+18] = de.FileType
+		buf[off+18] = direntType(de.FileType)
 		copy(buf[off+19:], de.Name)
 		buf[off+19+nameLen] = 0
 		for j := off + 19 + nameLen + 1; j < off+reclen; j++ {

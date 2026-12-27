@@ -60,6 +60,7 @@ var arm64ToSysID = [512]SysID{
 	78:  SysIDReadlinkat,
 	48:  SysIDFaccessat,
 	53:  SysIDFchmodat,
+	452: SysIDFchmodat, // fchmodat2: its flags are about symlinks, and there are none
 	88:  SysIDUtimensat,
 	17:  SysIDGetcwd,
 	49:  SysIDChdir,

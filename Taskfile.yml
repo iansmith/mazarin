@@ -207,6 +207,12 @@ vars:
   FONTS_BASE_IMAGE: '{{.BUILD_DIR}}/fonts-base.img'
   FONTS_PAD_MB: '300'
 
+  # GNU coreutils, which the disk images have in /bin (tools/coreutils/build.sh).
+  # They are built apart from everything else, since that needs Linux. An image
+  # made without them has no /bin.
+  COREUTILS_DIR: '{{.BUILD_DIR}}/coreutils-arm64'
+  COREUTILS_AMD64_DIR: '{{.BUILD_DIR}}/coreutils-amd64'
+
   # Diplomat (x86_64 UEFI bootloader) output files
   DIPLOMAT_EXE: '{{.BUILD_DIR}}/diplomat.exe'
   DIPLOMAT_EFI: '{{.BUILD_DIR}}/diplomat.efi'
@@ -662,6 +668,16 @@ tasks:
       - '{{.GO}} tool mkfat32 -o {{.FONTS_BASE_IMAGE}} -pad {{.FONTS_PAD_MB}} -dir /fonts={{.FONTS_DIR}}'
       - '{{.GO}} tool go-echo "Fonts base image created at {{.FONTS_BASE_IMAGE}}"'
 
+  coreutils-arm64:
+    desc: Build GNU coreutils for /bin of the ARM64 disk image (needs Linux; compiled by gaston)
+    cmds:
+      - 'sh tools/coreutils/build.sh arm64'
+
+  coreutils-x86_64:
+    desc: Build GNU coreutils for /bin of the x86_64 disk image (needs Linux; compiled by gcc)
+    cmds:
+      - 'sh tools/coreutils/build.sh amd64'
+
   disk-arm64:
     desc: Create ext2 disk image with ARM64 maz binaries (kernel boots from the ESP, not here)
     # NOTE: the kmazarin kernel is deliberately NOT a dep/source/member of the data disk.
@@ -673,6 +689,9 @@ tasks:
     vars:
       MKEXT2_FONTS:
         sh: test -d "{{.FONTS_DIR}}" && echo "-dir /fonts={{.FONTS_DIR}}" || echo ""
+      # /bin is there only if 'task coreutils-arm64' has been run.
+      MKEXT2_BIN:
+        sh: test -d "{{.COREUTILS_DIR}}" && echo "-dir /bin={{.COREUTILS_DIR}}" || echo ""
     sources:
       - '{{.SHEPHERD_ELF}}'
       - '{{.RACHEL_MAZ}}'
@@ -708,6 +727,7 @@ tasks:
       - 'protocol-http/**/*'
       - 'user/**/*'
       - 'data/**/*'
+      - '{{.COREUTILS_DIR}}/*'
     generates:
       - '{{.DISK_IMAGE}}'
     cmds:
@@ -729,7 +749,7 @@ tasks:
       - '{{.GO}} tool go-cp fonts/fonts.csv {{.FONTS_DIR}}/fonts.csv'
       # Single -dir /sophie= so mkext2 doesn't create two competing /sophie inodes;
       # subdirectories ssl/ and secrets/ get recursed into automatically.
-      - '{{.GO}} tool mkext2 -o {{.DISK_IMAGE}} -size 512 {{.MKEXT2_FONTS}} -dir /user=./user -dir /data=./data -dir /sophie=./sophie -dir /protocol-http=./protocol-http {{.SHEPHERD_ELF}} {{.RACHEL_MAZ}} {{.LINUX_MAZ}} {{.FS_ELF}} {{.NET_ELF}} {{.SLIDES_MAZ}} {{.MAIL_MAZ}} {{.HELLOWORLD_MAZ}} {{.FONTSVC_MAZ}} {{.KEYMAPPER_MAZ}} {{.GVISOR_MAZ}} {{.LINUX_UI_MAZ}} {{.FTI_MAZ}} {{.MAILDB_MAZ}} {{.MAIL_UI_MAZ}} {{.XFERTEST_MAZ}} {{.FORKEXECTEST_ELF}} {{.FORKEXECCHILD_ELF}} {{.TRANSFERTEST_MAZ}} {{.TRANSFERPROBE_MAZ}} {{.SHARETEST_MAZ}} {{.SHAREPROBE_MAZ}} {{.TEST_FIXTURE_HTTP_MAZ}} {{.SOPHIE_MAZ}} {{.PROTOCOL_HTTP_MAZ}} {{.BUILD_DIR}}/boot-image.bin {{.BUILD_DIR}}/disk-staging-arm64/startup.toml {{.BUILD_DIR}}/disk-staging-arm64/rachel.toml'
+      - '{{.GO}} tool mkext2 -o {{.DISK_IMAGE}} -size 512 {{.MKEXT2_FONTS}} {{.MKEXT2_BIN}} -dir /user=./user -dir /data=./data -dir /sophie=./sophie -dir /protocol-http=./protocol-http {{.SHEPHERD_ELF}} {{.RACHEL_MAZ}} {{.LINUX_MAZ}} {{.FS_ELF}} {{.NET_ELF}} {{.SLIDES_MAZ}} {{.MAIL_MAZ}} {{.HELLOWORLD_MAZ}} {{.FONTSVC_MAZ}} {{.KEYMAPPER_MAZ}} {{.GVISOR_MAZ}} {{.LINUX_UI_MAZ}} {{.FTI_MAZ}} {{.MAILDB_MAZ}} {{.MAIL_UI_MAZ}} {{.XFERTEST_MAZ}} {{.FORKEXECTEST_ELF}} {{.FORKEXECCHILD_ELF}} {{.TRANSFERTEST_MAZ}} {{.TRANSFERPROBE_MAZ}} {{.SHARETEST_MAZ}} {{.SHAREPROBE_MAZ}} {{.TEST_FIXTURE_HTTP_MAZ}} {{.SOPHIE_MAZ}} {{.PROTOCOL_HTTP_MAZ}} {{.BUILD_DIR}}/boot-image.bin {{.BUILD_DIR}}/disk-staging-arm64/startup.toml {{.BUILD_DIR}}/disk-staging-arm64/rachel.toml'
       - '{{.GO}} tool go-echo "Disk image created at {{.DISK_IMAGE}}"'
 
   disk-x86_64:
@@ -743,6 +763,9 @@ tasks:
     vars:
       MKEXT2_FONTS:
         sh: test -d "{{.FONTS_DIR}}" && echo "-dir /fonts={{.FONTS_DIR}}" || echo ""
+      # /bin is there only if 'task coreutils-x86_64' has been run.
+      MKEXT2_BIN:
+        sh: test -d "{{.COREUTILS_AMD64_DIR}}" && echo "-dir /bin={{.COREUTILS_AMD64_DIR}}" || echo ""
     sources:
       - '{{.SHEPHERD_AMD64_ELF}}'
       - '{{.RACHEL_MAZ_AMD64}}'
@@ -777,6 +800,7 @@ tasks:
       - 'protocol-http/**/*'
       - 'user/**/*'
       - 'data/**/*'
+      - '{{.COREUTILS_AMD64_DIR}}/*'
     generates:
       - '{{.DISK_AMD64_IMAGE}}'
     cmds:
@@ -815,7 +839,7 @@ tasks:
       - '{{.GO}} tool go-cat -o {{.BUILD_DIR}}/disk-staging-amd64/startup.toml config/startup.amd64.toml {{.STARTUP_EXTERNAL}}'
       - '{{.GO}} tool go-cp config/rachel.amd64.toml {{.BUILD_DIR}}/disk-staging-amd64/rachel.toml'
       - '{{.GO}} tool go-cp fonts/fonts.csv {{.FONTS_DIR}}/fonts.csv'
-      - '{{.GO}} tool mkext2 -o {{.DISK_AMD64_IMAGE}} -size 512 {{.MKEXT2_FONTS}} -dir /user=./user -dir /data=./data -dir /sophie=./sophie -dir /protocol-http=./protocol-http {{.BUILD_DIR}}/disk-staging-amd64/shepherd.elf {{.BUILD_DIR}}/disk-staging-amd64/rachel.maz {{.BUILD_DIR}}/disk-staging-amd64/linux.maz {{.BUILD_DIR}}/disk-staging-amd64/fs.elf {{.BUILD_DIR}}/disk-staging-amd64/net.elf {{.BUILD_DIR}}/disk-staging-amd64/slides.maz {{.BUILD_DIR}}/disk-staging-amd64/mail.maz {{.BUILD_DIR}}/disk-staging-amd64/helloworld.maz {{.BUILD_DIR}}/disk-staging-amd64/fontsvc.maz {{.BUILD_DIR}}/disk-staging-amd64/keymapper.maz {{.BUILD_DIR}}/disk-staging-amd64/gvisor.maz {{.BUILD_DIR}}/disk-staging-amd64/linux-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/fti.maz {{.BUILD_DIR}}/disk-staging-amd64/maildb.maz {{.BUILD_DIR}}/disk-staging-amd64/mail-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/forkexectest.elf {{.BUILD_DIR}}/disk-staging-amd64/forkexecchild.elf {{.BUILD_DIR}}/disk-staging-amd64/xfertest.maz {{.BUILD_DIR}}/disk-staging-amd64/transfertest.maz {{.BUILD_DIR}}/disk-staging-amd64/transferprobe.maz {{.BUILD_DIR}}/disk-staging-amd64/sharetest.maz {{.BUILD_DIR}}/disk-staging-amd64/shareprobe.maz {{.BUILD_DIR}}/disk-staging-amd64/test-fixture-http.maz {{.BUILD_DIR}}/disk-staging-amd64/sophie.maz {{.BUILD_DIR}}/disk-staging-amd64/protocol-http.maz {{.BUILD_DIR}}/disk-staging-amd64/startup.toml {{.BUILD_DIR}}/disk-staging-amd64/rachel.toml {{.BUILD_DIR}}/boot-image.bin'
+      - '{{.GO}} tool mkext2 -o {{.DISK_AMD64_IMAGE}} -size 512 {{.MKEXT2_FONTS}} {{.MKEXT2_BIN}} -dir /user=./user -dir /data=./data -dir /sophie=./sophie -dir /protocol-http=./protocol-http {{.BUILD_DIR}}/disk-staging-amd64/shepherd.elf {{.BUILD_DIR}}/disk-staging-amd64/rachel.maz {{.BUILD_DIR}}/disk-staging-amd64/linux.maz {{.BUILD_DIR}}/disk-staging-amd64/fs.elf {{.BUILD_DIR}}/disk-staging-amd64/net.elf {{.BUILD_DIR}}/disk-staging-amd64/slides.maz {{.BUILD_DIR}}/disk-staging-amd64/mail.maz {{.BUILD_DIR}}/disk-staging-amd64/helloworld.maz {{.BUILD_DIR}}/disk-staging-amd64/fontsvc.maz {{.BUILD_DIR}}/disk-staging-amd64/keymapper.maz {{.BUILD_DIR}}/disk-staging-amd64/gvisor.maz {{.BUILD_DIR}}/disk-staging-amd64/linux-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/fti.maz {{.BUILD_DIR}}/disk-staging-amd64/maildb.maz {{.BUILD_DIR}}/disk-staging-amd64/mail-ui.maz {{.BUILD_DIR}}/disk-staging-amd64/forkexectest.elf {{.BUILD_DIR}}/disk-staging-amd64/forkexecchild.elf {{.BUILD_DIR}}/disk-staging-amd64/xfertest.maz {{.BUILD_DIR}}/disk-staging-amd64/transfertest.maz {{.BUILD_DIR}}/disk-staging-amd64/transferprobe.maz {{.BUILD_DIR}}/disk-staging-amd64/sharetest.maz {{.BUILD_DIR}}/disk-staging-amd64/shareprobe.maz {{.BUILD_DIR}}/disk-staging-amd64/test-fixture-http.maz {{.BUILD_DIR}}/disk-staging-amd64/sophie.maz {{.BUILD_DIR}}/disk-staging-amd64/protocol-http.maz {{.BUILD_DIR}}/disk-staging-amd64/startup.toml {{.BUILD_DIR}}/disk-staging-amd64/rachel.toml {{.BUILD_DIR}}/boot-image.bin'
       - '{{.GO}} tool go-echo "x86_64 disk image created at {{.DISK_AMD64_IMAGE}}"'
 
   # ===========================================================================
