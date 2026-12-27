@@ -196,8 +196,9 @@ func runSmokeTests() bool {
 	// Prints a [tlstest] PASS/FAIL line.
 	ok = testTLSBase() && ok
 
-	// --- MAZ-295 stage (x86_64): system calls refuse kernel addresses.
-	// Prints one [kmemtest] PASS/FAIL line per case.
+	// --- MAZ-295, MAZ-296 and MAZ-297 stages (x86_64): the program's stack
+	// pointer and flags in the kernel, and system calls with kernel addresses.
+	// Prints one [entrytest] or [kmemtest] PASS/FAIL line per case.
 	ok = testKernelBoundary(targetSID) && ok
 
 	// --- MAZ-279 stage: a thread that waits on a deadline is woken. Prints

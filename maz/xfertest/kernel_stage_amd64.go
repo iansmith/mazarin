@@ -9,7 +9,8 @@ import (
 // testKernelBoundary runs the stages about what a program may make the kernel
 // do with its own memory. targetSID is a shepherd to share pages with.
 func testKernelBoundary(targetSID int) bool {
-	return testKernelMemory(targetSID)
+	ok := testKernelEntry()
+	return testKernelMemory(targetSID) && ok
 }
 
 // stageCase runs one case under a limit and prints its PASS or FAIL line. The
