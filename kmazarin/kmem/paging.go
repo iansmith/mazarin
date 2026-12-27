@@ -2021,6 +2021,7 @@ func AllocAndMapUserPageWithL0(userVA uintptr, elfFlags uint32, l0PA uintptr) (f
 	// Step 2: Map the frame to userspace VA using explicit page table
 	if !mapUserPageWithL0(userVA, framePA, elfFlags, l0PA) {
 		serial.RawUARTPuts("[kmem] AllocAndMapUserPageWithL0: user map failed\r\n")
+		FreeUserFrame(framePA)
 		return 0, 0
 	}
 
