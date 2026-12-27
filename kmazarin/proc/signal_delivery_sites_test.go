@@ -46,10 +46,19 @@ func TestEverySwitchDeliversSignals(t *testing.T) {
 			t.Errorf("%s gives a thread the CPU and does not call deliverIfPending", name)
 		}
 	}
+	// Once for its own switch and once for tryPickupWorkIdleCPU.
+	if n := len(callPositions(k.funcs["checkThreadPreemptionImpl"], "deliverIfPending")); n != 2 {
+		t.Errorf("checkThreadPreemptionImpl calls deliverIfPending %d times, want 2", n)
+	}
 }
 
-// A system call that does not switch delivers at its end.
+// A system call that does not switch delivers at its end. rt_sigreturn leaves
+// by another way and delivers itself.
 func TestSyscallExitDeliversSignals(t *testing.T) {
+	k := parseKernelDir(t, "kmazarin")
+	if fn := k.funcs["restoreFromSignalFrameForKsyscall"]; fn == nil || len(callPositions(fn, "deliverIfPending")) == 0 {
+		t.Error("restoreFromSignalFrameForKsyscall does not call deliverIfPending")
+	}
 	for file, label := range map[string]string{
 		"exceptions_arm64.s": "el0_no_switch:",
 		"exceptions_amd64.s": "syscall_no_switch:",

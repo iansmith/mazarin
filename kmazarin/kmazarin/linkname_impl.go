@@ -193,6 +193,11 @@ func restoreFromSignalFrameForKsyscall(threadPtr uintptr) bool {
 	}
 	t.InSignalHandler = 0
 	t.SigreturnPending = 1
+	// A signal that came while the handler ran goes in now: this exit loads
+	// Context and does not pass signalAtSyscallExit.
+	savedDAIF := SaveAndDisableIRQs()
+	deliverIfPending(t)
+	RestoreIRQs(savedDAIF)
 	return true
 }
 

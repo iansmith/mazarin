@@ -190,7 +190,8 @@ func SyscallSigaltstack(newPtr, oldPtr, _, _, _, _ uint64) int64 {
 // Linux: tgkill(tgid, tid, sig)
 //
 // For kmazarin: sets a pending signal bit on the target thread.
-// The signal is delivered when the thread is next scheduled.
+// The signal is delivered when the thread next goes on in user mode; for the
+// calling thread that is before this call returns.
 // Validates that tgid matches the target thread's PID (same process).
 //
 // Security: userspace callers cannot target kernel-reserved TIDs or PIDs.

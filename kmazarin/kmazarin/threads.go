@@ -144,8 +144,8 @@ var deliverSignalHook func(t *Thread)
 
 // deliverIfPending makes t enter its signal handler if a signal waits for it.
 // Every path that gives a thread the CPU calls it after the thread's Context is
-// complete, with interrupts off: the switches, and signalAtSyscallExit for a
-// thread that keeps the CPU.
+// complete, with interrupts off: the switches, and, for a thread that keeps the
+// CPU, signalAtSyscallExit and the return from a signal handler.
 //
 //go:nosplit
 func deliverIfPending(t *Thread) {
@@ -578,7 +578,7 @@ func threadLookupByPID(pid int16) *Thread {
 }
 
 // WakeThreadForSignal moves a blocked thread to the ready queue so that
-// pending signals are delivered at the next context switch.  Called from
+// it gets its pending signals when it has the CPU again.  Called from
 // SyscallKill / SyscallTgkill after setting PendingSignals.
 //
 // Only transitions ThreadBlockedFutex, ThreadSleeping, and
