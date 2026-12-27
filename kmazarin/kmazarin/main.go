@@ -603,6 +603,8 @@ func simpleMain() {
 		ksyscall.SetShepherdMemLimitMB(kernelCfg.GoMemLimitMB)
 	}
 
+	runMadviseSelfTest()
+
 	// MAZ-135 context-marshal value-flow self-test, gated by config
 	// (ctx_marshal_test). Drives the real savers with synthetic inputs on a
 	// scratch thread and asserts every ThreadContext field is populated. Self-masks
