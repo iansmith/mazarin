@@ -53,6 +53,11 @@ func outlineBox(outline goFont.GlyphOutline) controlBox {
 // go-text Face, producing an alpha bitmap. scale is pointSize / upem.
 // Returns nil info if the glyph has no renderable outline.
 func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, []byte) {
+	return renderGlyph(face, gid, scale, true)
+}
+
+// renderGlyph is [RenderGlyph], with a mask whose edges are anti-aliased or not.
+func renderGlyph(face *goFont.Face, gid goFont.GID, scale float32, antiAlias bool) (*GlyphInfo, []byte) {
 	// Get advance width.
 	advFontUnits := face.HorizontalAdvance(gid)
 	advFixed := int32(advFontUnits * scale * 64) // fixed.Int26_6
@@ -119,31 +124,11 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 	// Snapping X too would distort glyph shape and inter-glyph spacing on real
 	// fonts, so leave it — revisit only with a case that shows an actual
 	// vertical seam.
-	r := vector.NewRasterizer(w, h)
 	offX := float32(pixMinX)
 	offY := minY
-	for _, seg := range outline.Segments {
-		switch seg.Op {
-		case ot.SegmentOpMoveTo:
-			r.MoveTo(seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY)
-		case ot.SegmentOpLineTo:
-			r.LineTo(seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY)
-		case ot.SegmentOpQuadTo:
-			r.QuadTo(
-				seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY,
-				seg.Args[1].X*scale-offX, -seg.Args[1].Y*scale-offY,
-			)
-		case ot.SegmentOpCubeTo:
-			r.CubeTo(
-				seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY,
-				seg.Args[1].X*scale-offX, -seg.Args[1].Y*scale-offY,
-				seg.Args[2].X*scale-offX, -seg.Args[2].Y*scale-offY,
-			)
-		}
-	}
-
-	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
-	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	alpha := rasterizeOutline(outline, w, h, func(p ot.SegmentPoint) (float32, float32) {
+		return p.X*scale - offX, -p.Y*scale - offY
+	}, antiAlias)
 
 	// DrMinY is the integer (rounded) top edge used by the compositor to
 	// place the grid-fitted mask; DrMaxY stays consistent as DrMinY + Height.
@@ -155,7 +140,32 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 		DrMaxY:  int16(pixMinY + h),
 		Width:   uint16(w),
 		Height:  uint16(h),
-	}, alpha.Pix
+	}, alpha
+}
+
+// rasterizeOutline returns the w×h mask of an outline whose points at maps to
+// pixels of the mask, y down.
+func rasterizeOutline(outline goFont.GlyphOutline, w, h int, at func(ot.SegmentPoint) (x, y float32), antiAlias bool) []byte {
+	r := vector.NewRasterizer(w, h)
+	for _, seg := range outline.Segments {
+		ax, ay := at(seg.Args[0])
+		switch seg.Op {
+		case ot.SegmentOpMoveTo:
+			r.MoveTo(ax, ay)
+		case ot.SegmentOpLineTo:
+			r.LineTo(ax, ay)
+		case ot.SegmentOpQuadTo:
+			bx, by := at(seg.Args[1])
+			r.QuadTo(ax, ay, bx, by)
+		case ot.SegmentOpCubeTo:
+			bx, by := at(seg.Args[1])
+			cx, cy := at(seg.Args[2])
+			r.CubeTo(ax, ay, bx, by, cx, cy)
+		}
+	}
+	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
+	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	return alpha.Pix
 }
 
 // tier2Glyph holds a glyph rendered on-demand that didn't fit in

@@ -1,13 +1,11 @@
 package textshape
 
 import (
-	"image"
 	"math"
 	"sync"
 
 	goFont "github.com/go-text/typesetting/font"
 	ot "github.com/go-text/typesetting/font/opentype"
-	"golang.org/x/image/vector"
 )
 
 // Text under a draw matrix that is more than a translation (LOU-1169).
@@ -371,7 +369,7 @@ func fitBarAcrossLine(top float32) func(float32) float32 {
 // 0426edc17189413179d678b2cb18ba27d97a364b). Any other m gets no
 // grid-fitting, as Skia does not hint a rotated or skewed outline: both mask
 // origins are floored.
-func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix) (*GlyphInfo, []byte) {
+func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix, antiAlias bool) (*GlyphInfo, []byte) {
 	outline, ok := glyphOutline(face, gid)
 	if !ok {
 		return &GlyphInfo{}, nil
@@ -419,29 +417,10 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		return &GlyphInfo{}, nil
 	}
 
-	r := vector.NewRasterizer(w, h)
-	at := func(p ot.SegmentPoint) (float32, float32) {
+	alpha := rasterizeOutline(outline, w, h, func(p ot.SegmentPoint) (float32, float32) {
 		x, y := pt(p)
 		return fitX(x) - offX, y - offY
-	}
-	for _, seg := range outline.Segments {
-		ax, ay := at(seg.Args[0])
-		switch seg.Op {
-		case ot.SegmentOpMoveTo:
-			r.MoveTo(ax, ay)
-		case ot.SegmentOpLineTo:
-			r.LineTo(ax, ay)
-		case ot.SegmentOpQuadTo:
-			bx, by := at(seg.Args[1])
-			r.QuadTo(ax, ay, bx, by)
-		case ot.SegmentOpCubeTo:
-			bx, by := at(seg.Args[1])
-			cx, cy := at(seg.Args[2])
-			r.CubeTo(ax, ay, bx, by, cx, cy)
-		}
-	}
-	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
-	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	}, antiAlias)
 
 	return &GlyphInfo{
 		DrMinX: int16(pixMinX),
@@ -450,7 +429,7 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		DrMaxY: int16(pixMinY + h),
 		Width:  uint16(w),
 		Height: uint16(h),
-	}, alpha.Pix
+	}, alpha
 }
 
 // transformedGlyphKey identifies a transformed glyph mask by what it was
@@ -507,9 +486,9 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid
 		var info *GlyphInfo
 		scale := size / float32(of.face.Upem())
 		if m == identityGlyphMatrix {
-			info, g.alpha = RenderGlyph(of.face, goFont.GID(gid), scale)
+			info, g.alpha = renderGlyph(of.face, goFont.GID(gid), scale, true)
 		} else {
-			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m)
+			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m, true)
 		}
 		g.info = *info
 		cost += len(g.alpha)
