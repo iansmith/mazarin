@@ -73,3 +73,8 @@ path = "/shareprobe.maz"
 [[shepherd]]
 name = "protocol-http"
 path = "/protocol-http.maz"
+
+# A terminal with a small shell for work with files.
+[[shepherd]]
+name = "vt100"
+path = "/vt100.maz"
