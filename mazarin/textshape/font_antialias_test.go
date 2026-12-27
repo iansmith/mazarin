@@ -221,6 +221,9 @@ func TestAliasedMaskFollowsSkia(t *testing.T) {
 		// Each side of the turn is two lines, which are up to 0.3 pixel off the curve.
 		{"a cubic curve that turns back", under(4, cubic(0, -1, 4, -1, 4, 4)), ".... .##. #### ####"},
 		{"a cubic curve that turns back twice", under(2, cubic(4./3, -4.5, 8./3, 8.5, 4, 2)), "#... ##.. ##.. ###."},
+		// Both cuts are of the whole curve. A second one of what the first has left
+		// also paints the second pixel of the third row.
+		{"a cubic curve cut twice", under(3.5, cubic(2.4375, 1.625, -0.625, 3.5625, 4, 1.5625)), ".... .... ..## ####"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,5 +415,34 @@ func TestSnapOutline(t *testing.T) {
 	}
 	if !slices.Equal(from.Segments, before) {
 		t.Error("the font's outline changed")
+	}
+}
+
+// TestSnapOutlineOfLonePoint: a contour of one control point, which go-text
+// gives as a curve without a start, paints nothing and leaves the contour before
+// it as it is.
+func TestSnapOutlineOfLonePoint(t *testing.T) {
+	const scale = 0.3 / 64
+	// The contour of TestSnapOutline that starts halfway between control points.
+	curves := append(polygons([]float32{2.5, -2.5}).Segments[:1:1], quad(4, -4, 4.5, -1), quad(1, -1, 2.5, -2.5))
+	snapped, _ := snapOutline(goFont.GlyphOutline{Segments: curves}, scale)
+	// moveTo starts a contour that has nothing else.
+	moveTo := func(x, y float32) ot.Segment { return polygons([]float32{x, y}).Segments[0] }
+	tests := []struct {
+		name       string
+		from, want []ot.Segment
+	}{
+		{"alone", []ot.Segment{quad(5, 5, 0, 0)}, []ot.Segment{moveTo(0, 0)}},
+		{"first", append([]ot.Segment{quad(5, 5, 0, 0)}, curves...), append([]ot.Segment{moveTo(0, 0)}, snapped.Segments...)},
+		{"last", append(slices.Clone(curves), quad(5, 5, 2.5, -2.5)), append(slices.Clone(snapped.Segments), moveTo(1, -1))},
+		{"two", append(slices.Clone(curves), quad(5, 5, 2.5, -2.5), quad(6, 6, 2.5, -2.5)), append(slices.Clone(snapped.Segments), moveTo(1, -1), moveTo(1, -1))},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := snapOutline(goFont.GlyphOutline{Segments: tc.from}, scale)
+			if !slices.Equal(got.Segments, tc.want) {
+				t.Errorf("got %v\nwant %v", got.Segments, tc.want)
+			}
+		})
 	}
 }
