@@ -104,6 +104,34 @@
 [sigtest] PASS thread-local area set in a handler
 [sigtest] PASS clone with a bad thread-local area
 [tlstest] PASS thread-local area
+[entrytest] PASS stack pointer with only bit 63
+[entrytest] PASS stack pointer at a kernel address
+[entrytest] PASS stack pointer at the end of the exception stack
+[entrytest] PASS stack pointer inside the exception stack
+[entrytest] PASS flag NT, simple call
+[entrytest] PASS flag NT, blocking call
+[entrytest] PASS flag DF, simple call
+[entrytest] PASS flag DF, blocking call
+[entrytest] PASS flag TF, simple call
+[entrytest] PASS flag TF, blocking call
+[entrytest] PASS flag AC, simple call
+[entrytest] PASS flag AC, blocking call
+[entrytest] PASS flag DF, page faults
+[entrytest] PASS flag DF, interrupts
+[kmemtest] PASS futex word
+[kmemtest] PASS futex timeout
+[kmemtest] PASS write to a pipe
+[kmemtest] PASS read from a pipe
+[kmemtest] PASS openat path
+[kmemtest] PASS nanosleep
+[kmemtest] PASS QueryInputDevices
+[kmemtest] PASS GetFramebuffer
+[kmemtest] PASS ShepherdInfo
+[kmemtest] PASS SharePages
+[kmemtest] PASS SharePagesWithTarget
+[kmemtest] PASS ShareNetPageWithClient
+[kmemtest] PASS munmap
+[kmemtest] PASS madvise
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=
