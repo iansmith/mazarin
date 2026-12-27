@@ -150,7 +150,8 @@ func kmemPipeRead() (bad string) {
 }
 
 // kmemStillWorks makes the call with every address. Whatever it returns, the
-// kernel must go on: memory, a delegated call, and a sleep.
+// kernel must go on: memory, a delegated call, and a sleep. The sleep is the
+// system call: time.Sleep took up to 60 s here on a kernel that was fine.
 func kmemStillWorks(call func(addr uintptr)) string {
 	for _, addr := range kmemAddrs {
 		call(addr)
@@ -165,7 +166,10 @@ func kmemStillWorks(call func(addr uintptr)) string {
 		if fd, err := syscall.Open(missingFile, syscall.O_RDONLY, 0); err != syscall.ENOENT {
 			return "open of a missing file after it returned " + sys.Itoa(int64(fd))
 		}
-		time.Sleep(20 * time.Millisecond)
+		ts := syscall.Timespec{Nsec: int64(20 * time.Millisecond)}
+		if e := kmemSyscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0, 0); e != 0 {
+			return "nanosleep after it: " + e.Error()
+		}
 	}
 	return ""
 }
