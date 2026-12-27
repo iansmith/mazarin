@@ -35,7 +35,8 @@ type glyphMatrix struct {
 
 // newGlyphMatrix returns the 2×2 of m without the rounding noise of a
 // composed matrix (matrixEpsilon): scale(s) rotate(360deg) is the glyph
-// matrix of scale(s), and takes the same route to the same pixels.
+// matrix of scale(s), and takes the same route to the same pixels. A turn is a
+// quarter turn when its 2×2 is one in 1024ths, as Skia rounds it (relaxed).
 func newGlyphMatrix(m Matrix) glyphMatrix {
 	gm := glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
 	if m.isAxisAligned() {
@@ -43,7 +44,7 @@ func newGlyphMatrix(m Matrix) glyphMatrix {
 		if math.Abs(m.XX-m.YY) < matrixEpsilon {
 			gm.yy = gm.xx
 		}
-	} else if math.Abs(m.XX) < matrixEpsilon && math.Abs(m.YY) < matrixEpsilon {
+	} else if r := m.relaxed(); r.XX == 0 && r.YY == 0 {
 		gm.xx, gm.yy = 0, 0
 	}
 	return gm
@@ -227,9 +228,9 @@ func (dc *DrawContextImpl) drawGlyphMasks(of *openedFont, m Matrix, run placedGl
 		// Masks are rasterized for a pen on the pixel grid. Along the axes
 		// the pen snaps as on the untransformed route (x floored, y
 		// rounded), so text under a scale has the pixels of the same text
-		// in a font of the scaled size; otherwise no axis is the line's,
-		// and both round to the nearest pixel, Skia's rounding for glyphs
-		// without sub-pixel positioning
+		// in a font of the scaled size; otherwise both round to the nearest
+		// pixel, which keeps the edges fitAcrossLine fits on whole pixels:
+		// Skia's rounding for glyphs without sub-pixel positioning
 		// (SkGlyphPositionRoundingSpec::HalfAxisSampleFreq,
 		// src/core/SkGlyph.cpp:697-700 @ skia
 		// d19e557ac3175dc4f9e52d86dd1476c4dfe06a3e).
@@ -288,17 +289,38 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 	dc.Fill()
 }
 
+// fitAcrossLine returns the grid-fitting of an outline from lo to hi across its
+// line, in pixels from the baseline: a stretch of the part on each side of the
+// baseline that puts its edge on a whole pixel. The baseline stays, so the
+// glyphs of a line keep a common one. It stands for the hinting of the font,
+// which aligns the baseline and the edges alike. An outline too thin to reach
+// a whole pixel on either side is not fitted, as nothing would be left of it.
+func fitAcrossLine(lo, hi float32) func(float32) float32 {
+	fitLo, fitHi := float32(math.Round(float64(lo))), float32(math.Round(float64(hi)))
+	if fitLo == 0 && fitHi == 0 {
+		return func(v float32) float32 { return v }
+	}
+	return func(v float32) float32 {
+		switch {
+		case v < 0:
+			return v * fitLo / lo
+		case v > 0:
+			return v * fitHi / hi
+		}
+		return v
+	}
+}
+
 // renderGlyphTransformed is [RenderGlyph] for an outline mapped through m.
 // The returned info carries the mask's size and its place relative to the
 // pen (DrMin*, DrMax*, Width, Height); Advance is not set.
 //
 // Under an axis-aligned m the vertical extent is grid-fitted as in
-// RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY), and under
-// a quarter turn the horizontal one is: the top edge of the glyph is on a
-// whole pixel. A quarter turn with a different scale along each axis is fitted
-// alike, at the size the glyph has across its line on the device; the scale
-// along the line only stretches it, as in Skia, which hints at that size
-// (SkScalerContextRec::computeMatrices with PreMatrixScale::kVertical,
+// RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY). Under a
+// quarter turn the horizontal one is, by fitAcrossLine. With a different scale
+// along each axis that is at the size the glyph has across its line on the
+// device, and the scale along the line only stretches it: Skia hints at that
+// size (SkScalerContextRec::computeMatrices with PreMatrixScale::kVertical,
 // src/core/SkScalerContext.cpp:1060-1065, 1092-1093 @ skia
 // 0426edc17189413179d678b2cb18ba27d97a364b). Any other m gets no
 // grid-fitting, as Skia does not hint a rotated or skewed outline: both mask
@@ -324,21 +346,16 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		}
 	}
 
-	// shift moves the outline to put the top edge of a glyph under a quarter
-	// turn, its right edge here or its left one, on a whole pixel.
-	var shift float32
+	fitX := func(x float32) float32 { return x }
 	if m.isQuarterTurn() {
-		top := maxX
-		if m.xy > 0 {
-			top = minX
-		}
-		shift = float32(math.Round(float64(top))) - top
+		fitX = fitAcrossLine(minX, maxX)
+		minX, maxX = fitX(minX), fitX(maxX)
 	}
 
 	// Pixel bounds, with 1px of trailing padding for anti-aliasing.
-	pixMinX := int(math.Floor(float64(minX + shift)))
-	offX := float32(pixMinX) - shift
-	w := int(math.Ceil(float64(maxX+shift))) + 1 - pixMinX
+	pixMinX := int(math.Floor(float64(minX)))
+	offX := float32(pixMinX)
+	w := int(math.Ceil(float64(maxX))) + 1 - pixMinX
 	pixMinY := int(math.Floor(float64(minY)))
 	offY := float32(pixMinY)
 	h := int(math.Ceil(float64(maxY))) + 1 - pixMinY
@@ -354,7 +371,7 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 	r := vector.NewRasterizer(w, h)
 	at := func(p ot.SegmentPoint) (float32, float32) {
 		x, y := pt(p)
-		return x - offX, y - offY
+		return fitX(x) - offX, y - offY
 	}
 	for _, seg := range outline.Segments {
 		ax, ay := at(seg.Args[0])
