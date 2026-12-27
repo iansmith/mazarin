@@ -81,9 +81,10 @@ func (m glyphMatrix) isQuarterTurn() bool {
 // outline. A uniform scale is all font size, with the identity left over:
 // the glyphs are then rasterized by [RenderGlyph] exactly as a provider
 // rasterizes them for a font opened at the scaled size. For a font with
-// embedded bitmaps the 2×2 is rounded as Skia rounds it for every font.
+// embedded bitmaps, and without anti-aliasing, the 2×2 is rounded as Skia rounds
+// it for all text.
 func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
-	if len(of.strikes) > 0 {
+	if len(of.strikes) > 0 || !fontAntiAlias() {
 		m = m.relaxed()
 	}
 	gm = newGlyphMatrix(m)
@@ -94,14 +95,12 @@ func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
 }
 
 // splitScale splits text of the given size under m as Skia does: the size the
-// outline is scaled to and rounded at, and the matrix left to apply. That is m in
-// 1024ths ([Matrix.relaxed]) with the size along the text's y axis taken out
-// (strikeSize), which the font scaler then truncates to 1/64 pixel
-// (Scale26Dot6::new, skrifa 0.49.0, src/outline/glyf/mod.rs:433-441 @
-// 47a301615fd95acf0da9fb7dbcd0ea7c7df36943). Anti-aliased masks are not rounded
+// outline is scaled to and rounded at, and the matrix left to apply. The size is
+// that along the text's y axis (strikeSize), which the font scaler then truncates
+// to 1/64 pixel (Scale26Dot6::new, skrifa 0.49.0, src/outline/glyf/mod.rs:433-441
+// @ 47a301615fd95acf0da9fb7dbcd0ea7c7df36943). Anti-aliased masks are not rounded
 // and do without.
 func (m glyphMatrix) splitScale(size float32) (float32, glyphMatrix) {
-	m = glyphMatrixOf(Matrix{XX: float64(m.xx), YX: float64(m.yx), XY: float64(m.xy), YY: float64(m.yy)}.relaxed())
 	s := m.strikeSize(1)
 	if s == 0 {
 		return 0, identityGlyphMatrix
@@ -222,9 +221,10 @@ func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affin
 // fillGlyphOutlines fills the outlines of a run as paths, and returns the
 // glyphs that are drawn from a colour bitmap instead. Where the strike for
 // deviceSize lacks the bitmap, Skia goes on to mask the outline, which looks the
-// same but here has no size limit. The paths have the edges the masks have
+// same but here has no size limit. The paths are anti-aliased if the masks are
 // (src/core/SkGlyphRunPainter.cpp:264-266 @ skia
-// 0426edc17189413179d678b2cb18ba27d97a364b).
+// 0426edc17189413179d678b2cb18ba27d97a364b); without, Fill paints the pixels with
+// their centre inside, but does not round the edges as scanRasterizer does.
 func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs, deviceSize float32) (rest placedGlyphs) {
 	dc.withScratchPath(func() {
 		saved := dc.gs
