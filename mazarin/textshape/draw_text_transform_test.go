@@ -2,6 +2,7 @@ package textshape
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -134,6 +135,42 @@ func TestDrawTextRotationRotatesGlyphs(t *testing.T) {
 	want := image.Rect(96, 50, 116, 110)
 	if got := inkBounds(dc); !rectsWithin(got, want, 1) {
 		t.Errorf("rotated 'XXX': ink %v, want within 1px of %v", got, want)
+	}
+}
+
+// TestDrawTextQuarterTurnGridFitsTheTopEdge: a glyph turned a quarter turn is
+// grid-fitted as an upright one, across its line: the top edge of an Ahem 'X',
+// a square, is on a whole pixel at every size, whichever side it is on and
+// however the glyph is scaled.
+func TestDrawTextQuarterTurnGridFitsTheTopEdge(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		angle     float64
+		sx, sy    float64
+		topIsLeft bool
+	}{
+		{"clockwise", math.Pi / 2, 1, 1, false},
+		{"counterclockwise", -math.Pi / 2, 1, 1, true},
+		{"clockwise, stretched", math.Pi / 2, 1.5, 1.3, false},
+		{"counterclockwise, stretched", -math.Pi / 2, 1.5, 1.3, true},
+		{"clockwise, mirrored", math.Pi / 2, 1, -1, true},
+	} {
+		for size := 11; size <= 24; size++ {
+			t.Run(fmt.Sprintf("%s, %dpx", tt.name, size), func(t *testing.T) {
+				dc := newTextTestContext(t, 100, 100)
+				fontID := openTestFont(t, dc, testFontAhem, int32(size))
+				dc.Translate(50, 50)
+				dc.Rotate(tt.angle)
+				dc.Scale(tt.sx, tt.sy)
+				dc.DrawText("X", fontID, 0, 0)
+				ink := boundsOfAlpha(dc, 1)
+				top := ink.Max.X - 1
+				if tt.topIsLeft {
+					top = ink.Min.X
+				}
+				wantAlpha(t, dc, top, (ink.Min.Y+ink.Max.Y)/2, true, "the top edge")
+			})
+		}
 	}
 }
 
