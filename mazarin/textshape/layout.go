@@ -99,8 +99,8 @@ type HarfBuzzTextLayout struct {
 	// key, so runs shaped with a slot's earlier font are never returned for
 	// its current one.
 	slotGeneration [MaxFonts]uint32
-	// transformed holds glyph masks rasterized through a draw matrix, and
-	// colour glyphs.
+	// transformed holds glyph masks rasterized through a draw matrix, colour
+	// glyphs, and all masks without anti-aliasing.
 	transformed transformedGlyphCache
 }
 
@@ -315,7 +315,8 @@ func (tl *HarfBuzzTextLayout) LayoutText(params ShapingParams) (*TextRun, error)
 // placeGlyph returns a glyph whose origin is at pixel (x, y): the font's colour
 // bitmap or else the provider's mask, and the zero value for a glyph without
 // ink. The mask is grid-fitted to whole pixels (RenderGlyph), so rounding the
-// pen is the caller's part.
+// pen is the caller's part. A provider's mask is anti-aliased: without that
+// ([SetFontAntiAlias]) the mask is the layout's own.
 func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (PositionedGlyph, error) {
 	if of := tl.openedFont(fontID); of != nil && len(of.strikes) > 0 {
 		size, hasBitmap := float32(of.size), of.hasBitmap
@@ -330,7 +331,7 @@ func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (
 			return PositionedGlyph{X: x, Y: y, GID: gid, color: g}, nil
 		}
 	}
-	gi, alpha, err := tl.provider.GlyphByGID(fontID, gid)
+	gi, alpha, err := tl.glyphMask(fontID, gid)
 	if err != nil || gi == nil || gi.Width == 0 || gi.Height == 0 {
 		return PositionedGlyph{}, err
 	}
@@ -342,6 +343,20 @@ func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (
 		Alpha:  alpha,
 		GID:    gid,
 	}, nil
+}
+
+// glyphMask returns the mask of a glyph that placeGlyph draws from its outline.
+func (tl *HarfBuzzTextLayout) glyphMask(fontID int32, gid uint32) (*GlyphInfo, []byte, error) {
+	if of := tl.openedFont(fontID); of != nil && !fontAntiAlias() {
+		size := float32(of.size)
+		if of.hasBitmap(gid, size) { // which transformedGlyph would return
+			info, alpha := renderGlyph(of.face, goFont.GID(gid), of.scale(), false)
+			return info, alpha, nil
+		}
+		g := tl.transformedGlyph(of, size, gid, identityGlyphMatrix)
+		return &g.info, g.alpha, nil
+	}
+	return tl.provider.GlyphByGID(fontID, gid)
 }
 
 // CachedFontMetrics returns the FontMetrics for a previously opened font.

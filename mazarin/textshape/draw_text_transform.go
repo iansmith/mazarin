@@ -1,13 +1,11 @@
 package textshape
 
 import (
-	"image"
 	"math"
 	"sync"
 
 	goFont "github.com/go-text/typesetting/font"
 	ot "github.com/go-text/typesetting/font/opentype"
-	"golang.org/x/image/vector"
 )
 
 // Text under a draw matrix that is more than a translation (LOU-1169).
@@ -83,9 +81,10 @@ func (m glyphMatrix) isQuarterTurn() bool {
 // outline. A uniform scale is all font size, with the identity left over:
 // the glyphs are then rasterized by [RenderGlyph] exactly as a provider
 // rasterizes them for a font opened at the scaled size. For a font with
-// embedded bitmaps the 2×2 is rounded as Skia rounds it for every font.
+// embedded bitmaps, and without anti-aliasing, the 2×2 is rounded as Skia rounds
+// it for all text.
 func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
-	if len(of.strikes) > 0 {
+	if len(of.strikes) > 0 || !fontAntiAlias() {
 		m = m.relaxed()
 	}
 	gm = newGlyphMatrix(m)
@@ -93,6 +92,20 @@ func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
 		return float32(float64(of.size) * m.XX), identityGlyphMatrix
 	}
 	return float32(of.size), gm
+}
+
+// splitScale splits text of the given size under m as Skia does: the size the
+// outline is scaled to and rounded at, and the matrix left to apply. The size is
+// that along the text's y axis (strikeSize), which the font scaler then truncates
+// to 1/64 pixel (Scale26Dot6::new, skrifa 0.49.0, src/outline/glyf/mod.rs:433-441
+// @ 47a301615fd95acf0da9fb7dbcd0ea7c7df36943). Anti-aliased masks are not rounded
+// and do without.
+func (m glyphMatrix) splitScale(size float32) (float32, glyphMatrix) {
+	s := m.strikeSize(1)
+	if s == 0 {
+		return 0, identityGlyphMatrix
+	}
+	return float32(math.Trunc(float64(size*s)*64) / 64), glyphMatrix{xx: m.xx / s, yx: m.yx / s, xy: m.xy / s, yy: m.yy / s}
 }
 
 // maxGlyphMaskSize is the device text size above which glyphs are filled as
@@ -208,13 +221,16 @@ func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affin
 // fillGlyphOutlines fills the outlines of a run as paths, and returns the
 // glyphs that are drawn from a colour bitmap instead. Where the strike for
 // deviceSize lacks the bitmap, Skia goes on to mask the outline, which looks the
-// same but here has no size limit.
+// same but here has no size limit. The paths are anti-aliased if the masks are
+// (src/core/SkGlyphRunPainter.cpp:264-266 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b); without, Fill paints the pixels with
+// their centre inside, but does not round the edges as scanRasterizer does.
 func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs, deviceSize float32) (rest placedGlyphs) {
 	dc.withScratchPath(func() {
 		saved := dc.gs
 		dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
 		dc.gs.fillRule = FillRuleWinding
-		dc.gs.antiAlias = true
+		dc.gs.antiAlias = fontAntiAlias()
 		for i, gid := range run.glyphs {
 			if of.hasBitmapAsPath(gid, deviceSize) {
 				rest.add(run, i)
@@ -371,10 +387,13 @@ func fitBarAcrossLine(top float32) func(float32) float32 {
 // 0426edc17189413179d678b2cb18ba27d97a364b). Any other m gets no
 // grid-fitting, as Skia does not hint a rotated or skewed outline: both mask
 // origins are floored.
-func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix) (*GlyphInfo, []byte) {
+func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix, antiAlias bool) (*GlyphInfo, []byte) {
 	outline, ok := glyphOutline(face, gid)
 	if !ok {
 		return &GlyphInfo{}, nil
+	}
+	if !antiAlias {
+		outline, scale = snapOutline(outline, scale)
 	}
 	// Font units, y up, to device pixels, y down, relative to the pen.
 	pt := func(p ot.SegmentPoint) (float32, float32) {
@@ -419,7 +438,7 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		return &GlyphInfo{}, nil
 	}
 
-	r := vector.NewRasterizer(w, h)
+	r := newOutlineRasterizer(w, h, antiAlias)
 	at := func(p ot.SegmentPoint) (float32, float32) {
 		x, y := pt(p)
 		return fitX(x) - offX, y - offY
@@ -440,8 +459,7 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 			r.CubeTo(ax, ay, bx, by, cx, cy)
 		}
 	}
-	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
-	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	alpha := r.draw(w, h)
 
 	return &GlyphInfo{
 		DrMinX: int16(pixMinX),
@@ -450,7 +468,7 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		DrMaxY: int16(pixMinY + h),
 		Width:  uint16(w),
 		Height: uint16(h),
-	}, alpha.Pix
+	}, alpha
 }
 
 // transformedGlyphKey identifies a transformed glyph mask by what it was
@@ -461,6 +479,8 @@ type transformedGlyphKey struct {
 	size float32
 	gid  uint32
 	m    glyphMatrix
+	// antiAlias is what [SetFontAntiAlias] set.
+	antiAlias bool
 }
 
 // transformedGlyph is a glyph as transformedGlyphCache keeps it: a mask, or a
@@ -480,7 +500,8 @@ const transformedGlyphCacheBytes = 8 << 20
 const transformedGlyphEntryBytes = 128
 
 // transformedGlyphCache holds the glyph masks rasterized through a matrix,
-// the counterpart of Skia's strike keyed on fPost2x2, and all colour glyphs.
+// the counterpart of Skia's strike keyed on fPost2x2, all colour glyphs, and the
+// masks of all text without anti-aliasing ([SetFontAntiAlias]).
 type transformedGlyphCache struct {
 	mu     sync.Mutex
 	glyphs map[transformedGlyphKey]*transformedGlyph
@@ -492,7 +513,7 @@ type transformedGlyphCache struct {
 // nor an outline has an empty mask.
 func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid uint32, m glyphMatrix) *transformedGlyph {
 	c := &tl.transformed
-	key := transformedGlyphKey{face: of.face, size: size, gid: gid, m: m}
+	key := transformedGlyphKey{face: of.face, size: size, gid: gid, m: m, antiAlias: fontAntiAlias()}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if g, ok := c.glyphs[key]; ok {
@@ -505,11 +526,14 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid
 		cost += g.color.rasterize(transformedGlyphCacheBytes - cost)
 	} else {
 		var info *GlyphInfo
+		if !key.antiAlias {
+			size, m = m.splitScale(size)
+		}
 		scale := size / float32(of.face.Upem())
 		if m == identityGlyphMatrix {
-			info, g.alpha = RenderGlyph(of.face, goFont.GID(gid), scale)
+			info, g.alpha = renderGlyph(of.face, goFont.GID(gid), scale, key.antiAlias)
 		} else {
-			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m)
+			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m, key.antiAlias)
 		}
 		g.info = *info
 		cost += len(g.alpha)

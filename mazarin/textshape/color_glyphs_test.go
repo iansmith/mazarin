@@ -476,12 +476,15 @@ func TestColorGlyphStrikeOfLargeText(t *testing.T) {
 		{"large font, in the strikes for 64 and its size", 300, []sbixStrike{with(16), with(64), with(128)}, upright, white},
 		{"largest font for masks, not in the strike for 64", 256, []sbixStrike{with(16), without(64), with(128)}, upright, white},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dc, font := newOutlineStrikesContext(t, 60, 60, tc.size, tc.strikes...)
-			tc.transform(dc)
-			dc.DrawText("X", font, -1, 7)
-			wantPixels(t, dc, map[image.Point]color.RGBA{{10, 10}: tc.want})
-		})
+		for _, antiAlias := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, anti-aliased %t", tc.name, antiAlias), func(t *testing.T) {
+				defer SetFontAntiAlias(antiAlias)()
+				dc, font := newOutlineStrikesContext(t, 60, 60, tc.size, tc.strikes...)
+				tc.transform(dc)
+				dc.DrawText("X", font, -1, 7)
+				wantPixels(t, dc, map[image.Point]color.RGBA{{10, 10}: tc.want})
+			})
+		}
 	}
 }
 

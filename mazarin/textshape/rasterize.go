@@ -53,6 +53,11 @@ func outlineBox(outline goFont.GlyphOutline) controlBox {
 // go-text Face, producing an alpha bitmap. scale is pointSize / upem.
 // Returns nil info if the glyph has no renderable outline.
 func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, []byte) {
+	return renderGlyph(face, gid, scale, true)
+}
+
+// renderGlyph is [RenderGlyph], with a mask whose edges are anti-aliased or not.
+func renderGlyph(face *goFont.Face, gid goFont.GID, scale float32, antiAlias bool) (*GlyphInfo, []byte) {
 	// Get advance width.
 	advFontUnits := face.HorizontalAdvance(gid)
 	advFixed := int32(advFontUnits * scale * 64) // fixed.Int26_6
@@ -61,6 +66,9 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 	if !ok {
 		// Space or glyph with no outline -- return info with zero dimensions.
 		return &GlyphInfo{Advance: advFixed}, nil
+	}
+	if !antiAlias {
+		outline, scale = snapOutline(outline, scale)
 	}
 
 	// Scale segments from font units to pixels and find bounding box.
@@ -119,7 +127,7 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 	// Snapping X too would distort glyph shape and inter-glyph spacing on real
 	// fonts, so leave it — revisit only with a case that shows an actual
 	// vertical seam.
-	r := vector.NewRasterizer(w, h)
+	r := newOutlineRasterizer(w, h, antiAlias)
 	offX := float32(pixMinX)
 	offY := minY
 	for _, seg := range outline.Segments {
@@ -142,8 +150,7 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 		}
 	}
 
-	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
-	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	alpha := r.draw(w, h)
 
 	// DrMinY is the integer (rounded) top edge used by the compositor to
 	// place the grid-fitted mask; DrMaxY stays consistent as DrMinY + Height.
@@ -155,7 +162,36 @@ func RenderGlyph(face *goFont.Face, gid goFont.GID, scale float32) (*GlyphInfo, 
 		DrMaxY:  int16(pixMinY + h),
 		Width:   uint16(w),
 		Height:  uint16(h),
-	}, alpha.Pix
+	}, alpha
+}
+
+// outlineRasterizer paints the mask of an outline from its segments, which are in
+// pixels of the mask, y down. Its two callers each work the points out in the call
+// itself: through a shared function arm64 rounds them differently, which changes
+// anti-aliased masks by up to 5 of 255.
+type outlineRasterizer interface {
+	MoveTo(ax, ay float32)
+	LineTo(bx, by float32)
+	QuadTo(bx, by, cx, cy float32)
+	CubeTo(bx, by, cx, cy, dx, dy float32)
+	draw(w, h int) []byte
+}
+
+// newOutlineRasterizer returns the rasterizer of a w×h mask.
+func newOutlineRasterizer(w, h int, antiAlias bool) outlineRasterizer {
+	if !antiAlias {
+		return &scanRasterizer{}
+	}
+	return coverageRasterizer{vector.NewRasterizer(w, h)}
+}
+
+// coverageRasterizer gives each pixel the part of it that the outline covers.
+type coverageRasterizer struct{ *vector.Rasterizer }
+
+func (r coverageRasterizer) draw(w, h int) []byte {
+	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
+	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	return alpha.Pix
 }
 
 // tier2Glyph holds a glyph rendered on-demand that didn't fit in
