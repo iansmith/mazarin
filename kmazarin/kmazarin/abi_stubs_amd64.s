@@ -273,27 +273,25 @@ TEXT ·YieldToReadyThread(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ	AX, CR3
 
 	// FRAME-RESTORE-BEGIN yield-to-ready
-	// Restore FS_BASE from context (per-thread TLS base).
-	FLD(R12, ThreadContext_FSBase, AX)
-	TESTQ	AX, AX
-	JZ	yield_skip_tls		// FSBase==0 → skip WRMSR AND TLS sync
-	MOVQ	AX, DX
+	// Restore FS_BASE and a kernel thread's g, as load_context_and_iretq does;
+	// see there.
+	FLD(R12, ThreadContext_FSBase, BX)
+	MOVQ	BX, AX
+	MOVQ	BX, DX
 	SHRQ	$32, DX
 	MOVL	$0xC0000100, CX		// MSR_FS_BASE
+	CMPQ	ThreadContext_CS(R12), $0x08
+	JE	yield_kernel_tls
 	WRMSR
-
-	// Sync TLS: write g to FS_BASE - 8.
-	// Skip if g==0 (thread not yet initialized): the demand page hasn't been
-	// faulted in yet, and writing nil from supervisor mode would cause a
-	// nested kernel page fault.
-	// MAZ-135: source TLS-g from ctx.TLSG (the dual-home g), not ctx.R14, so this
-	// path is faithful to the captured g like load_context_and_iretq and cannot
-	// propagate a stale g0 into the TLS home → "morestack on g0".
-	FLD(R12, ThreadContext_TLSG, DX)	// dual-home g (ctx.TLSG)
+	JMP	yield_skip_tls
+yield_kernel_tls:
+	TESTQ	BX, BX
+	JZ	yield_skip_tls
+	WRMSR
+	FLD(R12, ThreadContext_TLSG, DX)
 	TESTQ	DX, DX
-	JZ	yield_skip_tls		// g==0 → skip TLS sync (page may not be present)
-	FLD(R12, ThreadContext_FSBase, AX)	// FSBase (saved value — avoids WRMSR→RDMSR race)
-	MOVQ	DX, -8(AX)		// Write g to TLS slot
+	JZ	yield_skip_tls
+	MOVQ	DX, -8(BX)
 yield_skip_tls:
 
 	// Check for corrupted RIP

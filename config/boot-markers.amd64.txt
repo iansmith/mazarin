@@ -93,6 +93,7 @@
 [fpregs] PASS fault
 [fpregs] PASS syscall
 [fpregs] PASS all cases
+[tlstest] PASS thread-local area
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=

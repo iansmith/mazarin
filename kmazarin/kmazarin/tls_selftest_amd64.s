@@ -1,10 +1,10 @@
 #include "textflag.h"
 
-// func tlsFaultProbe(addr unsafe.Pointer, fsBase, tlsG, r14 uint64) (fsAfter, gAfter uint64)
+// func tlsFaultProbe(addr unsafe.Pointer, fsBase, tlsG, r14 uint64) (fsAfter, gAfter, faults uint64)
 //
 // It touches no stack below its arguments between the two changes of g except
 // through PUSHFQ before and POPFQ after. The fault runs on its own stack (IST1).
-TEXT ·tlsFaultProbe(SB), NOSPLIT, $0-48
+TEXT ·tlsFaultProbe(SB), NOSPLIT, $0-56
 	MOVQ	addr+0(FP), SI
 	MOVQ	fsBase+8(FP), R8
 	MOVQ	tlsG+16(FP), R9
@@ -25,7 +25,10 @@ TEXT ·tlsFaultProbe(SB), NOSPLIT, $0-48
 	MOVQ	R9, -8(R8)
 	MOVQ	R10, R14
 
+	MOVQ	·excCanaryCheckCount(SB), BX
 	MOVB	(SI), DI		// the page fault
+	SUBQ	·excCanaryCheckCount(SB), BX
+	NEGQ	BX			// BX = exceptions returned from
 
 	MOVL	$0xC0000100, CX
 	RDMSR
@@ -43,4 +46,5 @@ TEXT ·tlsFaultProbe(SB), NOSPLIT, $0-48
 	POPFQ
 	MOVQ	R13, fsAfter+32(FP)
 	MOVQ	R9, gAfter+40(FP)
+	MOVQ	BX, faults+48(FP)
 	RET

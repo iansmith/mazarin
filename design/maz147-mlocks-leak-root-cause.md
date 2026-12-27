@@ -1,5 +1,8 @@
 # MAZ-147 — root cause: `m.locks` leaked across the kernel's raw `usleep` switch on g0
 
+> **Note (2026-12-27):** MAZ-287 removed `gspUnsafeKernelResume` and `gLooksValid`, which
+> this document mentions. The interrupted g is now saved for each exception level.
+
 Status: **ROOT CAUSE FOUND + LOCALIZED (2026-06-22)**. Fix not yet applied — options below
 are an amd64/ARM64-shared design decision (consult before implementing).
 

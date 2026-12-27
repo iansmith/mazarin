@@ -59,6 +59,8 @@ type ThreadContext struct {
 	// stale), so the two homes can disagree at preempt time. Saving TLSG and
 	// restoring it independently (instead of forcing TLS-g = R14) keeps the
 	// restore faithful and avoids `morestack on g0`. MAZ-135.
+	// Only for kernel threads. A user thread's slot is user memory, which the
+	// kernel neither reads nor writes, and TLSG is not used (MAZ-287).
 	// (All asm access is via the go_asm.h symbolic offset ThreadContext_TLSG.)
 	TLSG uint64
 	// ‼ MAZ-136 NOTE — there is deliberately NO per-thread IST field here.

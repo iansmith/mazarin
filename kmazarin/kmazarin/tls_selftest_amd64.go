@@ -8,11 +8,11 @@ import (
 
 // tlsFaultProbe sets FS_BASE to fsBase, the g at fsBase-8 to tlsG and R14 to
 // r14, reads the byte at addr and returns FS_BASE and the g it finds after
-// that. The read must cause a page fault that the kernel handles. It restores
+// that, and the number of exceptions the read caused. It restores
 // everything and runs with interrupts masked.
 //
 //go:noescape
-func tlsFaultProbe(addr unsafe.Pointer, fsBase, tlsG, r14 uint64) (fsAfter, gAfter uint64)
+func tlsFaultProbe(addr unsafe.Pointer, fsBase, tlsG, r14 uint64) (fsAfter, gAfter, faults uint64)
 
 // tlsProbeBuf keeps the pages that the test faults on at one address.
 var tlsProbeBuf []byte
@@ -43,7 +43,10 @@ func runKernelTLSSelfTest() {
 		if ret := runtimeMadvise(fault, page, dontNeed); ret != 0 {
 			panic("runKernelTLSSelfTest: madvise failed")
 		}
-		fs, g := tlsFaultProbe(fault, c.fsBase, c.tlsG, c.r14)
+		fs, g, faults := tlsFaultProbe(fault, c.fsBase, c.tlsG, c.r14)
+		if faults == 0 {
+			panic("runKernelTLSSelfTest: the read caused no page fault")
+		}
 		if fs != c.fsBase || g != c.tlsG {
 			klog.Errf("[tls-selftest] FAIL: %s: FS_BASE %#x and g %#x after a page fault, want %#x and %#x\n", c.name, fs, g, c.fsBase, c.tlsG)
 			panic("runKernelTLSSelfTest: an exception changed the thread-local area")

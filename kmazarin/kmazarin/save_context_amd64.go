@@ -18,7 +18,7 @@ import (
 //	[excFrameTLSGOff]   interrupted kernel g, from FS_BASE-8 (0 for user mode)
 //	[excFrameVecOff]    currentVector       — interrupt/exception vector (DoD #2)
 //	[excFrameCanaryOff] D2 nested-clobber canary
-//	[excFrameFSBaseOff] interrupted kernel FS_BASE (0 for user mode)
+//	[excFrameFSBaseOff] interrupted FS_BASE
 //	[excFrameXMMOff]    XMM snapshot (256 B) — X0..X15 (DoD #1); lands at framePtr-256
 //
 // excFrameExtSize is 16-byte aligned (288 = 18×16). The 256→288 growth is one
@@ -30,7 +30,7 @@ const (
 	excFrameTLSGOff   = 0   // interrupted kernel g (from the lowered SP)
 	excFrameVecOff    = 8   // currentVector slot (DoD #2 SLICE 2)
 	excFrameCanaryOff = 16  // D2 canary slot
-	excFrameFSBaseOff = 24  // interrupted kernel FS_BASE
+	excFrameFSBaseOff = 24  // interrupted FS_BASE
 	excFrameXMMOff    = 32  // XMM snapshot base; = framePtr-256
 )
 
@@ -122,30 +122,14 @@ func SaveContextFromFrame(framePtr uintptr) {
 	t.Context.RFLAGS = frame[18]
 	t.Context.RSP = frame[19]
 	t.Context.SS = frame[20]
-	// For user-mode exceptions, savedExcFSBase holds the user's FS_BASE
-	// (saved by common_exception_entry before switching to kernel TLS).
-	// For kernel-mode exceptions (CS=0x08), it saved FS_BASE and the g there in
-	// this exception level's extension of the frame. Take both as they were: g
-	// can differ from R14 for a moment, and the thread sorts that out itself
-	// when it continues (MAZ-287).
-	if frame[17] == kernelCS {
-		ext := framePtr - excFrameExtSize
-		t.Context.FSBase = *(*uint64)(unsafe.Pointer(ext + excFrameFSBaseOff))
-		t.Context.TLSG = *(*uint64)(unsafe.Pointer(ext + excFrameTLSGOff))
-	} else {
-		t.Context.FSBase = savedExcFSBase
-		// MAZ-135: capture the SECOND g home — the live user TLS-g at
-		// [user-FS_BASE - 8]. Entry only switched FS_BASE + wrote the KERNEL TLS,
-		// so the USER TLS slot still holds the interrupted thread's g (= curg even
-		// when R14 is the stale g0 of systemstack's exit window). Restore this one,
-		// not frame R14. Ring-0 read of the user TLS page is safe (SMAP effectively
-		// off; the page is mapped — the thread was using g via it).
-		if savedExcFSBase != 0 {
-			t.Context.TLSG = *(*uint64)(unsafe.Pointer(uintptr(savedExcFSBase - 8)))
-		} else {
-			t.Context.TLSG = frame[13]
-		}
-	}
+	// common_exception_entry saved FS_BASE and, for kernel code, the g at
+	// FS_BASE-8 in this exception level's extension of the frame. Take both as
+	// they were: g can differ from R14 for a moment, and the thread sorts that
+	// out itself when it continues (MAZ-287). For user code TLSG is 0; the g is
+	// in user memory, where the kernel leaves it.
+	ext := framePtr - excFrameExtSize
+	t.Context.FSBase = *(*uint64)(unsafe.Pointer(ext + excFrameFSBaseOff))
+	t.Context.TLSG = *(*uint64)(unsafe.Pointer(ext + excFrameTLSGOff))
 	// Copy XMM state from THIS exception level's per-frame slot to per-thread
 	// context. MAZ-139 DoD#1: common_exception_entry no longer saves XMM to the
 	// single global xmmSaveArea (which an inner nested exception would clobber);

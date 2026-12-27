@@ -1,5 +1,13 @@
 # MAZ-143 (reopened) — systemic dual-home-g hazard in the amd64 raw context save
 
+> **Superseded by MAZ-287 (2026-12-27).** The conclusion here that the slot cannot be
+> trusted was wrong. Entry read the slot of thread 0's area (`kmazarinFSBase`-8) for
+> every kernel thread, but each thread except thread 0 has its own (`&m.tls[1]`, from
+> `clone`). Now `common_exception_entry` saves the interrupted FS_BASE and the g there
+> for each exception level, and the return and context load paths put both back
+> unchanged. `gLooksValid`, `kernelModeEffG`, `gspUnsafeKernelResume` and the `EGTLS`
+> and `GSPMM` counters are gone. The text below is kept as history.
+
 _Design doc for a working session, 2026-06-16. Status: investigation complete, fix
 NOT yet chosen. The merged fix C (PR #79) is incomplete: it guards the wrong path and
 the wrong g-home. This doc maps the full hazard and lays out fix options + open

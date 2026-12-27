@@ -9,8 +9,7 @@ import (
 	"mazzy/kmazarin/klog"
 )
 
-// Scratch state used ONLY by runContextMarshalSelfTest. ctxTestTLS[0] is the
-// synthetic user TLS-g (savedExcFSBase-8 points at it during the test).
+// Scratch state used ONLY by runContextMarshalSelfTest.
 //
 // ctxTestBacking holds the synthetic exception frame. It MUST be a package global
 // (stable address), NOT a stack-local array: the tests hold framePtr as a uintptr
@@ -22,14 +21,12 @@ import (
 // slots it reads. Sized for the largest layout (per-frame extension + 21-qword frame).
 var (
 	ctxTestThread  Thread
-	ctxTestTLS     [4]uint64
 	ctxTestBacking [excFrameExtSize/8 + 21]uint64
 )
 
 // runContextMarshalSelfTest is a NON-INVASIVE boot selftest (MAZ-135 guard). It
 // does NOT change the saver. It builds synthetic inputs with a distinct nonzero
-// sentinel per field, points the resolve-globals (savedExcFSBase TLS-g, the
-// per-exception-frame XMM slot at framePtr-256) at sentinels, swaps the current
+// sentinel per field, in the exception frame and its extension, swaps the current
 // thread to a scratch, and calls the REAL SaveContextFromFrame. It then asserts
 // every ThreadContext field is nonzero — i.e. the save actually wrote it,
 // catching the MAZ-135 omission class (a field added to the struct but missed by
@@ -42,6 +39,7 @@ var (
 // they run after IRQs are restored). Gated by kernel.toml ctx_marshal_test.
 func runContextMarshalSelfTest() {
 	frameCtx := saveFromSyntheticFrame()
+	frameCtx.TLSG = 1 // 0 for a user thread, checked in saveFromSyntheticFrame
 	assertAllFieldsWritten("SaveContextFromFrame", &frameCtx)
 
 	kernelCtx := saveFromSyntheticKernelFrame()
@@ -61,7 +59,9 @@ func runContextMarshalSelfTest() {
 
 const (
 	ctxFrameSentinel = 0x5A5A5A5A_00000010 // base for synthetic exception-frame slots
-	ctxTLSSentinel   = 0x71170000_DEADBEEF // synthetic user TLS-g
+	// The FS_BASE of a user thread, in a page that is not mapped. The kernel must
+	// not touch it.
+	ctxUserFSBaseSentinel = 0x00007123_45678040
 	// Kernel-branch sentinels. The saved g and FS_BASE must be used, not R14.
 	ctxKernelTLSGSentinel   = 0xffff8001_48008000 // planted in the per-exception-frame g slot
 	ctxKernelFSBaseSentinel = 0xffff8001_48010008 // planted in the per-exception-frame FS_BASE slot
@@ -82,46 +82,38 @@ func fillXMMSlotSentinel(framePtr uintptr) {
 }
 
 // saveFromSyntheticFrame runs the REAL SaveContextFromFrame against a user-mode
-// synthetic frame and returns the resulting ThreadContext. Verifies the dual-home
-// TLSG is read from the user TLS slot (not R14).
-//
-// MAZ-139 item 2: the production XMM source is the per-exception-frame slot at
-// framePtr-256, not the global xmmSaveArea. We mirror that here with a contiguous
-// backing buffer whose first 256 bytes are the XMM slot and whose [21]uint64 GPR
-// frame follows immediately after — so framePtr-256 lands exactly on the slot.
+// synthetic frame and returns the resulting ThreadContext. It checks that FS_BASE
+// comes from THIS exception level's extension of the frame, and that the kernel
+// does not look at the user memory it points to (MAZ-287).
 func saveFromSyntheticFrame() ThreadContext {
-	// backing layout: [256-byte XMM slot][21 × uint64 GPR/CPU frame].
-	// 256 bytes = 32 uint64, so the frame base is at index 32.
-	backing := ctxTestBacking[:32+21] // stable global buffer — see ctxTestBacking
-	frame := backing[32:]             // frame[0] == &backing[0] + 256
+	const extWords = excFrameExtSize / 8
+	backing := ctxTestBacking[:extWords+21] // stable global buffer — see ctxTestBacking
+	frame := backing[extWords:]             // frame[0] == &backing[0] + excFrameExtSize
 	for i := range frame {
 		frame[i] = ctxFrameSentinel + uint64(i)
 	}
-	frame[17] = userCS // CS → user branch (the dual-home TLS-read path)
+	frame[17] = userCS
 
 	framePtr := uintptr(unsafe.Pointer(&frame[0]))
-	fillXMMSlotSentinel(framePtr) // XMM slot at framePtr-256 == &backing[0]
+	*(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameTLSGOff)) = 0 // as entry leaves it for user code
+	*(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameFSBaseOff)) = ctxUserFSBaseSentinel
+	fillXMMSlotSentinel(framePtr)
 
 	daif := SaveAndDisableIRQs()
 	oldThread := GetCurrentThread()
-	oldFSBase := savedExcFSBase
-
-	ctxTestTLS[0] = ctxTLSSentinel
-	savedExcFSBase = uint64(uintptr(unsafe.Pointer(&ctxTestTLS[1]))) // base-8 == &ctxTestTLS[0]
 
 	ctxTestThread.Context = ThreadContext{} // zero ⇒ "unwritten stays zero"
 	SetCurrentThreadGlobal(&ctxTestThread)
 	SaveContextFromFrame(framePtr)
 	SetCurrentThreadGlobal(oldThread)
 
-	savedExcFSBase = oldFSBase
 	ctx := ctxTestThread.Context
 	RestoreIRQs(daif)
 
-	if ctx.TLSG != uint64(ctxTLSSentinel) {
-		klog.Errf("[ctx-selftest] FAIL: SaveContextFromFrame TLSG=%#x, want user TLS sentinel %#x (dual-home not read from TLS)\n",
-			ctx.TLSG, uint64(ctxTLSSentinel))
-		panic("runContextMarshalSelfTest: TLSG not sourced from the user TLS slot")
+	if ctx.FSBase != ctxUserFSBaseSentinel || ctx.TLSG != 0 {
+		klog.Errf("[ctx-selftest] FAIL: SaveContextFromFrame of user code: FSBase=%#x TLSG=%#x, want %#x and 0\n",
+			ctx.FSBase, ctx.TLSG, uint64(ctxUserFSBaseSentinel))
+		panic("runContextMarshalSelfTest: user FS_BASE not sourced from the per-exception-frame slot")
 	}
 	if ctx.RIP != frame[16] || ctx.RSP != frame[19] || ctx.CS != userCS {
 		klog.Errf("[ctx-selftest] FAIL: SaveContextFromFrame frame mapping wrong (RIP/RSP/CS)\n")

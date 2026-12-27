@@ -82,11 +82,6 @@ var kmazarinG0Addr uint64
 // pointing to a demand-paged TLS page causes a nested #PF → #DF → triple fault.
 var kmazarinFSBase uint64
 
-// savedExcFSBase holds the FS_BASE value saved at exception entry (x86_64 only).
-// Used by exception_return to restore the original FS_BASE after handling.
-// Safe as a global because interrupts are disabled during exception handling.
-var savedExcFSBase uint64
-
 // topHalfTimeUpdateHook is called from ProcessDeadlinesTopHalf via function
 // pointer (indirect call) so the nosplit checker doesn't trace the
 // TopHalfTickTimeUpdate → dirtyPropagate chain against ExceptionVectorTable's
