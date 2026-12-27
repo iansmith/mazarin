@@ -2311,8 +2311,12 @@ el0_copy_context_to_frame:
 	B	el0_return
 
 el0_no_switch:
-	// No context switch, normal return
-	B	el0_return
+	// No context switch. A signal for this thread goes in now.
+	MOVD	RSP, R0            // R0 = framePtr
+	GO_CALL_1_1(·SignalAtSyscallExit, R0)
+	CBZ	R0, el0_return
+	MOVD	R0, R21            // R21 = the thread's own ThreadContext
+	B	el0_copy_context_to_frame
 
 el0_check_data_abort:
 	// Check if this is Instruction Abort from lower EL (EC = 0x20)

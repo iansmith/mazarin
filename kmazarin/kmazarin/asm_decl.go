@@ -71,6 +71,11 @@ func HandleUserPageFaultAsm(faultAddr, isPermFault uint64) uint64
 //go:nosplit
 func GetSyscallSwitchTarget() int64
 
+// SignalAtSyscallExit is signalAtSyscallExit for the assembly.
+//
+//go:nosplit
+func SignalAtSyscallExit(framePtr uint64) uint64
+
 // DoContextSwitch saves current context from frame, returns new context to load.
 // framePtr = exception frame pointer
 // targetIdx is the target ThreadContext pointer, not an index: the assembly

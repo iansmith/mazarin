@@ -208,7 +208,8 @@ func signalStackHolds(thread *Thread, bottom uint64) bool {
 //
 // PRECONDITION: thread.PendingSignals != 0
 // PRECONDITION: thread.InSignalHandler == 0
-// PRECONDITION: scheduler lock held, IRQs disabled
+// PRECONDITION: IRQs disabled, thread.Context complete. Not every caller holds
+// the scheduler lock.
 //
 //go:nosplit
 func DeliverPendingSignal(thread *Thread) {
@@ -217,26 +218,26 @@ func DeliverPendingSignal(thread *Thread) {
 		return
 	}
 
-	// Find lowest-numbered pending signal (highest priority)
+	// Take the lowest-numbered pending signal that has a handler. The ones
+	// without a handler before it are dropped.
 	var signum int
+	var action SignalAction
 	for i := 0; i < 64; i++ {
-		if pending&(1<<uint(i)) != 0 {
-			signum = i + 1 // Signals are 1-based
+		if pending&(1<<uint(i)) == 0 {
+			continue
+		}
+		// Clear this signal from pending (before delivery)
+		atomicAndUint64(&thread.PendingSignals, ^(uint64(1) << uint(i)))
+		// Look up action from the TARGET thread's shepherd, not the current thread
+		action = GetSignalActionForThread(thread, i+1) // signals are 1-based
+		if action.Handler != 0 && action.Handler != _SIG_IGN {
+			signum = i + 1
 			break
 		}
 	}
-
-	// Look up action from the TARGET thread's shepherd, not the current thread
-	action := GetSignalActionForThread(thread, signum)
-
-	if action.Handler == 0 || action.Handler == _SIG_IGN {
-		// No handler — clear the signal and return
-		atomicAndUint64(&thread.PendingSignals, ^(uint64(1) << uint(signum-1)))
+	if signum == 0 {
 		return
 	}
-
-	// Clear this signal from pending (before delivery)
-	atomicAndUint64(&thread.PendingSignals, ^(uint64(1) << uint(signum-1)))
 
 	// Build the signal frame on the thread's signal stack
 	// and modify the ThreadContext to enter sigtramp.

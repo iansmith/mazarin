@@ -22,7 +22,7 @@
 //	    parent reads it back over the pipe proves the in-child intent took
 //	    effect (DoD item 2).
 //	forkexecchild --quit
-//	    send itself SIGQUIT until the Go runtime's handler has ended the
+//	    send itself SIGQUIT and wait for the Go runtime's handler to end the
 //	    process: the handler calls exit(2) and never returns, so the thread
 //	    dies inside a signal handler (MAZ-228). Exit 68 when the handler has
 //	    not run after quitLimit.
@@ -48,9 +48,8 @@ import (
 	"time"
 )
 
-// quitLimit is how long --quit waits for its signal. The kernel delivers one
-// only at some of its thread switches, which can take seconds on a busy
-// machine, so the signal is sent over and over with a short sleep between.
+// quitLimit is how long --quit waits for its signal. kill picks a thread of the
+// process, and that one gets the signal when it next runs.
 const quitLimit = 60 * time.Second
 
 func main() {
@@ -108,11 +107,10 @@ func main() {
 		os.Exit(runSignalCase(args[2]))
 	}
 	if args[1] == "--quit" {
-		for start := time.Now(); time.Since(start) < quitLimit; time.Sleep(time.Millisecond) {
-			if err := syscall.Kill(syscall.Getpid(), syscall.SIGQUIT); err != nil {
-				os.Exit(69)
-			}
+		if err := syscall.Kill(syscall.Getpid(), syscall.SIGQUIT); err != nil {
+			os.Exit(69)
 		}
+		time.Sleep(quitLimit)
 		os.Exit(68)
 	}
 

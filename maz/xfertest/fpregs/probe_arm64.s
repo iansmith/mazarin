@@ -179,9 +179,11 @@ TEXT ·sigClobber(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD	$0x1F, R3	// FPSR: every cumulative exception flag
 	MSR	R3, FPSR
 	MOVD	$·sigCount(SB), R3
-	MOVD	(R3), R4
+sig_count:			// atomically: two workers' handlers can overlap
+	LDAXR	(R3), R4
 	ADD	$1, R4
-	MOVD	R4, (R3)
+	STLXR	R4, (R3), R5
+	CBNZ	R5, sig_count
 	RET
 
 // func sigClobberAddr() uintptr
