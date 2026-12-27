@@ -326,6 +326,41 @@ func trimmed(rows []string) []string {
 	return out
 }
 
+// TestAliasedMaskOfScaledText: Skia takes the scale into the size of the font
+// before anything is rounded, for every matrix (computeMatrices with kVertical,
+// src/core/SkScalerContext.cpp:1060-1065 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b). So text scaled up has the masks of a
+// larger font.
+func TestAliasedMaskOfScaledText(t *testing.T) {
+	defer SetFontAntiAlias(false)()
+	face := loadTestFace(t, testFontLatin).fonts[0].face
+	mask := func(size int32, m Matrix, ch rune) *transformedGlyph {
+		of := &openedFont{face: face, size: size}
+		gid, _ := face.NominalGlyph(ch)
+		pixelsPerEm, gm := of.glyphRaster(m)
+		return new(HarfBuzzTextLayout).transformedGlyph(of, pixelsPerEm, uint32(gid), gm)
+	}
+	for _, tc := range []struct {
+		name string
+		m    Matrix
+	}{
+		{"mirrored", Matrix{XX: -1, YY: 1}},
+		{"a quarter turn", Matrix{YX: 1, XY: -1}},
+		{"twice as wide", Matrix{XX: 2, YY: 1}},
+		{"rotated", Matrix{XX: 0.75, YX: 0.5, XY: -0.5, YY: 0.75}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scaled := Matrix{XX: 8 * tc.m.XX, YX: 8 * tc.m.YX, XY: 8 * tc.m.XY, YY: 8 * tc.m.YY}
+			for _, ch := range "agO" {
+				got, want := mask(16, scaled, ch), mask(128, tc.m, ch)
+				if got.info != want.info || !bytes.Equal(got.alpha, want.alpha) {
+					t.Errorf("%c: 16px scaled by 8 is not as 128px: %+v, want %+v", ch, got.info, want.info)
+				}
+			}
+		})
+	}
+}
+
 // TestSnapOutline: points go to 1/64 pixel, and a point halfway between two
 // control points goes halfway between the rounded ones, at the start of a
 // contour too.
