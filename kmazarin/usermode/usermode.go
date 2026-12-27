@@ -2,8 +2,8 @@
 // the kernel loads for it, and in its signal stack. A program can write
 // anything into its signal frame, and rt_sigreturn loads the frame (MAZ-231).
 //
-// It has no build tags and imports nothing, so that both architectures are
-// tested on the host.
+// It imports nothing, and all but one constant is the same on both
+// architectures, so that both are tested on the host.
 package usermode
 
 // End is the end of user memory, as Linux on x86_64 has it (TASK_SIZE_MAX).
@@ -13,8 +13,13 @@ const End = 1<<47 - 4096
 // Range says whether the size bytes from addr are all in user memory.
 //
 //go:nosplit
-func Range(addr, size uint64) bool {
-	return addr < End && size <= End-addr
+func Range(addr, size uint64) bool { return rangeWithout(addr, size, kernelLo, kernelHi) }
+
+// rangeWithout is Range for a kernel that has [lo, hi) of the user addresses.
+//
+//go:nosplit
+func rangeWithout(addr, size, lo, hi uint64) bool {
+	return addr < End && size <= End-addr && (addr+size <= lo || addr >= hi)
 }
 
 // minPC is the lowest address a program can have memory at.

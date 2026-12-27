@@ -3,6 +3,7 @@ package main
 import (
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"mazzy/maz/internal/sigprobe"
@@ -61,7 +62,7 @@ func sigBadPointers() string {
 	if e := action(0, uintptr(unsafe.Pointer(&before))); e != 0 {
 		return "sigaction query: " + e.Error()
 	}
-	for _, bad := range [...]uintptr{8, sigNoMemory, 1 << 50, kernelAddr} {
+	for _, bad := range [...]uintptr{8, sigNoMemory, 1 << 50, kernelAddr, sigKernelImage} {
 		if e := action(bad, 0); e != syscall.EFAULT {
 			return "sigaction from 0x" + sys.Hex64(uint64(bad)) + " returned " + sys.Itoa(int64(e))
 		}
@@ -81,7 +82,7 @@ func sigBadPointers() string {
 		_, _, e := syscall.RawSyscall(syscall.SYS_SIGALTSTACK, ss, old, 0)
 		return e
 	}
-	for _, bad := range [...]uintptr{8, sigNoMemory, 1 << 50, kernelAddr} {
+	for _, bad := range [...]uintptr{8, sigNoMemory, 1 << 50, kernelAddr, sigKernelImage} {
 		if e := stack(bad, 0); e != syscall.EFAULT {
 			return "sigaltstack from 0x" + sys.Hex64(uint64(bad)) + " returned " + sys.Itoa(int64(e))
 		}
@@ -96,6 +97,7 @@ func sigBadPointers() string {
 		{sigprobe.Stack{SP: page, Size: 0}, syscall.ENOMEM},
 		{sigprobe.Stack{SP: page, Size: 1024}, syscall.ENOMEM},
 		{sigprobe.Stack{SP: kernelAddr, Size: 32768}, syscall.EFAULT},
+		{sigprobe.Stack{SP: sigKernelImage &^ 0xFFF, Size: 32768}, syscall.EFAULT},
 		{sigprobe.Stack{SP: page, Size: ^uintptr(0) - 4096}, syscall.EFAULT},
 		{sigprobe.Stack{SP: page, Size: 32768, Flags: 64}, syscall.EINVAL},
 	} {
@@ -110,10 +112,27 @@ func sigBadPointers() string {
 	return ""
 }
 
-// sigTkill: tkill looks at its arguments. It used to return 0 for anything.
+// sigTkill: tkill sends its signal. It used to do nothing and return 0.
 func sigTkill() string {
 	if _, _, e := syscall.RawSyscall(syscall.SYS_TKILL, 32000, uintptr(syscall.SIGURG), 0); e != syscall.ESRCH {
 		return "a thread that does not exist: " + sys.Itoa(int64(e))
+	}
+	old, e := sigprobe.Install(syscall.SIGUSR1, 0)
+	if e != 0 {
+		return "sigaction: " + e.Error()
+	}
+	defer sigprobe.Restore(syscall.SIGUSR1, &old)
+	sigprobe.Skip, sigprobe.Runs = 0, 0 // go on where the signal came
+	if _, _, e := syscall.RawSyscall(syscall.SYS_TKILL, uintptr(syscall.Gettid()), uintptr(syscall.SIGUSR1), 0); e != 0 {
+		return "this thread: " + e.Error()
+	}
+	// The scheduler delivers it when it switches to this thread again.
+	for start := time.Now(); sigprobe.Runs == 0; {
+		if time.Since(start) > 30*time.Second {
+			return "no signal after 30 s"
+		}
+		ts := syscall.Timespec{Nsec: int64(time.Millisecond)}
+		syscall.RawSyscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0)
 	}
 	return ""
 }

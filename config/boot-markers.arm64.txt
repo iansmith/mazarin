@@ -90,6 +90,7 @@
 [sigtest] PASS tkill
 [sigtest] PASS si_code
 [sigtest] PASS privileged flags
+[sigtest] PASS clone with a bad stack
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=

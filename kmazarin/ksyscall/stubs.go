@@ -6,6 +6,7 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/ktime"
 	"mazzy/kmazarin/proc"
+	"mazzy/kmazarin/usermode"
 	"mazzy/shared/constants"
 	"sync/atomic"
 	_ "unsafe" // for go:linkname
@@ -42,12 +43,9 @@ func isValidUserAddr(addr uint64) bool {
 		return true // Kernel context - any non-NULL address is valid
 	}
 
-	// For userspace (shepherd) threads, reject kernel addresses
-	// Kernel addresses have the upper 16 bits set (TTBR1 space)
-	if (addr & 0xFFFF000000000000) != 0 {
-		return false
-	}
-	return true
+	// For userspace (shepherd) threads, reject kernel addresses. On x86_64
+	// some of them are low (see usermode.Range).
+	return usermode.Range(addr, 1)
 }
 
 // ============================================================================

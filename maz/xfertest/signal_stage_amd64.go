@@ -9,6 +9,10 @@ import (
 	"mazzy/mazarin/sys"
 )
 
+// sigKernelImage is in the kernel's code and data, which have low addresses on
+// x86_64 and are in every program's page table.
+const sigKernelImage = 0x45A95000
+
 func sigArchCases() bool {
 	ok := sigCase("thread-local area set in a handler", sigTLSInHandler)
 	return sigCase("clone with a bad thread-local area", sigCloneBadTLS) && ok

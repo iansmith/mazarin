@@ -4,6 +4,8 @@ package ksyscall
 
 import (
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/proc"
+	"mazzy/kmazarin/usermode"
 	"mazzy/shared/linuxabi"
 )
 
@@ -62,7 +64,11 @@ func SyscallClone(flags, stack, ptid, tls, ctid, _ uint64) int64 {
 	}
 
 	// THREAD-flavor clone (CLONE_THREAD set) — regular thread spawn.
-	// The safe accessors handle both kernel and user addresses.
+	// The accessors read kernel addresses too, so a program's stack is checked:
+	// gp would come back to it in the child's X28.
+	if proc.CurrentShepherd() != nil && !usermode.Range(stack-24, 24) {
+		return -14 // EFAULT
+	}
 	mp, ok1 := kmem.ReadUserUint64(uintptr(stack - 8))
 	gp, ok2 := kmem.ReadUserUint64(uintptr(stack - 16))
 	fn, ok3 := kmem.ReadUserUint64(uintptr(stack - 24))

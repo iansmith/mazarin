@@ -24,6 +24,30 @@ func TestRange(t *testing.T) {
 	}
 }
 
+func TestRangeWithoutKernel(t *testing.T) {
+	const lo, hi = 0x40000000, 0x80000000
+	for _, c := range []struct {
+		addr, size uint64
+		want       bool
+	}{
+		{lo - 8, 8, true},
+		{lo - 8, 9, false},
+		{lo, 8, false},
+		{0x45A95000, 32, false},
+		{hi - 1, 1, false},
+		{hi, 8, true},
+		{0x10000, hi, false}, // all of it is inside
+		{End, 1, false},
+	} {
+		if got := rangeWithout(c.addr, c.size, lo, hi); got != c.want {
+			t.Errorf("rangeWithout(%#x, %#x) = %v", c.addr, c.size, got)
+		}
+	}
+	if !rangeWithout(0, 8, 0, 0) || !rangeWithout(0x45A95000, 8, 0, 0) {
+		t.Error("an empty kernel range refuses addresses")
+	}
+}
+
 func TestPC(t *testing.T) {
 	for pc, want := range map[uint64]bool{
 		0: false, 0xFFFF: false, 0x10000: true, End - 1: true, End: false,
