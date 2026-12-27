@@ -20,6 +20,7 @@ func SyscallShepherdInfo(bufPtr, maxEntries, _, _, _, _ uint64) int64 {
 
 	entrySize := int(unsafe.Sizeof(hid.ShepherdInfoEntry{}))
 	written := 0
+	fault := false
 
 	proc.Shepherds.ForEach(func(p *proc.Shepherd) bool {
 		if written >= int(maxEntries) {
@@ -56,8 +57,9 @@ func SyscallShepherdInfo(bufPtr, maxEntries, _, _, _, _ uint64) int64 {
 		src := unsafe.Slice((*byte)(unsafe.Pointer(&entry)), entrySize)
 		if !kmem.CopyToUser(destVA, src) {
 			// Demand-fault and retry
-			if kmem.HandleUserPageFault(destVA, 0) {
-				kmem.CopyToUser(destVA, src)
+			if !kmem.HandleUserPageFault(destVA, 0) || !kmem.CopyToUser(destVA, src) {
+				fault = true
+				return false
 			}
 		}
 
@@ -65,6 +67,9 @@ func SyscallShepherdInfo(bufPtr, maxEntries, _, _, _, _ uint64) int64 {
 		return true
 	})
 
+	if fault {
+		return -14 // EFAULT
+	}
 	return int64(written)
 }
 
