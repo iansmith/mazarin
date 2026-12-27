@@ -55,7 +55,7 @@ import (
 // syscall ENTRY is not an asm-chokepoint resume of g0, so the borrow correctly
 // observes the zeroed count without touching the slot.
 //
-// SMP: single global slot, CPU-0/m0-scoped (matches the MAZ-143 amd64 CPU-0 scope →
+// SMP: single global slot, CPU-0/m0-scoped (see
 // MAZ-142 for full SMP). Save runs under schedulerLock+IRQs-off; the asm restore
 // runs IRQ-off before the return — no concurrent access on a single CPU.
 

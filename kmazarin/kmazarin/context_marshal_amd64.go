@@ -52,9 +52,6 @@ func runContextMarshalSelfTest() {
 	klog.Criticalf("[CTX]", "[ctx-selftest] OK — amd64 SaveContextFromFrame populates all %d ThreadContext fields; dual-home TLSG + per-frame vector verified\n",
 		reflect.TypeFor[ThreadContext]().NumField())
 
-	// MAZ-143: deterministic RED/GREEN for the (g,SP) guard — shares
-	// this gated, quiescent, thread-0-only boot point and the scratch globals.
-	runGSPGuardSelfTest()
 	// MAZ-147 Option B: deterministic RED→GREEN for the m.locks checkpoint — the
 	// save hides g0's m.locks from a foreign m0 reader (RED without the fix) and
 	// stashes the count+addr for the asm resume re-arm. Same gated, quiescent,
@@ -65,10 +62,10 @@ func runContextMarshalSelfTest() {
 const (
 	ctxFrameSentinel = 0x5A5A5A5A_00000010 // base for synthetic exception-frame slots
 	ctxTLSSentinel   = 0x71170000_DEADBEEF // synthetic user TLS-g
-	// Kernel-branch sentinels (both gLooksValid: nonzero, low-canonical). The
-	// per-frame slot value must WIN; the frame R14 fallback must NOT be chosen.
-	ctxKernelTLSGSentinel = 0x00005555_55555000 // planted in the per-exception-frame TLSG slot
-	ctxKernelR14Sentinel  = 0x00006666_66666000 // frame[13] = R14 dual-home fallback (must lose)
+	// Kernel-branch sentinels. The saved g and FS_BASE must be used, not R14.
+	ctxKernelTLSGSentinel   = 0xffff8001_48008000 // planted in the per-exception-frame g slot
+	ctxKernelFSBaseSentinel = 0xffff8001_48010008 // planted in the per-exception-frame FS_BASE slot
+	ctxKernelR14Sentinel    = 0x00006666_66666000 // frame[13]
 	// Unique value that is never a real vector number (vectors are 0..255), so the
 	// pre-fix read of the small global currentVector can never coincidentally match.
 	ctxVectorSentinel = 0x00C0FFEE_0000002A // planted in the per-exception-frame vector slot
@@ -135,40 +132,27 @@ func saveFromSyntheticFrame() ThreadContext {
 
 // saveFromSyntheticKernelFrame runs the REAL SaveContextFromFrame against a
 // KERNEL-mode synthetic frame (CS = kernelCS) and returns the resulting
-// ThreadContext. It verifies the dual-home kernel TLS-g is sourced from THIS
-// exception level's PER-FRAME slot (framePtr - excFrameExtSize + excFrameTLSGOff),
-// not from the frame R14 fallback and not from a shared global.
-//
-// MAZ-139 DoD #2: savedExcKernelTLSG used to live in a single global that a
-// nested exception's common_exception_entry overwrote between an outer entry's
-// capture and the outer's SaveContextFromFrame consume — silently reintroducing
-// the MAZ-135 "morestack on g0" wrong-dual-home-g bug. The fix captures it into
-// the per-exception-frame extension. Asserting the kernel TLSG is read from the
-// per-frame slot IS the clobber-resistance property: a per-frame slot is private
-// to its nesting level, so nested entries write their own and cannot collide.
-//
-//   - RED  (pre-fix): SaveContextFromFrame reads the shared global → ctx.TLSG is
-//     whatever the last entry captured (a real g, or the R14 fallback) — never
-//     the per-frame sentinel → the assertion below fails.
-//   - GREEN (post-fix): reads the per-frame slot → ctx.TLSG == the sentinel.
+// ThreadContext. It checks that g and FS_BASE come from THIS exception level's
+// extension of the frame: not from a global, which a nested exception would
+// overwrite (MAZ-139), and not from R14, which can differ from g (MAZ-287).
 func saveFromSyntheticKernelFrame() ThreadContext {
 	// backing layout: [excFrameExtSize-byte per-level extension][21 × uint64 GPR/CPU frame].
 	// excFrameExtSize bytes = excFrameExtSize/8 uint64, so the frame base is at that index.
-	// Within the extension: the TLSG slot is at framePtr-excFrameExtSize+excFrameTLSGOff
-	// (= backing[0]); the XMM snapshot is at framePtr-256 (excFrameXMMOff within the ext).
+	// Within the extension: the g slot is at framePtr-excFrameExtSize+excFrameTLSGOff
+	// (= backing[0]), FS_BASE at excFrameFSBaseOff; the XMM snapshot is at framePtr-256 (excFrameXMMOff within the ext).
 	const extWords = excFrameExtSize / 8
 	backing := ctxTestBacking[:extWords+21] // stable global buffer — see ctxTestBacking
 	frame := backing[extWords:]             // frame[0] == &backing[0] + excFrameExtSize
 	for i := range frame {
 		frame[i] = ctxFrameSentinel + uint64(i)
 	}
-	frame[13] = ctxKernelR14Sentinel // R14 — the dual-home fallback; must NOT be chosen
+	frame[13] = ctxKernelR14Sentinel // R14, must not be used for g
 	frame[17] = kernelCS             // CS → kernel branch (the per-frame TLS-g read path)
 
 	framePtr := uintptr(unsafe.Pointer(&frame[0]))
-	// Plant the per-level kernel TLS-g exactly where the fixed SaveContextFromFrame
-	// reads it. The buggy code ignores this slot and reads the global instead.
+	// Plant g and FS_BASE where common_exception_entry saves them.
 	*(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameTLSGOff)) = ctxKernelTLSGSentinel
+	*(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameFSBaseOff)) = ctxKernelFSBaseSentinel
 	fillXMMSlotSentinel(framePtr)
 
 	daif := SaveAndDisableIRQs()
@@ -183,11 +167,11 @@ func saveFromSyntheticKernelFrame() ThreadContext {
 	RestoreIRQs(daif)
 
 	if ctx.TLSG != uint64(ctxKernelTLSGSentinel) {
-		klog.Errf("[ctx-selftest] FAIL: kernel-branch SaveContextFromFrame TLSG=%#x, want per-frame slot sentinel %#x (savedExcKernelTLSG not read from the per-exception-frame slot — single-global nested-clobber risk, MAZ-139 DoD#2)\n",
+		klog.Errf("[ctx-selftest] FAIL: kernel-branch SaveContextFromFrame TLSG=%#x, want per-frame slot sentinel %#x\n",
 			ctx.TLSG, uint64(ctxKernelTLSGSentinel))
 		panic("runContextMarshalSelfTest: kernel TLSG not sourced from the per-exception-frame slot")
 	}
-	if ctx.CS != kernelCS || ctx.FSBase != kmazarinFSBase {
+	if ctx.CS != kernelCS || ctx.FSBase != ctxKernelFSBaseSentinel {
 		klog.Errf("[ctx-selftest] FAIL: kernel-branch SaveContextFromFrame frame mapping wrong (CS/FSBase)\n")
 		panic("runContextMarshalSelfTest: kernel-branch frame mapping incorrect")
 	}

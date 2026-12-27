@@ -515,48 +515,38 @@ rsp0_rotate_done:
 	MOVQ	128(BP), AX	// interrupted RIP from the exception frame
 	MOVQ	AX, ·interruptedRIP(SB)
 
-	// MAZ-135/MAZ-136/MAZ-139 DoD#2: capture the interrupted thread's live kernel
-	// TLS-g BEFORE any handler overwrites [kmazarinFSBase-8] with the handler g0.
-	// For a kernel-mode exception this is the interrupted code's TLS g, which in
-	// the systemstack exit window is the goroutine while frame R14 is the stale
-	// g0. The kernel-mode branch of SaveContextFromFrame uses this slot only when
-	// gLooksValid accepts it (which passes g0 but not a heap goroutine g), and
-	// frame R14 otherwise. We stash it into THIS level's per-frame extension slot
-	// (const_excFrameTLSGOff(SP); SP is still the lowered extension here), so a
-	// nested exception cannot overwrite it. (User-mode exceptions also
-	// write this slot with an irrelevant value — unused; the user branch reads
-	// [savedExcFSBase-8]. Ring-0 read of mapped kernel memory.)
-	// Guard the zero-base window: during early Go runtime init (before
-	// kmazarin's init() sets kmazarinFSBase) the base is 0, so [base-8] would
-	// dereference 0xFFFFFFFFFFFFFFF8 and fault INSIDE the entry path — a nested
-	// fault before any later guard runs. Store 0 instead; gLooksValid(0) is
-	// false, so SaveContextFromFrame falls back to frame R14. Mirrors the same
-	// kmazarinFSBase==0 guard at handle_page_fault (pf_skip_fsbase_setup).
-	MOVQ	·kmazarinFSBase(SB), AX
-	TESTQ	AX, AX
-	JZ	skip_tlsg_capture
-	MOVQ	-8(AX), AX
-	MOVQ	AX, const_excFrameTLSGOff(SP)	// THIS level's per-frame kernel TLS-g slot (was a global)
-	JMP	tlsg_capture_done
-skip_tlsg_capture:
+	// Save the interrupted FS_BASE before any handler sets it to the kernel's.
+	//
+	// Kernel mode (CS=0x08): save FS_BASE and the g at FS_BASE-8 into THIS
+	// level's extension of the frame, where a nested exception cannot reach
+	// them. exception_return and SaveContextFromFrame give both back unchanged.
+	// Do not take g from thread 0's area (kmazarinFSBase): every other kernel
+	// thread has an area of its own, in m.tls. Do not take it from R14 either:
+	// morestack and systemstack change the two one after the other (MAZ-287).
+	//
+	// User mode: save FS_BASE into savedExcFSBase. A kernel-mode exception must
+	// leave that alone, because it still belongs to the outermost one.
+	//
+	// FS_BASE 0 in the extension means that there is nothing to give back: user
+	// mode, or the runtime has not set FS_BASE yet (settls). Do not test
+	// kmazarinFSBase for that. It is still 0 when the first clone enters.
+	MOVQ	$0, const_excFrameFSBaseOff(SP)
 	MOVQ	$0, const_excFrameTLSGOff(SP)
-tlsg_capture_done:
-
-	// Save FS_BASE — but ONLY when exception came from userspace (CS=0x1B).
-	// Nested kernel exceptions (CS=0x08) must NOT overwrite savedExcFSBase,
-	// because it already holds the user FS_BASE from the outermost exception.
-	// Without this guard, a page fault during syscall processing overwrites
-	// savedExcFSBase with the kernel FS_BASE, and the outer exception_return
-	// restores the kernel value to userspace — causing load_g to read from
-	// kmazarin memory (the REPEAT fault at 0x439D1500).
-	CMPQ	136(BP), $0x08		// CS from exception frame
-	JE	exc_entry_skip_fsbase	// Kernel mode: leave savedExcFSBase alone
 	MOVL	$0xC0000100, CX		// MSR_FS_BASE
 	RDMSR				// EAX=low32, EDX=high32
 	SHLQ	$32, DX
 	ORQ	DX, AX
+	CMPQ	136(BP), $0x08		// CS from exception frame
+	JE	exc_entry_fsbase_kernel
 	MOVQ	AX, ·savedExcFSBase(SB)
-exc_entry_skip_fsbase:
+	JMP	exc_entry_fsbase_done
+exc_entry_fsbase_kernel:
+	TESTQ	AX, AX
+	JZ	exc_entry_fsbase_done
+	MOVQ	AX, const_excFrameFSBaseOff(SP)
+	MOVQ	-8(AX), AX
+	MOVQ	AX, const_excFrameTLSGOff(SP)
+exc_entry_fsbase_done:
 
 	// Read the vector number from the global set by the ISR stub, and (MAZ-139
 	// DoD#2) stash it into THIS level's per-frame slot. This dispatch read is the
@@ -707,6 +697,8 @@ syscall_skip_g_setup:
 	MOVL	$0, ·svcDepth(SB)		// Clear before context switch
 	JMP	load_context_and_iretq
 no_sigreturn:
+	CMPQ	136(BP), $0x08		// CS from exception frame
+	JE	syscall_fsbase_unchanged	// kernel thread: savedExcFSBase is not its own
 	// If a syscall changed FS_BASE (e.g., arch_prctl ARCH_SET_FS),
 	// update savedExcFSBase so exception_return preserves the new value.
 	// If FS_BASE is still the kernel value (unchanged), keep the original
@@ -1880,12 +1872,10 @@ eret_rsp0_done:
 	//   Do NOT write to [FS_BASE - 8] — user TLS page may be demand-paged.
 	//   R14 (g register) is restored from the GPR frame by the POPs below.
 	//
-	// Kernel return (CS=0x08): Skip WRMSR — FS_BASE is already the kernel value
-	//   (set by the handler's entry code). Sync g to kernel TLS using kmazarinFSBase.
-	//   This is critical for nested exceptions: savedExcFSBase holds the USER value
-	//   from the outermost exception, NOT the kernel value we need for the WRMSR.
+	// Kernel return (CS=0x08): put back the FS_BASE and the g that
+	//   common_exception_entry saved for this level.
 	CMPQ	136(BP), $0x08		// CS from exception frame (BP = anchored GPR frame base)
-	JE	eret_kernel_tls		// Kernel mode — skip WRMSR, just sync g
+	JE	eret_kernel_tls
 
 	// User mode return: restore user FS_BASE
 	MOVQ	·savedExcFSBase(SB), AX
@@ -1896,65 +1886,16 @@ eret_rsp0_done:
 	JMP	eret_skip_tls_write	// Don't write g to user TLS (may fault)
 
 eret_kernel_tls:
-	// Kernel mode return: FS_BASE is already kernel value, sync g to kernel TLS.
-	// Guard: if kmazarinFSBase is 0 (early init), skip TLS write. This guard ALSO covers the
-	// kmazarinG0Addr==0 early window below: InitKernel sets kmazarinG0Addr BEFORE kmazarinFSBase
-	// (threads.go), so g0Addr==0 implies FSBase==0 and we skip here — the effG rule below never
-	// runs with g0==0 (which would otherwise silently degrade to a raw frame-R14 write).
-	MOVQ	·kmazarinFSBase(SB), AX
-	TESTQ	AX, AX
-	JZ	eret_skip_tls_write
-	// MAZ-143 §12.4 FIX (refined §9b rule): restore kernel TLS-g from the EFFECTIVE g — the
-	// NON-g0 home — NOT blindly the per-frame slot. amd64 keeps g in two homes (R14 + TLS
-	// slot); at an exception they can disagree, with exactly one == g0 in a transition window:
-	//   • morestack/systemstack ENTRY (asm_amd64.s:678 sets TLS-g=g0 BEFORE R14): slot==g0,
-	//     R14==curg → real g is R14. (Writing the slot=g0 here was the deterministic early-boot
-	//     `morestack on g0` regression of the naive "always slot" version.)
-	//   • systemstack EXIT (restores TLS-g=curg, leaves R14 stale g0) — AND the mcall/
-	//     systemstack-entry sub-window that sets R14=g0 FIRST (asm_amd64.s:489): both give
-	//     R14==g0, slot==curg → real g is the slot. (Exit is the silent late bug; the entry
-	//     sub-window is benign — the runtime re-sets TLS-g=g0 itself on resume — but lands here too.)
-	// Rule: effG := frame R14 by default (correct for ENTRY / normal / clone); switch to the
-	// slot ONLY when R14 is the stale g0 AND the slot is a plausible non-g0 g (the EXIT window).
-	// R14-FIRST: this no-preempt path has no SaveContextFromFrame-written Context.TLSG to lean on,
-	// so it derives effG live. NOTE this is deliberately NOT SaveContextFromFrame's slot-first
-	// gLooksValid?slot:R14 — that rule would pick R14=g0 in the EXIT window (gLooksValid rejects
-	// the high-VA curg), i.e. the original bug. DX=effG, CX=g0, BX=slot (all POPed below). SP is
-	// still the lowered extension here (D2 canary below reads excFrameCanaryOff(SP)).
-	MOVQ	104(BP), DX			// effG := frame R14 (correct for ENTRY / normal / clone)
-	MOVQ	·kmazarinG0Addr(SB), CX		// CX = kernel g0
-	CMPQ	DX, CX
-	JNE	eret_tls_write			// R14 != g0 → R14 is the live g, use it
-	MOVQ	const_excFrameTLSGOff(SP), BX	// R14 == g0: consider the captured TLS slot
+	MOVQ	const_excFrameFSBaseOff(SP), BX
 	TESTQ	BX, BX
-	JZ	eret_tls_write			// slot == 0 → keep effG = R14 (=g0)
-	CMPQ	BX, CX
-	JE	eret_tls_write			// slot == g0 → genuine g0 execution, keep R14 (=g0)
-	// R14==g0, slot=live curg: the systemstack-EXIT window (the §12.4 fix) OR the benign
-	// mcall/entry R14-first sub-window — both restore the slot (curg) correctly. EGTLS tripwire
-	// (PERMANENT, MAZ-139-D2 style): counts BOTH window types + one-shot mark.
-	MOVQ	BX, DX				// effG := slot (the curg to restore, not the stale g0)
-	LOCK
-	INCQ	·egtlsCorruptCount(SB)		// window correction (exit or mcall-entry); atomic, SMP
-	MOVQ	BX, ·egtlsLastSlot(SB)		// the curg we restored instead of the stale g0
-	MOVQ	128(BP), SI
-	MOVQ	SI, ·egtlsLastRIP(SB)		// interrupted RIP — the post-systemstack reload site
-	MOVQ	152(BP), SI
-	MOVQ	SI, ·egtlsLastRSP(SB)		// interrupted RSP
-	CMPQ	·egtlsMarked(SB), $0
-	JNE	eret_tls_write			// already marked → AX=FSBase, DX=effG intact, write
-	MOVQ	$1, ·egtlsMarked(SB)
-	MOVW	$0x3F8, DX			// COM1 (clobbers DX/AX — reloaded below)
-	MOVB	$'E', AX; OUTB
-	MOVB	$'G', AX; OUTB
-	MOVB	$'T', AX; OUTB
-	MOVB	$'L', AX; OUTB
-	MOVB	$'S', AX; OUTB
-	MOVB	$'\n', AX; OUTB
-	MOVQ	·kmazarinFSBase(SB), AX		// reload (marker clobbered AX/DX)
-	MOVQ	const_excFrameTLSGOff(SP), DX	// reload effG = slot (exit-window value)
-eret_tls_write:
-	MOVQ	DX, -8(AX)		// Write kernel TLS-g = faithful captured slot (the §12.4 FIX)
+	JZ	eret_skip_tls_write	// the runtime has not set it yet
+	MOVQ	BX, AX
+	MOVQ	BX, DX
+	SHRQ	$32, DX			// EDX = high32
+	MOVL	$0xC0000100, CX		// MSR_FS_BASE
+	WRMSR
+	MOVQ	const_excFrameTLSGOff(SP), DX
+	MOVQ	DX, -8(BX)
 eret_skip_tls_write:
 
 	// MAZ-139 D2 canary verify: confirm THIS level's slot still holds SP^magic
