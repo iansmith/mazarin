@@ -225,7 +225,11 @@ func DoCloneExecWork(req *proc.CloneExecRequest) int64 {
 	for j := 0; j < loadedProc.SegmentCount; j++ {
 		p.Spans.Add(loadedProc.SegmentSpans[j].VA, loadedProc.SegmentSpans[j].Size)
 	}
-	p.Spans.Add(loadedProc.StackBase, 64*1024)
+	// The loader maps the top 64 KB of the stack. The span goes on below it, to
+	// Linux's default of 8 MB, and the page fault handler maps what is used: a
+	// C program has large local arrays, and its main thread has no other stack.
+	const mapped, limit = 64 << 10, 8 << 20
+	p.Spans.Add(loadedProc.StackBase-(limit-mapped), limit)
 
 	// On vfork success (MAZ-127): wake the parked parent with the child PID.
 	// The transient thread (current thread) is reaped (never returns to userspace).

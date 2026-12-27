@@ -80,9 +80,27 @@ func (h *syscallHandler) openFile(sid int16, path string, flags int32, mode uint
 	return e, EOK
 }
 
+// dupFD makes the lowest free fd from minFD on a duplicate of e and returns it.
+func dupFD(fdt *fdtable.Table, e *fdtable.Entry, minFD uint64, cloexec bool) int64 {
+	if minFD >= fdtable.MaxFDs {
+		return EINVAL
+	}
+	fd := fdt.Alloc(int(minFD))
+	if fd < 0 {
+		return EMFILE
+	}
+	dup := e.Dup()
+	dup.Cloexec = cloexec
+	fdt.Put(fd, dup)
+	return int64(fd)
+}
+
 // closeEntry gives back what an fd holds: its pipe end, or its pending writes
-// and its fs handle. Every path that drops an entry comes through here, except
-// the sweep of an exec (closeSwept). The errno is that of the pending writes; the entry is closed all the same.
+// and its fs handle. Every path that drops an entry comes through here. The
+// errno is that of the pending writes; the entry is closed all the same.
+//
+// The handle stays open while another fd has it, here or in another process.
+// Pending writes are sent then too, but an error stays for the last one.
 func (h *syscallHandler) closeEntry(sid int16, e *fdtable.Entry) int64 {
 	if e.Pipe != nil {
 		e.Pipe.Close()
@@ -95,31 +113,31 @@ func (h *syscallHandler) closeEntry(sid int16, e *fdtable.Entry) int64 {
 	if e.Handle == 0 {
 		return EOK
 	}
-	err := h.pending.Release(e.Inum, e.Handle)
 	// Linux semantics: mmap'd pages survive close. If the cache still has
 	// pages for this file, leave the fs handle open so the eventual munmap
 	// (or shepherd death) can write them back to disk via that handle. The
 	// page cache stores its own copy of the handle in every entry. The handle
 	// is released by closeOrphanHandlesIfDrained when the last page of the file
 	// is removed, or by death cleanup.
-	if h.cache.HasPagesFor(sid, e.Inum) {
-		h.addOrphanHandle(sid, e.Inum, e.Handle)
+	mapped := h.cache.HasPagesFor(sid, e.Inum)
+	last := false
+	if mapped {
+		last = !e.Shared()
 	} else {
+		last = e.Drop()
+	}
+	var err error
+	if last {
+		err = h.pending.Release(e.Inum, e.Handle)
+	} else {
+		h.pending.Flush(e.Inum)
+	}
+	if mapped {
+		h.addOrphanHandle(sid, e)
+	} else if last {
 		h.fs.Close(e.Handle)
 	}
 	return int64(errToErrno(err))
-}
-
-// closeSwept gives back an entry that exec closes in a child's copy of the
-// parent's table. The parent wrote what is pending, through the same handle. It
-// is sent, but an error stays for the parent.
-func (h *syscallHandler) closeSwept(sid int16, e *fdtable.Entry) {
-	if e.Handle == 0 {
-		h.closeEntry(sid, e)
-		return
-	}
-	h.pending.Flush(e.Inum)
-	h.fs.Close(e.Handle)
 }
 
 // readFile reads from offset off of a regular file.

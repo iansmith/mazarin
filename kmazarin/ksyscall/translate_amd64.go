@@ -61,6 +61,7 @@ var x86ToSysID = [512]SysID{
 	267: SysIDReadlinkat,
 	269: SysIDFaccessat,
 	268: SysIDFchmodat,
+	452: SysIDFchmodat, // fchmodat2: its flags are about symlinks, and there are none
 	280: SysIDUtimensat,
 	79:  SysIDGetcwd,
 	80:  SysIDChdir,

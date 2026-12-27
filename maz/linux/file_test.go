@@ -280,7 +280,7 @@ func TestDisplacedFilesKeepWrittenData(t *testing.T) {
 	v.write(a, "a")
 	v.write(b, "b")
 	tbl.Dup3(0, 4, 0, func(e *fdtable.Entry) { v.h.closeEntry(testSID, e) })
-	tbl.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeSwept(testSID, e) })
+	tbl.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeEntry(testSID, e) })
 	v.holds("/tmp/a", "a")
 	v.holds("/tmp/b", "b")
 }
@@ -594,7 +594,7 @@ func TestAChildDoesNotTakeTheErrorOfItsParent(t *testing.T) {
 	v, writer, _ := unsent(t)
 	child := v.h.getShepherd(testSID).FDT.Copy()
 	child.Get(3).Cloexec = true
-	child.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeSwept(testSID+2, e) })
+	child.CloseCloexecFDs(func(e *fdtable.Entry) { v.h.closeEntry(testSID+2, e) })
 	if errno := v.h.syncFile(testSID, writer); errno == EOK {
 		t.Fatal("fsync reports success, and the byte is not in the file")
 	}
@@ -647,4 +647,60 @@ func TestAnExitedChildReadsNoStdin(t *testing.T) {
 		t.Fatalf("refcount of the child = %d", n)
 	}
 	sidDecRef(testSID)
+}
+
+func TestDupFD(t *testing.T) {
+	v := newEnv(t)
+	fdt := v.h.getShepherd(testSID).FDT
+	e := v.open("/a", rdwr)
+	fdt.Put(3, e)
+	v.write(e, "abc")
+	v.ret("dup", dupFD(fdt, e, 3, true), 4)
+	v.ret("dup from 10", dupFD(fdt, e, 10, false), 10)
+	v.ret("dup from the end", dupFD(fdt, e, fdtable.MaxFDs, false), EINVAL)
+	if !fdt.Get(4).Cloexec || fdt.Get(10).Cloexec || fdt.Get(4).Offset != 3 {
+		t.Errorf("fd 4 = %+v, fd 10 = %+v", fdt.Get(4), fdt.Get(10))
+	}
+}
+
+// A file stays open until every fd of it is closed: the one it was opened as,
+// a duplicate, and those of a child.
+func TestTheLastCloseClosesTheFile(t *testing.T) {
+	v := newEnv(t)
+	fdt := v.h.getShepherd(testSID).FDT
+	fdt.Put(3, v.open("/a", rdwr))
+	if _, errno := fdt.Dup3(3, 1, 0, nil); errno != EOK {
+		t.Fatal(errno)
+	}
+	v.h.pendingChildFDTs[testSID+1] = fdt.Copy()
+	child := fdt.Copy()
+
+	v.ret("close", v.h.closeEntry(testSID, fdt.Get(3)), EOK)
+	v.write(fdt.Get(1), "abc")
+	v.h.dropAbandonedPendingFDT(testSID + 1) // a child that never ran
+	v.ret("close of the child", v.h.closeEntry(testSID+2, child.Get(3)), EOK)
+	v.ret("close of the child", v.h.closeEntry(testSID+2, child.Get(1)), EOK)
+	v.write(fdt.Get(1), "def")
+	v.ret("last close", v.h.closeEntry(testSID, fdt.Get(1)), EOK)
+	v.holds("/a", "abcdef")
+	if len(v.fs.handles) != 0 {
+		t.Errorf("%d handles are left open", len(v.fs.handles))
+	}
+}
+
+// The same with a page of the file mapped at the first close.
+func TestAMappedFileIsClosedOnce(t *testing.T) {
+	v := newEnv(t)
+	e := v.open("/a", rdwr)
+	dup := e.Dup()
+	v.write(e, "abc")
+	v.mapped(e)
+	v.ret("close", v.h.closeEntry(testSID, e), EOK)
+	v.h.cache.RemoveAll(testSID)
+	v.h.closeOrphanHandlesIfDrained(testSID, e.Inum)
+	v.write(dup, "xyz")
+	v.ret("last close", v.h.closeEntry(testSID, dup), EOK)
+	if len(v.fs.handles) != 0 {
+		t.Errorf("%d handles are left open", len(v.fs.handles))
+	}
 }

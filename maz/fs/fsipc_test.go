@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"syscall"
 	"testing"
 	"unsafe"
 
@@ -209,5 +210,27 @@ func TestFileIDs(t *testing.T) {
 	}
 	if len(inums) != 2 || len(ids) != 4 {
 		t.Fatalf("%d inode numbers and %d IDs, want 2 and 4", len(inums), len(ids))
+	}
+}
+
+// Programs see Linux's types in a directory listing, not ext2's.
+func TestDirentTypes(t *testing.T) {
+	entries := []ext2.DirEntry{
+		{Inode: 11, Name: "file", FileType: ext2.FTFile},
+		{Inode: 12, Name: "dir", FileType: ext2.FTDir},
+		{Inode: 13, Name: "link", FileType: ext2.FTLink},
+		{Inode: 14, Name: "other", FileType: 99},
+	}
+	want := []byte{syscall.DT_REG, syscall.DT_DIR, syscall.DT_LNK, syscall.DT_UNKNOWN}
+	buf := make([]byte, 4096)
+	n, count := marshalDirents(buf, entries, 0)
+	if count != len(entries) {
+		t.Fatalf("%d entries, want %d", count, len(entries))
+	}
+	for i, off := 0, 0; off < n; i++ {
+		if got := buf[off+18]; got != want[i] {
+			t.Errorf("%s: d_type = %d, want %d", entries[i].Name, got, want[i])
+		}
+		off += int(binary.LittleEndian.Uint16(buf[off+16:]))
 	}
 }

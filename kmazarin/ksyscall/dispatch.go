@@ -28,6 +28,8 @@ var syscallTable = [NumSyscallIDs]SyscallHandler{
 	SysIDClose:            SyscallClose,            // close
 	SysIDRead:             SyscallRead,             // read
 	SysIDWrite:            SyscallWrite,            // write
+	SysIDReadv:            SyscallReadv,            // readv
+	SysIDWritev:           SyscallWritev,           // writev
 	SysIDExit:             SyscallExit,             // exit
 	SysIDExitGroup:        SyscallExitGroup,        // exit_group
 	SysIDSetTidAddress:    SyscallSetTidAddress,    // set_tid_address

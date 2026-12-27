@@ -44,7 +44,7 @@ type syscallHandler struct {
 	// for an inum is removed, and on shepherd death.
 	// An inum can have several: a cached page names the handle that is to
 	// write it, so none of them may be closed before the pages are gone.
-	orphanHandles map[int16]map[uint32][]uint32
+	orphanHandles map[int16]map[uint32][]*fdtable.Entry
 
 	// reaper holds the wait4 child bookkeeping (live-child set, zombie set)
 	// and the Linux wait-status encoding (MAZ-80). It is goroutine-safe: the
@@ -122,7 +122,7 @@ func newSyscallHandler(fs fsclient.FSClient) *syscallHandler {
 		fs:               fs,
 		cache:            newPageCache(),
 		pending:          wbuf.New(fs),
-		orphanHandles:    make(map[int16]map[uint32][]uint32),
+		orphanHandles:    make(map[int16]map[uint32][]*fdtable.Entry),
 		reaper:           wait.New(),
 		waiters:          make(map[waiterKey]wait4Waiter),
 		pendingChildFDTs: make(map[int16]*fdtable.Table),
@@ -134,15 +134,15 @@ func newSyscallHandler(fs fsclient.FSClient) *syscallHandler {
 
 // addOrphanHandle records that fs handle is being kept alive past sysClose
 // because cache pages for inum still reference it.
-func (h *syscallHandler) addOrphanHandle(sid int16, inum, handle uint32) {
+func (h *syscallHandler) addOrphanHandle(sid int16, e *fdtable.Entry) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	m, ok := h.orphanHandles[sid]
 	if !ok {
-		m = make(map[uint32][]uint32)
+		m = make(map[uint32][]*fdtable.Entry)
 		h.orphanHandles[sid] = m
 	}
-	m[inum] = append(m[inum], handle)
+	m[e.Inum] = append(m[e.Inum], e)
 }
 
 // closeOrphanHandlesIfDrained closes the orphan fs handles for (sid, inum) if
@@ -170,8 +170,10 @@ func (h *syscallHandler) closeOrphanHandlesIfDrained(sid int16, inum uint32) {
 	h.mu.Unlock()
 	// Close happens outside the lock — fsclient is self-locking and we
 	// must not hold h.mu across an IPC round-trip.
-	for _, handle := range handles {
-		_ = h.fs.Close(handle)
+	for _, e := range handles {
+		if e.Drop() {
+			_ = h.fs.Close(e.Handle)
+		}
 	}
 }
 
@@ -184,15 +186,17 @@ func (h *syscallHandler) closeAllOrphanHandlesForSID(sid int16) {
 		h.mu.Unlock()
 		return
 	}
-	handles := make([]uint32, 0, len(m))
+	handles := make([]*fdtable.Entry, 0, len(m))
 	for _, hs := range m {
 		handles = append(handles, hs...)
 	}
 	delete(h.orphanHandles, sid)
 	h.mu.Unlock()
 	// Close handles outside the lock.
-	for _, handle := range handles {
-		_ = h.fs.Close(handle)
+	for _, e := range handles {
+		if e.Drop() {
+			_ = h.fs.Close(e.Handle)
+		}
 	}
 }
 
@@ -255,16 +259,15 @@ func (h *syscallHandler) cleanupShepherd(sid int16) {
 	h.tearDownShepherdFDState(sid, s)
 }
 
-// dropAbandonedPendingFDT removes pendingChildFDTs[pid] and closes any pipe
-// ends the table holds, waking readers parked on closed write ends. A pending
+// dropAbandonedPendingFDT removes pendingChildFDTs[pid] and closes what the
+// table holds, waking readers parked on closed pipe write ends. A pending
 // table that will never be consumed — its exec failed after priming (MAZ-156
 // step 3c unwind), or its child died before its first syscall — otherwise
 // keeps the Fork()'d pipe writer counts elevated forever: readers waiting for
 // EOF (e.g. os/exec's stdout capture or errpipe) hang, and a later kernel
 // reuse of the same PID would hand an unrelated child this stale table via
-// getOrCreatePendingChildFDT. Cloexec entries were already swept (fs handles
-// closed) at exec time; non-pipe fs handles here follow the same disposition
-// as the dead-child path always used (pipes only).
+// getOrCreatePendingChildFDT. The parent's files stay open: closeEntry counts
+// the users of a handle.
 func (h *syscallHandler) dropAbandonedPendingFDT(pid int16) {
 	h.mu.Lock()
 	fdt := h.pendingChildFDTs[pid]
@@ -274,12 +277,7 @@ func (h *syscallHandler) dropAbandonedPendingFDT(pid int16) {
 		return
 	}
 	fdt.Each(func(_ int, e *fdtable.Entry) bool {
-		if e.Pipe != nil {
-			e.Pipe.Close()
-			if e.Kind == fdtable.KindPipeWrite {
-				h.wakePipeReaders(e.Pipe)
-			}
-		}
+		h.closeEntry(pid, e)
 		return true
 	})
 }
@@ -474,10 +472,6 @@ func (h *syscallHandler) handle(req sys.SyscallRequest, seq uint64) {
 		h.sysRead(req)
 	case sysid.Write:
 		h.sysWrite(req)
-	case sysid.Writev:
-		h.sysWritev(req)
-	case sysid.Readv:
-		h.sysReadv(req)
 	case sysid.Pread64:
 		h.sysPread64(req)
 	case sysid.Pwrite64:
@@ -626,8 +620,13 @@ func (h *syscallHandler) handleProcessNotification(ev ipc.ProcessNotification) {
 		// pipe writer count stays elevated until the PID is reused (or never),
 		// and the parent's read hangs. This runs on the delegate-loop goroutine
 		// (serial with fork/exec) and reuses the same teardown as the PID-reuse
-		// path; it removes only h.shepherds[pid] (not pendingChildFDTs), so a
-		// concurrently-reused PID's freshly-primed table is untouched.
+		// path.
+		//
+		// A child that ended without one file system call (coreutils' false)
+		// never took its table from pendingChildFDTs, and the table holds the
+		// same pipe ends. It is the dead child's own, since PIDs are not
+		// handed out again soon (MAZ-150).
+		h.dropAbandonedPendingFDT(int16(ev.Pid))
 		h.evictStaleChildShepherd(int16(ev.Pid))
 	}
 }
@@ -721,18 +720,24 @@ func (h *syscallHandler) sysDup3(req sys.SyscallRequest) {
 	req.Reply(int64(newfd)) // Linux dup3 returns the new descriptor on success
 }
 
+// atEmptyPath is AT_EMPTY_PATH: with an empty path, a call is about dirfd.
+const atEmptyPath = 0x1000
+
 // fcntl command numbers (identical on ARM64 and amd64).
 const (
-	fSETFD    = 2 // F_SETFD — set fd flags (only FD_CLOEXEC is meaningful)
-	fGETFD    = 1 // F_GETFD — get fd flags
-	fGETFL    = 3 // F_GETFL — get access mode and file status flags
-	fSETFL    = 4 // F_SETFL — set file status flags
-	fdCLOEXEC = 1 // FD_CLOEXEC bit returned/accepted by F_GETFD/F_SETFD
+	fSETFD    = 2    // F_SETFD — set fd flags (only FD_CLOEXEC is meaningful)
+	fGETFD    = 1    // F_GETFD — get fd flags
+	fGETFL    = 3    // F_GETFL — get access mode and file status flags
+	fSETFL    = 4    // F_SETFL — set file status flags
+	fDUPFD    = 0    // F_DUPFD — duplicate to the lowest free fd from arg on
+	fDUPFDCLO = 1030 // F_DUPFD_CLOEXEC — the same, close-on-exec
+	fdCLOEXEC = 1    // FD_CLOEXEC bit returned/accepted by F_GETFD/F_SETFD
 )
 
 // sysFcntl implements the fcntl commands the shepherd path owns: F_SETFD /
 // F_GETFD store and read the per-fd close-on-exec bit (MAZ-119), F_GETFL and
-// F_SETFL the status flags. Any other command returns ENOSYS, matching the
+// F_SETFL the status flags, F_DUPFD and F_DUPFD_CLOEXEC duplicate (C libraries
+// walk directories with a duplicate). Any other command returns ENOSYS, matching the
 // kernel stub for fd > 2.
 func (h *syscallHandler) sysFcntl(req sys.SyscallRequest) {
 	fdt := h.resolveTargetFDT(req)
@@ -773,6 +778,12 @@ func (h *syscallHandler) sysFcntl(req sys.SyscallRequest) {
 		}
 		setFlags(e, int32(arg))
 		req.Reply(EOK)
+	case fDUPFD, fDUPFDCLO:
+		if e == nil {
+			req.Reply(EBADF)
+			return
+		}
+		req.Reply(dupFD(fdt, e, arg, cmd == fDUPFDCLO))
 	default:
 		req.Reply(ENOSYS)
 	}
@@ -1228,6 +1239,10 @@ func (h *syscallHandler) sysFstat(req sys.SyscallRequest) {
 }
 
 func (h *syscallHandler) sysFstatat(req sys.SyscallRequest) {
+	if req.Args[3]&atEmptyPath != 0 && req.PathString() == "" && int32(req.Args[0]) >= 0 {
+		h.sysFstat(req) // about the fd itself
+		return
+	}
 	absPath, errno := resolveAt(h.getShepherd(req.CallerPID).FDT, &req)
 	if errno != EOK {
 		req.Reply(errno)
@@ -1603,14 +1618,6 @@ func (h *syscallHandler) sysWrite(req sys.SyscallRequest) {
 		return
 	}
 	req.Reply(h.writeFile(req.CallerPID, e, data))
-}
-
-func (h *syscallHandler) sysWritev(req sys.SyscallRequest) {
-	req.Reply(ENOSYS)
-}
-
-func (h *syscallHandler) sysReadv(req sys.SyscallRequest) {
-	req.Reply(ENOSYS)
 }
 
 // sysPread64 implements pread64(fd, buf, count, offset).

@@ -30,6 +30,7 @@ package fdtable
 
 import (
 	"path"
+	"sync/atomic"
 
 	"mazzy/maz/linux/internal/pipe"
 )
@@ -101,7 +102,36 @@ type Entry struct {
 	// of one pipe share a buffer through their respective *pipe.End — see
 	// maz/linux/internal/pipe.
 	Pipe *pipe.End
+
+	// users counts the entries that share Handle, in all tables. nil while
+	// this is the only one.
+	users *atomic.Int32
 }
+
+// Dup returns another entry for the same open file, with its own offset and,
+// for a pipe, its own End. Both have to be closed.
+func (e *Entry) Dup() *Entry {
+	dup := &Entry{}
+	if e.Handle != 0 {
+		if e.users == nil {
+			e.users = new(atomic.Int32)
+			e.users.Store(1)
+		}
+		e.users.Add(1)
+	}
+	*dup = *e
+	if e.Pipe != nil {
+		dup.Pipe = e.Pipe.Fork()
+	}
+	return dup
+}
+
+// Shared says whether another entry has the same Handle.
+func (e *Entry) Shared() bool { return e.users != nil && e.users.Load() > 1 }
+
+// Drop ends e's use of Handle. It returns true for the last user, who has to
+// close the handle: fs does not count.
+func (e *Entry) Drop() bool { return e.users == nil || e.users.Add(-1) == 0 }
 
 // Table manages a per-shepherd file descriptor table.
 // All fields are accessed from a single goroutine (the delegate handler)
@@ -199,11 +229,7 @@ func (t *Table) Copy() *Table {
 		if e == nil {
 			continue
 		}
-		dup := *e // independent Entry struct (value copy of all fields)
-		if e.Pipe != nil {
-			dup.Pipe = e.Pipe.Fork()
-		}
-		child.entries[fd] = &dup
+		child.entries[fd] = e.Dup()
 	}
 	return child
 }
@@ -262,12 +288,9 @@ func (t *Table) Dup3(oldfd, newfd int, flags int32, closeNewFD func(e *Entry)) (
 		}
 		t.Free(newfd)
 	}
-	dup := *old
+	dup := old.Dup()
 	dup.Cloexec = CloexecFromFlags(flags)
-	if old.Pipe != nil {
-		dup.Pipe = old.Pipe.Fork()
-	}
-	t.Put(newfd, &dup)
+	t.Put(newfd, dup)
 	return newfd, 0
 }
 
