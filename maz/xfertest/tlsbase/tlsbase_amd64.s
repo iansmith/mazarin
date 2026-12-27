@@ -15,15 +15,10 @@ TEXT ·G(SB), NOSPLIT, $0-8
 	MOVQ	AX, ret+0(FP)
 	RET
 
-// func Switch(base, yields, touch uintptr) (setErr, backErr int64, seen uintptr)
+// func own() uintptr
 //
-// Registers: R12 the thread's own FS_BASE, R13 base, R15 yields left, R8 the
-// first result, R9 seen. SYSCALL changes only AX, CX and R11.
-TEXT ·Switch(SB), NOSPLIT, $0-48
-	MOVQ	base+0(FP), R13
-	MOVQ	yields+8(FP), R15
-	XORL	R9, R9
-
+// Returns the thread's FS_BASE, or 0 if it was not found.
+TEXT ·own(SB), NOSPLIT, $0-8
 	// Find the thread's own FS_BASE; the kernel has no ARCH_GET_FS. g lives in
 	// m.tls[0], and FS_BASE is the address of the word after it. m.curg is equal
 	// to g too, so look for the word that changes with FS:-8.
@@ -48,11 +43,39 @@ next:
 	ADDQ	$8, BX
 	CMPQ	BX, SI
 	JB	find
-	MOVQ	$-1000, R8		// not found: nothing was changed
-	MOVQ	R8, AX
-	JMP	out
+	MOVQ	$0, ret+0(FP)
+	RET
 found:
-	LEAQ	8(BX), R12
+	ADDQ	$8, BX
+	MOVQ	BX, ret+0(FP)
+	RET
+
+// func trap(own uintptr) (backErr int64, seen uintptr)
+//
+// UD2 runs a signal handler that moves the thread-local area. Then seen is the
+// word at FS_BASE-16.
+TEXT ·trap(SB), NOSPLIT, $0-24
+	MOVQ	own+0(FP), R12
+	BYTE	$0x0F; BYTE $0x0B	// UD2
+	BYTE	$0x64; BYTE $0x48; BYTE $0x8B; BYTE $0x04; BYTE $0x25; LONG $0xFFFFFFF0	// MOVQ FS:-16, AX
+	MOVQ	AX, seen+16(FP)
+	MOVQ	$ARCH_SET_FS, DI
+	MOVQ	R12, SI
+	MOVQ	$SYS_arch_prctl, AX
+	SYSCALL
+	MOVQ	AX, backErr+8(FP)
+	RET
+
+// func change(own, base, yields, touch uintptr) (setErr, backErr int64, seen uintptr)
+//
+// Registers: R12 the thread's own FS_BASE, R13 base, R15 yields left, R8 the
+// first result, R9 seen. SYSCALL changes only AX, CX and R11.
+TEXT ·change(SB), NOSPLIT, $0-56
+	MOVQ	base+8(FP), R13
+	MOVQ	yields+16(FP), R15
+	XORL	R9, R9
+
+	MOVQ	own+0(FP), R12
 
 	MOVQ	$ARCH_SET_FS, DI
 	MOVQ	R13, SI
@@ -67,7 +90,7 @@ yield:
 	DECQ	R15
 	JMP	yield
 yielded:
-	CMPQ	touch+16(FP), $0
+	CMPQ	touch+24(FP), $0
 	JE	back
 	LOAD_TLSG_AX
 	MOVQ	AX, R9
@@ -76,8 +99,7 @@ back:
 	MOVQ	R12, SI
 	MOVQ	$SYS_arch_prctl, AX
 	SYSCALL
-out:
-	MOVQ	R8, setErr+24(FP)
-	MOVQ	AX, backErr+32(FP)
-	MOVQ	R9, seen+40(FP)
+	MOVQ	R8, setErr+32(FP)
+	MOVQ	AX, backErr+40(FP)
+	MOVQ	R9, seen+48(FP)
 	RET

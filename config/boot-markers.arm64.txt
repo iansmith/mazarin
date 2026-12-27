@@ -54,6 +54,7 @@
 [forkexectest] PASS concurrent
 [forkexectest] PASS clean failure
 [forkexectest] PASS exit in handler
+[forkexectest] PASS signal kills
 [forkexectest] PASS all checks done
 
 # xfertest, in the order its stages run
@@ -85,6 +86,10 @@
 [fpregs] PASS syscall
 [fpregs] PASS signal
 [fpregs] PASS all cases
+[sigtest] PASS bad pointers
+[sigtest] PASS tkill
+[sigtest] PASS si_code
+[sigtest] PASS privileged flags
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=

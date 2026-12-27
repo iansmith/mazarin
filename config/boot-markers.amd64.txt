@@ -31,7 +31,7 @@
 #
 #   - forkexectest's three fork/exec stages print `FAIL ... fork/exec
 #     /forkexecchild.elf: function not implemented` (process clone is ENOSYS
-#     on amd64, MAZ-157). Its fifth stage prints `SKIP exit in handler` for
+#     on amd64, MAZ-157). Its last two stages print SKIP for
 #     the same reason.
 #   - `[fpregs] FAIL preempt` and `[fpregs] FAIL syscall`: a thread gets its
 #     MXCSR back with the inexact flag (bit 5) set by other code. The x86_64
@@ -65,6 +65,7 @@
 [forkexectest] PASS concurrent
 [forkexectest] PASS clean failure
 [forkexectest] PASS exit in handler
+[forkexectest] PASS signal kills
 [forkexectest] PASS all checks done
 
 # xfertest, in the order its stages run
@@ -93,6 +94,12 @@
 [fpregs] PASS fault
 [fpregs] PASS syscall
 [fpregs] PASS all cases
+[sigtest] PASS bad pointers
+[sigtest] PASS tkill
+[sigtest] PASS si_code
+[sigtest] PASS privileged flags
+[sigtest] PASS thread-local area set in a handler
+[sigtest] PASS clone with a bad thread-local area
 [tlstest] PASS thread-local area
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
