@@ -1,8 +1,9 @@
 package main
 
 import (
-	"mazzy/kmazarin/klog"
+	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/proc"
+	"mazzy/kmazarin/usermode"
 	"sync/atomic"
 	"unsafe"
 )
@@ -34,6 +35,8 @@ const (
 	_SIG_BLOCK   = 0
 	_SIG_UNBLOCK = 1
 	_SIG_SETMASK = 2
+
+	_SIG_IGN = 1 // Handler value: ignore the signal
 
 	_SS_DISABLE = 2
 	_SS_ONSTACK = 1
@@ -185,8 +188,23 @@ func GetCurrentThreadPtr() uintptr {
 	return uintptr(unsafe.Pointer(t))
 }
 
+// signalStackHolds says whether a frame that starts at bottom, just below the
+// top of the thread's signal stack, is inside that stack and in user memory.
+//
+//go:nosplit
+func signalStackHolds(thread *Thread, bottom uint64) bool {
+	return thread.SignalSP != 0 && bottom < thread.SignalSP &&
+		bottom >= thread.SignalStackBase &&
+		usermode.Range(bottom, thread.SignalSP-bottom)
+}
+
 // DeliverPendingSignal checks for pending signals and sets up a signal frame
 // for the highest-priority pending signal.
+//
+// The signal stays pending while the thread is inside a system call, whose
+// kernel registers must not go in a frame, and while it has no signal stack.
+// Go gives a new thread its signal stack before it lets signals in, and tells
+// the kernel so with rt_sigprocmask, which the kernel does not look at yet.
 //
 // PRECONDITION: thread.PendingSignals != 0
 // PRECONDITION: thread.InSignalHandler == 0
@@ -195,7 +213,7 @@ func GetCurrentThreadPtr() uintptr {
 //go:nosplit
 func DeliverPendingSignal(thread *Thread) {
 	pending := atomic.LoadUint64(&thread.PendingSignals)
-	if pending == 0 {
+	if pending == 0 || thread.SignalSP == 0 || !thread.Context.IsUserMode() {
 		return
 	}
 
@@ -211,7 +229,7 @@ func DeliverPendingSignal(thread *Thread) {
 	// Look up action from the TARGET thread's shepherd, not the current thread
 	action := GetSignalActionForThread(thread, signum)
 
-	if action.Handler == 0 {
+	if action.Handler == 0 || action.Handler == _SIG_IGN {
 		// No handler — clear the signal and return
 		atomicAndUint64(&thread.PendingSignals, ^(uint64(1) << uint(signum-1)))
 		return
@@ -225,23 +243,46 @@ func DeliverPendingSignal(thread *Thread) {
 	// Software signals (tgkill, etc.) have no fault address or si_code.
 	thread.SignalFaultAddr = 0
 	thread.SignalSiCode = 0
-	BuildSignalFrame(thread, signum, &action)
-
+	if !BuildSignalFrame(thread, signum, &action) {
+		// The program must end, which cannot be done in the middle of a
+		// switch. So the thread goes on at an address that never has
+		// memory, as if in the handler. HandleUnhandledException then kills
+		// the program, as for any fault in a handler.
+		dualPuts("[signal] no usable signal stack or handler\r\n")
+		thread.Context.SetPC(kmem.UserMmapEnd)
+	}
 	thread.InSignalHandler = 1
+}
+
+// faultSwitch is what HandleUnhandledException returns after a kill: the caller
+// must switch to the thread that GetSyscallSwitchTarget gives, as a system call
+// exit does. The assembly compares with 1.
+const faultSwitch = 1
+
+// killAndSwitch ends the program and makes the next thread the switch target.
+// The registers of that thread are not enough: CurrentThread and the page table
+// are still the dead program's until DoContextSwitch.
+func killAndSwitch(pid ShepherdId, signum int) uintptr {
+	next := TerminateShepherd(pid, int64(128+signum))
+	if next == 0 {
+		return 0
+	}
+	SetSyscallSwitchTarget(next)
+	return faultSwitch
 }
 
 // HandleUnhandledException handles a userspace exception that was not resolved
 // by the page fault handler. Maps the hardware exception to a Linux signal,
 // delivers it to a registered handler, or terminates the shepherd.
 //
-// excInfo: architecture-specific exception info (ESR on ARM64, vector on x86_64)
+// excInfo: architecture-specific exception info (ESR on ARM64; on x86_64 the
+// vector, with the error code of a page fault from bit 8 up)
 // faultAddr: faulting address (FAR on ARM64, CR2 on x86_64)
 // faultPC: faulting instruction PC (ELR on ARM64, RIP on x86_64)
 //
-// Returns a ThreadContext pointer for the caller to load: the current thread's,
-// rewritten to enter the signal handler, or, after a kill, what
-// TerminateShepherd returns (0 if no thread remains). Also 0 if there is no
-// current thread.
+// Returns the current thread's ThreadContext, rewritten to enter the signal
+// handler, for the caller to load; or faultSwitch after a kill; or 0 if there is
+// no current thread or no thread remains.
 func HandleUnhandledException(excInfo, faultAddr, faultPC uint64) uintptr {
 	t := GetCurrentThread()
 	if t == nil {
@@ -261,14 +302,13 @@ func HandleUnhandledException(excInfo, faultAddr, faultPC uint64) uintptr {
 	if t.InSignalHandler != 0 {
 		pid := t.PID
 		PrintProcessDeathDiag(pid, signum, faultAddr, faultPC)
-		return TerminateShepherd(pid, int64(128+signum))
+		return killAndSwitch(pid, signum)
 	}
 
 	// Look up signal handler
 	action := GetSignalActionForThread(t, signum)
 
-
-	if action.Handler != 0 {
+	if action.Handler != 0 && action.Handler != _SIG_IGN {
 		// Handler registered — build signal frame so the thread enters the
 		// handler on the next exception return.
 		//
@@ -282,20 +322,35 @@ func HandleUnhandledException(excInfo, faultAddr, faultPC uint64) uintptr {
 		// function, so ThreadContext already has the correct SP, LR, PC, and
 		// all registers from the exception frame. No manual SetPC needed.
 
-		klog.Errf("[SIG] delivering sig=%d PC=0x%x addr=0x%x\n", signum, faultPC, faultAddr)
+		// Not klog: it can park this thread, and the switch would overwrite
+		// Context.
+		dualPuts("[SIG] delivering sig=")
+		dualDecimal(uint64(signum))
+		dualPuts(" PC=0x")
+		dualHex64(faultPC)
+		dualPuts(" addr=0x")
+		dualHex64(faultAddr)
+		dualPuts("\r\n")
 
 		// Map hardware exception info to Linux si_code (e.g., SEGV_MAPERR)
 		t.SignalFaultAddr = faultAddr
 		t.SignalSiCode = mapExceptionToSICode(signum, excInfo)
-		BuildSignalFrame(t, signum, &action)
-		t.InSignalHandler = 1
-		return uintptr(unsafe.Pointer(&t.Context))
+		if signum == _SIGSEGV && faultAddr >= usermode.End {
+			// Kernel memory is no memory at all to a program.
+			t.SignalSiCode = _SEGV_MAPERR
+		}
+		if BuildSignalFrame(t, signum, &action) {
+			t.InSignalHandler = 1
+			return uintptr(unsafe.Pointer(&t.Context))
+		}
+		dualPuts("[signal] no usable signal stack or handler\r\n")
+		signum = _SIGSEGV // as Linux reports it
 	}
 
-	// No handler — kill the shepherd
+	// No handler that can run — kill the shepherd
 	pid := t.PID
 	PrintProcessDeathDiag(pid, signum, faultAddr, faultPC)
-	return TerminateShepherd(pid, int64(128+signum))
+	return killAndSwitch(pid, signum)
 }
 
 // handleUnhandledExceptionInternal is the ABI0-compatible wrapper.

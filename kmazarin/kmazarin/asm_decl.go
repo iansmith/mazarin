@@ -127,8 +127,8 @@ func CheckKernelGoroutinePreempt(framePtr uint64) uint64
 // Maps hardware exception to signal, delivers to handler or kills shepherd.
 // Args: excInfo (ESR/vector), faultAddr (FAR/CR2), faultPC (ELR/RIP)
 // Returns a ThreadContext pointer: the current thread's, set up to enter its
-// signal handler, or the next thread's after a kill. 0 means there is no
-// current thread or no thread left.
+// signal handler; or 1 after a kill, when the caller must switch to the syscall
+// switch target. 0 means there is no current thread or no thread left.
 // NOT nosplit: exception stack is above g0.stackguard0, stack check passes.
 func HandleUnhandledExceptionAsm(excInfo, faultAddr, faultPC uint64) uint64
 

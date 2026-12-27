@@ -404,12 +404,12 @@ func SyscallGetitimer(_, _, _, _, _, _ uint64) int64 {
 	return 0
 }
 
-// SyscallTkill sends a signal to a thread (deprecated in favor of tgkill).
-// Forward to tgkill implementation.
+// SyscallTkill sends a signal to a thread (deprecated in favor of tgkill): it is
+// tgkill for the caller's own process.
 //
 //go:nosplit
-func SyscallTkill(_, _, _, _, _, _ uint64) int64 {
-	return 0 // Success
+func SyscallTkill(tid, sig, _, _, _, _ uint64) int64 {
+	return SyscallTgkill(uint64(GetThreadPID(GetCurrentThread())), tid, sig, 0, 0, 0)
 }
 
 // ============================================================================

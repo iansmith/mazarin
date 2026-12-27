@@ -2400,15 +2400,17 @@ skip_g_switch_el0_nsc:
 
 	// Call HandleUnhandledExceptionAsm(excInfo, faultAddr, faultPC)
 	// Returns a ThreadContext pointer: the current thread's, set up to enter its
-	// signal handler, or the next thread's after a kill. 0 means there is no
-	// current thread or no thread left; we halt.
+	// signal handler; or 1 after a kill, when we switch to the next thread like
+	// a system call that ends the program. 0 means there is no current thread or
+	// no thread left; we halt.
 	GO_CALL_3_1(·HandleUnhandledExceptionAsm, R19, R20, R21)
 
-	// Check result: R0 = context pointer (signal delivered or shepherd killed), or 0
 	CBZ	R0, el0_unhandled_halt  // 0 = nothing to run, halt
+	CMP	$1, R0
+	BEQ	el0_no_sigreturn        // killed: take the switch target
 
-	// R0 = pointer to ThreadContext (signal handler or next thread)
-	// Load context and ERET to next thread
+	// R0 = pointer to ThreadContext, set up for the signal handler
+	// Load context and ERET
 	MOVD	R0, R20  // R20 = context pointer
 
 	// FRAME-RESTORE-BEGIN ctx-to-regs-eret

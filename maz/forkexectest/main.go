@@ -300,6 +300,7 @@ func stageExitInHandler() bool {
 }
 
 // signalKillCases are forkexecchild's --signal cases.
+// "no-fp-record" is for ARM64; take it out for x86_64 when a child can start there.
 var signalKillCases = [...]string{"bad-pc", "no-frame", "bad-handler", "no-fp-record", "lost-stack-fault", "lost-stack-tgkill"}
 
 // stageSignalKills starts one child for each case and expects the kernel to kill

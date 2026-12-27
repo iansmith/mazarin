@@ -163,6 +163,12 @@ func initThread0PageTable() uintptr {
 	return kmem.GetKernelL0PA()
 }
 
+// IsUserMode says whether the saved state is that of user code. A thread that
+// was parked inside a system call has kernel state.
+//
+//go:nosplit
+func (ctx *ThreadContext) IsUserMode() bool { return ctx.CS == userCS }
+
 // FixIRQEnabled forces IF=1 (bit 9) in saved RFLAGS.
 //
 //go:nosplit

@@ -693,6 +693,10 @@ syscall_skip_g_setup:
 	// Load ThreadContext pointer into R12 for load_context_and_iretq
 	MOVQ	·ThreadContextOffset(SB), R12
 	ADDQ	R13, R12
+	// FS_BASE is not in the signal frame. Keep the one the handler ran with:
+	// it may have changed it (MAZ-293).
+	MOVQ	const_excFrameFSBaseOff(SP), AX
+	FST(R12, ThreadContext_FSBase, AX)
 	MOVL	$0, ·svcDepth(SB)		// Clear before context switch
 	JMP	load_context_and_iretq
 no_sigreturn:
@@ -706,6 +710,7 @@ no_sigreturn:
 	MOVQ	AX, const_excFrameFSBaseOff(SP)
 syscall_fsbase_unchanged:
 	// Check if context switch needed
+syscall_check_switch:			// also from a fault that killed the program
 	GO_CALL_0_1(·GetSyscallSwitchTarget)
 	// AX = switch target (0 = no switch)
 	CMPQ	AX, $0
@@ -1312,26 +1317,28 @@ pf_user_fault:
 	MOVQ	DX, -8(AX)
 	MOVQ	DX, R14
 
-	// Extract fault info into R13, R12 and BX.
-	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
-	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
-	MOVQ	$14, R13		// excInfo = vector 14 (page fault)
-	MOVQ	CR2, R12		// faultAddr = CR2
-	MOVQ	128(BP), BX		// faultPC = RIP from exception frame
-
 	// CRITICAL: Save the full exception context to ThreadContext BEFORE calling
 	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
 	// SP/LR/register values from ThreadContext, causing the Go runtime's
 	// stack traceback to read garbage and throw "unknown caller pc".
-	// Go preserves none of R13, R12 or BX across this call. As compiled it
-	// overwrites BX, so the handler receives a wrong faultPC.
+	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
+	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
 	GO_CALL_1_0(·SaveContextFromFrame, BP)
 
-	// Call HandleUnhandledExceptionAsm(vector=14, CR2, RIP)
+	// Fault info. Not before the call above: Go preserves no register but BP.
+	MOVQ	120(BP), R13		// the CPU's error code
+	SHLQ	$8, R13
+	ORQ	$14, R13		// excInfo = error code << 8 | vector 14
+	MOVQ	CR2, R12		// faultAddr = CR2
+	MOVQ	128(BP), BX		// faultPC = RIP from exception frame
+
+	// Call HandleUnhandledExceptionAsm(excInfo, CR2, RIP)
 	GO_CALL_3_1(·HandleUnhandledExceptionAsm, R13, R12, BX)
 	TESTQ	AX, AX
 	JZ	pf_unhandled_halt	// 0 = error, halt
-	MOVQ	AX, R12			// R12 = ThreadContext (signal or next thread)
+	CMPQ	AX, $1
+	JEQ	syscall_check_switch	// program killed: switch to the next thread
+	MOVQ	AX, R12			// R12 = ThreadContext, set up for the handler
 	JMP	load_context_and_iretq
 
 pf_unhandled_halt:
@@ -1759,9 +1766,14 @@ fripF:	OUTB
 	MOVQ	DX, -8(AX)
 	MOVQ	DX, R14
 
-	// Extract fault info into R13, R12 and BX.
+	// CRITICAL: Save the full exception context to ThreadContext BEFORE calling
+	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
+	// register values from ThreadContext.
 	// BP is ALREADY the anchored GPR frame base (set at rsp0_rotate_done); SP is
 	// the lowered XMM slot, so re-anchoring BP=SP here would be wrong (MAZ-139).
+	GO_CALL_1_0(·SaveContextFromFrame, BP)
+
+	// Fault info. Not before the call above: Go preserves no register but BP.
 	// MAZ-139 DoD#2: source the vector from THIS level's per-frame slot (not the
 	// global currentVector, which a nested exception in the handler clobbers before
 	// this read). vectorFromFrame reads the slot stashed at dispatch; g0 is set up
@@ -1771,18 +1783,13 @@ fripF:	OUTB
 	MOVQ	$0, R12			// faultAddr = 0 (no CR2 relevant for non-PF)
 	MOVQ	128(BP), BX		// faultPC = RIP from exception frame
 
-	// CRITICAL: Save the full exception context to ThreadContext BEFORE calling
-	// HandleUnhandledExceptionAsm. Without this, BuildSignalFrame reads stale
-	// register values from ThreadContext.
-	// Go preserves none of R13, R12 or BX across this call. As compiled it
-	// overwrites BX, so the handler receives a wrong faultPC.
-	GO_CALL_1_0(·SaveContextFromFrame, BP)
-
 	// Call HandleUnhandledExceptionAsm(vector, 0, RIP)
 	GO_CALL_3_1(·HandleUnhandledExceptionAsm, R13, R12, BX)
 	TESTQ	AX, AX
 	JZ	generic_halt		// 0 = error, halt
-	MOVQ	AX, R12			// R12 = ThreadContext (signal or next thread)
+	CMPQ	AX, $1
+	JEQ	syscall_check_switch	// program killed: switch to the next thread
+	MOVQ	AX, R12			// R12 = ThreadContext, set up for the handler
 	JMP	load_context_and_iretq
 
 generic_halt:
@@ -1955,6 +1962,9 @@ eret_if_ok:
 
 	// DEBUG: Check RIP in IRETQ frame before returning
 	// SP now points to [RIP, CS, RFLAGS, RSP, SS]
+	// User code may be anywhere; a bad address there is the program's fault.
+	CMPQ	8(SP), $0x08
+	JNE	eret_rip_ok
 	CMPQ	0(SP), $0x100000
 	JAE	eret_rip_ok
 	// Bad RIP — print "!ER=" + RIP + " V=" + vector + "\n"
@@ -2223,6 +2233,8 @@ rflags_no_fix:
 	FLD(R12, ThreadContext_RIP, CX)		// new RIP
 
 	// DEBUG: Validate RIP before IRETQ — catch null/low pointers
+	CMPQ	ThreadContext_CS(R12), $0x08
+	JNE	rip_ok			// user code may be anywhere
 	CMPQ	CX, $0x100000
 	JAE	rip_ok
 	// RIP < 0x100000 — print "!RIP=" + hex_rip + " CTX=" + hex_R12 + "\n"

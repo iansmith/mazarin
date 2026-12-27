@@ -6,10 +6,16 @@ import (
 	"unsafe"
 
 	"mazzy/maz/internal/sigprobe"
+	"mazzy/mazarin/attr"
 	"mazzy/mazarin/sys"
 )
 
 const sigTag = "[sigtest] "
+
+// sigNoMemory is an address where the kernel never puts memory: the end of the
+// mmap area (kmem.UserMmapEnd). An address that was unmapped would not do: the
+// kernel gives a program new memory there when it is used again.
+const sigNoMemory = 0x700000000000
 
 // testSignals is the MAZ-231 stage: the kernel must check what a program
 // gives it for signals. The cases in which it must kill the program are run by
@@ -39,18 +45,12 @@ func sigCase(name string, fn func() string) bool {
 // change nothing then.
 func sigBadPointers() string {
 	const kernelAddr = 0xFFFF800000000000
-	// A page with nothing after it, so that a struct can start in it and end
-	// outside.
-	mem, err := syscall.Mmap(-1, 0, 2*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	mem, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
 	if err != nil {
 		return "mmap: " + err.Error()
 	}
-	page := uintptr(unsafe.Pointer(&mem[0]))
-	mem[0] = 1
 	defer syscall.Munmap(mem)
-	if _, _, e := syscall.RawSyscall(syscall.SYS_MUNMAP, page+4096, 4096, 0); e != 0 {
-		return "munmap: " + e.Error()
-	}
+	page := uintptr(unsafe.Pointer(&mem[0]))
 
 	var before, now sigprobe.Sigaction
 	const sig = uintptr(syscall.SIGUSR1)
@@ -61,7 +61,7 @@ func sigBadPointers() string {
 	if e := action(0, uintptr(unsafe.Pointer(&before))); e != 0 {
 		return "sigaction query: " + e.Error()
 	}
-	for _, bad := range [...]uintptr{8, 1 << 50, kernelAddr, page + 4096 - 16} {
+	for _, bad := range [...]uintptr{8, sigNoMemory, 1 << 50, kernelAddr} {
 		if e := action(bad, 0); e != syscall.EFAULT {
 			return "sigaction from 0x" + sys.Hex64(uint64(bad)) + " returned " + sys.Itoa(int64(e))
 		}
@@ -81,7 +81,7 @@ func sigBadPointers() string {
 		_, _, e := syscall.RawSyscall(syscall.SYS_SIGALTSTACK, ss, old, 0)
 		return e
 	}
-	for _, bad := range [...]uintptr{8, 1 << 50, kernelAddr, page + 4096 - 16} {
+	for _, bad := range [...]uintptr{8, sigNoMemory, 1 << 50, kernelAddr} {
 		if e := stack(bad, 0); e != syscall.EFAULT {
 			return "sigaltstack from 0x" + sys.Hex64(uint64(bad)) + " returned " + sys.Itoa(int64(e))
 		}
@@ -122,33 +122,20 @@ func sigTkill() string {
 // SEGV_MAPERR.
 func sigCode() string {
 	const mapErr, accErr = 1, 2
-	mem, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
-	if err != nil {
-		return "mmap: " + err.Error()
-	}
-	addr := uintptr(unsafe.Pointer(&mem[0]))
 	old, e := sigprobe.Install(syscall.SIGSEGV, 0)
 	if e != 0 {
 		return "sigaction: " + e.Error()
 	}
 	defer sigprobe.Restore(syscall.SIGSEGV, &old)
-	// Read-only memory every program has: its own code.
 	sigprobe.Runs = 0
-	sigprobe.Store(sigReadOnlyAddr())
+	sigprobe.Store(attr.UserConstraintPagesVA) // read-only in every program
 	ro, roRuns := sigprobe.SICode, sigprobe.Runs
-	syscall.Munmap(mem)
-	sigprobe.Store(addr)
+	sigprobe.Store(sigNoMemory)
 	if roRuns != 1 || sigprobe.Runs != 2 || ro != accErr || sigprobe.SICode != mapErr {
 		return "read-only " + sys.Itoa(int64(ro)) + ", unmapped " + sys.Itoa(int64(sigprobe.SICode)) +
 			", handler runs " + sys.Itoa(int64(sigprobe.Runs))
 	}
 	return ""
-}
-
-// sigReadOnlyAddr returns an address in this program's code.
-func sigReadOnlyAddr() uintptr {
-	pc, _, _, _ := runtime.Caller(0)
-	return pc
 }
 
 // sigPrivilegedFlags: a handler asks for kernel mode in the frame it returns.

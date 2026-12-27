@@ -3,8 +3,8 @@
 package main
 
 import (
-	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/usermode"
 )
 
 // x86_64 signal frame layout constants.
@@ -62,19 +62,23 @@ const (
 // linear map (VA→PA walk + KernelVAOffset) since direct userspace access is
 // blocked by SMAP on x86_64.
 //
+// It returns false when the program gave the kernel a signal stack or a handler
+// that cannot be used. The caller must then end the program; the thread's
+// Context is unchanged.
+//
 //go:nosplit
-func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
+func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) bool {
 	signalSP := thread.SignalSP
-	if signalSP == 0 {
-		klog.Errf("[signal] ERROR: no signal stack for TID=%d\n", thread.TID)
-		return
-	}
-
 	l0PA := thread.PageTableL0PA
 
 	// Allocate space on signal stack (grows downward)
 	frameSP := signalSP - uint64(amd64SignalFrameSize)
 	frameSP &= ^uint64(0xF) // 16-byte align
+	// The return address goes below the frame.
+	retAddrSP := frameSP - 8
+	if !signalStackHolds(thread, retAddrSP) || !usermode.PC(action.Handler) {
+		return false
+	}
 
 	// NOTE: Signal stack pages must already be backed by physical memory.
 	// The sigaltstack runtime overlay pre-touches the top 2 pages to trigger
@@ -84,8 +88,12 @@ func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
 	siginfoAddr := frameSP
 	uctxAddr := frameSP + uint64(amd64SiginfoSize)
 
-	// Zero the entire frame through kernel mapping
-	kmem.ZeroUserMemoryWithL0(uintptr(frameSP), uintptr(amd64SignalFrameSize), l0PA)
+	// Zero the entire frame, and the return address, through kernel mapping.
+	// This fails if a page of it is not there. The writes below are to the
+	// same pages, so they cannot fail.
+	if !kmem.ZeroUserMemoryWithL0(uintptr(retAddrSP), uintptr(amd64SignalFrameSize)+8, l0PA) {
+		return false
+	}
 
 	// --- Populate siginfo ---
 	siPtr := uintptr(siginfoAddr)
@@ -145,85 +153,62 @@ func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
 		restorerAddr = action.Restorer
 	}
 	// Place return address below the frame (x86_64 CALL convention)
-	retAddrSP := frameSP - 8
 	kmem.WriteUserUint64WithL0(uintptr(retAddrSP), restorerAddr, l0PA)
 
 	thread.Context.RSP = retAddrSP
 	thread.Context.RIP = action.Handler
 
+	thread.Context.RFLAGS = usermode.HandlerRFLAGS(thread.Context.RFLAGS)
+
 	// RBP = 0 for clean frame
 	thread.Context.RBP = 0
 	// R14 (g), FSBase remain as-is — sigtrampgo reads g from TLS
+	return true
 }
 
-// RestoreFromSignalFrame reads the ucontext from the signal frame and
-// copies register values back into the thread's Context.
+// RestoreFromSignalFrame copies the registers in the signal frame back into the
+// thread's Context. The program can have changed them, so what it may not have
+// is left out: the code goes on in user mode with interrupts on.
 //
-//go:nosplit
-func RestoreFromSignalFrame(t *Thread) {
+// FSBase is not in the frame. It is a register that a handler can change for
+// good, with arch_prctl, so the system call exit puts the live one in Context.
+//
+// It returns false when the program cannot go on: the frame cannot be read, or
+// its PC is not a user address. Context is then a mix of old and new.
+func RestoreFromSignalFrame(t *Thread) bool {
 	ucPtr := uintptr(t.SignalUctxAddr)
 	if ucPtr == 0 {
-		return
+		return false
 	}
 
 	l0PA := t.PageTableL0PA
-
-	// Restore registers from sigcontext
-	scBase := ucPtr + amd64UcSigctx
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR8, l0PA); ok {
-		t.Context.R8 = v
+	ok := true
+	reg := func(off uintptr) uint64 {
+		v, read := kmem.ReadUserUint64WithL0(ucPtr+amd64UcSigctx+off, l0PA)
+		ok = ok && read
+		return v
 	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR9, l0PA); ok {
-		t.Context.R9 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR10, l0PA); ok {
-		t.Context.R10 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR11, l0PA); ok {
-		t.Context.R11 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR12, l0PA); ok {
-		t.Context.R12 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR13, l0PA); ok {
-		t.Context.R13 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR14, l0PA); ok {
-		t.Context.R14 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scR15, l0PA); ok {
-		t.Context.R15 = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRDI, l0PA); ok {
-		t.Context.RDI = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRSI, l0PA); ok {
-		t.Context.RSI = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRBP, l0PA); ok {
-		t.Context.RBP = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRBX, l0PA); ok {
-		t.Context.RBX = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRDX, l0PA); ok {
-		t.Context.RDX = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRAX, l0PA); ok {
-		t.Context.RAX = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRCX, l0PA); ok {
-		t.Context.RCX = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRSP, l0PA); ok {
-		t.Context.RSP = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scRIP, l0PA); ok {
-		t.Context.RIP = v
-	}
-	if v, ok := kmem.ReadUserUint64WithL0(scBase+scEFLAGS, l0PA); ok {
-		t.Context.RFLAGS = v
-	}
+	t.Context.R8 = reg(scR8)
+	t.Context.R9 = reg(scR9)
+	t.Context.R10 = reg(scR10)
+	t.Context.R11 = reg(scR11)
+	t.Context.R12 = reg(scR12)
+	t.Context.R13 = reg(scR13)
+	t.Context.R14 = reg(scR14)
+	t.Context.R15 = reg(scR15)
+	t.Context.RDI = reg(scRDI)
+	t.Context.RSI = reg(scRSI)
+	t.Context.RBP = reg(scRBP)
+	t.Context.RBX = reg(scRBX)
+	t.Context.RDX = reg(scRDX)
+	t.Context.RAX = reg(scRAX)
+	t.Context.RCX = reg(scRCX)
+	t.Context.RSP = reg(scRSP)
+	t.Context.RIP = reg(scRIP)
+	t.Context.RFLAGS = usermode.RFLAGS(reg(scEFLAGS))
+	t.Context.CS = userCS
+	t.Context.SS = userSS
 
 	t.SignalUctxAddr = 0 // Consumed
+	return ok && usermode.PC(t.Context.RIP)
 }

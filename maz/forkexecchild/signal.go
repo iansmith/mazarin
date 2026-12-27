@@ -41,7 +41,7 @@ func runSignalCase(name string) int {
 	switch name {
 	case "bad-pc":
 		return poke(sigprobe.OffPC, outside)
-	case "no-fp-record":
+	case "no-fp-record": // ARM64 only: the x86_64 frame has no such record
 		return poke(sigprobe.OffFP, 0)
 	case "no-frame":
 		syscall.RawSyscall(syscall.SYS_RT_SIGRETURN, 0, 0, 0)

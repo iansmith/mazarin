@@ -2,12 +2,11 @@
 
 package ksyscall
 
+import "mazzy/kmazarin/usermode"
+
 // arch_prctl constants
 const (
 	archSetFS = 0x1002 // Set FS base address
-
-	// userAddrEnd is the end of user memory, as Linux has it (TASK_SIZE_MAX).
-	userAddrEnd = 1<<47 - 4096
 )
 
 // NewFSBase is the FS_BASE that arch_prctl was given, if NewFSBaseSet is not 0.
@@ -29,7 +28,7 @@ func SyscallArchPrctl(code, addr, _, _, _, _ uint64) int64 {
 	if code != archSetFS {
 		return -22 // EINVAL
 	}
-	if addr >= userAddrEnd {
+	if addr >= usermode.End {
 		return -1 // EPERM. WRMSR would fault on an address that is not canonical.
 	}
 	NewFSBase = addr
