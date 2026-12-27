@@ -26,7 +26,7 @@ func WaitForCoreServices(maxWaitSeconds int) error {
 // needs, or nil), then makes its scratch directory and moves into it. It panics,
 // naming who, if the core services or the directory fail.
 func EnterScratchDir(who string, waitMore func()) string {
-	if err := sys.WaitForCoreServices(20); err != nil {
+	if err := sys.WaitForCoreServices(sys.DependencyWaitSeconds); err != nil {
 		panic(fmt.Sprintf("[%s] FATAL: core services: %v", who, err))
 	}
 	if waitMore != nil {

@@ -145,6 +145,13 @@ func handleList(cs *collectionStore, ms *MessageStore, respCh chan<- shared.Resp
 	}()
 }
 
+// signalReady lets the programs that wait for maildb go on. The line goes to
+// the serial console, where boot-grade looks for it.
+func signalReady() {
+	sys.SetReady(true)
+	fmt.Println("[maildb] Ready=true")
+}
+
 func init() { mazhost.PinEntry(MazarinMain, nil) }
 
 // MazarinMain is the .maz plugin entry point. Identical semantics to main();
@@ -225,7 +232,7 @@ func main() {
 		csNew := newCollectionStore(db, msNew)
 		importCS = csNew
 		mh.setStores(db, msNew, csNew)
-		sys.SetReady(true)
+		signalReady()
 		mlogInfo("[maildb] Ready=true (first message in badger, fti+import in background)")
 		sys.StartMemStatsLogger("maildb", 0)
 	}
@@ -333,7 +340,7 @@ func main() {
 		ms = newMessageStore(ir.db)
 		cs = newCollectionStore(ir.db, ms)
 		mh.setStores(ir.db, ms, cs)
-		sys.SetReady(true)
+		signalReady()
 		mlogInfo("[maildb] Ready=true (import complete, no early-ready)")
 	}
 

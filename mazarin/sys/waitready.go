@@ -2,13 +2,14 @@ package sys
 
 import "time"
 
-// DependencyWaitSeconds is the limit for a shepherd that cannot work without
-// another one. It only has to catch a dependency that hangs: one that exits is
-// reported at once as ErrShepherdDied. It is long because during the boot every
-// shepherd starts at the same time. Measured on one emulated CPU: a single file
-// operation takes 0.25 to 0.75 s, and fti needs 9 s from its main to ready, on a
-// slower boot over 20 s (MAZ-164: maildb gave up after 20 s and panicked while
-// fti was still starting). It is below the 300 s that mail waits for maildb.
+// DependencyWaitSeconds is the limit for a shepherd that waits for one it
+// needs. It only has to catch a dependency that hangs or was never launched:
+// one that exits after a poll has seen it is reported at once as
+// ErrShepherdDied. It is long because during the boot every shepherd starts at
+// the same time. Measured on one emulated CPU: a single file operation takes
+// 0.25 to 0.75 s, and fti needs 9 s from its main to ready, on a slower boot
+// over 20 s (MAZ-164: maildb gave up after 20 s and panicked while fti was
+// still starting). It is below the 300 s that mail waits for maildb.
 const DependencyWaitSeconds = 180
 
 // WaitForShepherdReady polls until the named shepherd exists and has called

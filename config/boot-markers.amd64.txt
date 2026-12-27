@@ -52,6 +52,9 @@
 # No program here calls a paid service; see the note on sophie in
 # config/boot-markers.arm64.txt.
 
+# maildb, which waits for fti: with a mailbox or without one
+[maildb] Ready=true
+
 # transfertest (server) + transferprobe (client): mazarin/transfer Mode 1
 [transferprobe] PASS Reserve+Write+Commit
 [transfertest] PASS Mode 1 round-trip

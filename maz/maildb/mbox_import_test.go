@@ -33,6 +33,19 @@ func TestMailImportMissingMailboxIsEmpty(t *testing.T) {
 	}
 }
 
+// An import that fails still returns the database, so that maildb becomes ready
+// with what there is.
+func TestMailImportErrorKeepsTheDatabase(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, _, err := importForTest(t, filepath.Join(file, "current.mbox")) // ENOTDIR
+	if err == nil || db == nil {
+		t.Fatalf("mailImport = db %v, err %v; want a database and an error", db != nil, err)
+	}
+}
+
 func TestMailImportReadsMbox(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "current.mbox")
 	mbox := "From a@example.com Mon Jan  5 10:00:00 2026\n" +

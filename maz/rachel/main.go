@@ -1516,7 +1516,7 @@ func startInput() *InputAcquirer {
 // waitForFS waits for the fs shepherd and returns the host's client for it.
 func waitForFS() fsclient.FSClient {
 	// Wait for fs shepherd to be ready before loading .maz files.
-	if err := sys.WaitForShepherdReady("fs", 10); err != nil {
+	if err := sys.WaitForShepherdReady("fs", sys.DependencyWaitSeconds); err != nil {
 		panic(fmt.Sprintf("[rachel] FATAL: fs: %v", err))
 	}
 

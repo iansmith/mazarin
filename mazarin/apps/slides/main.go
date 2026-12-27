@@ -182,7 +182,7 @@ func main() {
 	attr.Init()
 	mancini.Init()
 
-	if err := sys.WaitForCoreServices(20); err != nil {
+	if err := sys.WaitForCoreServices(sys.DependencyWaitSeconds); err != nil {
 		panic(fmt.Sprintf("[slides] FATAL: core services: %v", err))
 	}
 	rachelSID := sys.MustGetShepherdByName("rachel")
