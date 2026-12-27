@@ -1104,7 +1104,7 @@ tasks:
       # filter. kmazarin/testpkgs fails this task when a package with tests is
       # missing from this line (MAZ-254), so add a new one here. './kmazarin/...'
       # cannot replace the list: most kernel packages do not build for the host.
-      - '{{.GO}} test -v ./kmazarin/ds/ ./kmazarin/kirq/ ./kmazarin/kmem/mapfail/ ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./kmazarin/proc/... ./kmazarin/testpkgs/ ./kmazarin/vfork/'
+      - '{{.GO}} test -v ./kmazarin/ds/ ./kmazarin/kirq/ ./kmazarin/kmem/heapmmap/ ./kmazarin/kmem/mapfail/ ./kmazarin/ksync/... ./kmazarin/ksyscall/replygate/... ./kmazarin/proc/... ./kmazarin/testpkgs/ ./kmazarin/vfork/'
       # mazlink/mazdl contract tests; they need bin/mazlink, so they are their
       # own task with the tool builds as deps (MAZ-257).
       - task: mazarin:mazdl-test

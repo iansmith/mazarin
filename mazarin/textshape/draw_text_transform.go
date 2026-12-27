@@ -33,16 +33,24 @@ type glyphMatrix struct {
 	xx, yx, xy, yy float32
 }
 
+// glyphMatrixOf returns the 2×2 of m as it is.
+func glyphMatrixOf(m Matrix) glyphMatrix {
+	return glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
+}
+
 // newGlyphMatrix returns the 2×2 of m without the rounding noise of a
 // composed matrix (matrixEpsilon): scale(s) rotate(360deg) is the glyph
-// matrix of scale(s), and takes the same route to the same pixels.
+// matrix of scale(s), and takes the same route to the same pixels. A turn is a
+// quarter turn when its 2×2 is one in 1024ths, as Skia rounds it (relaxed).
 func newGlyphMatrix(m Matrix) glyphMatrix {
-	gm := glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
+	gm := glyphMatrixOf(m)
 	if m.isAxisAligned() {
 		gm.xy, gm.yx = 0, 0
 		if math.Abs(m.XX-m.YY) < matrixEpsilon {
 			gm.yy = gm.xx
 		}
+	} else if glyphMatrixOf(m.relaxed()).isQuarterTurn() {
+		gm.xx, gm.yy = 0, 0
 	}
 	return gm
 }
@@ -61,6 +69,14 @@ var identityGlyphMatrix = glyphMatrix{xx: 1, yy: 1}
 
 // isAxisAligned reports whether m only scales (or mirrors) along the axes.
 func (m glyphMatrix) isAxisAligned() bool { return m.xy == 0 && m.yx == 0 }
+
+// isQuarterTurn reports whether m turns the glyph a quarter turn, whatever its
+// scale along each axis and mirrored or not. Skia hints such a glyph as it
+// does an upright one (isAxisAligned, src/ports/SkTypeface_fontations.cpp:113-116,
+// 327-331 @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
+func (m glyphMatrix) isQuarterTurn() bool {
+	return m.xx == 0 && m.yy == 0 && m.xy != 0 && m.yx != 0
+}
 
 // glyphRaster splits the 2×2 of m, for glyphs of the font of, into the
 // pixels per em to rasterize at and the matrix left to apply to the
@@ -219,9 +235,9 @@ func (dc *DrawContextImpl) drawGlyphMasks(of *openedFont, m Matrix, run placedGl
 		// Masks are rasterized for a pen on the pixel grid. Along the axes
 		// the pen snaps as on the untransformed route (x floored, y
 		// rounded), so text under a scale has the pixels of the same text
-		// in a font of the scaled size; otherwise no axis is the line's,
-		// and both round to the nearest pixel, Skia's rounding for glyphs
-		// without sub-pixel positioning
+		// in a font of the scaled size; otherwise both round to the nearest
+		// pixel, which keeps the edges fitAcrossLine fits on whole pixels:
+		// Skia's rounding for glyphs without sub-pixel positioning
 		// (SkGlyphPositionRoundingSpec::HalfAxisSampleFreq,
 		// src/core/SkGlyph.cpp:697-700 @ skia
 		// d19e557ac3175dc4f9e52d86dd1476c4dfe06a3e).
@@ -280,14 +296,81 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 	dc.Fill()
 }
 
+// fitAcrossLine returns the grid-fitting of an outline from lo to hi across its
+// line, in pixels from the baseline: a stretch that puts both edges on whole
+// pixels, at least one apart. It stands for the hinting of the font. The
+// baseline stays, so the glyphs of a line keep a common one: the outline is
+// stretched on each side of it by itself. One wholly on one side, as an equals
+// sign, is stretched from its edge nearest to the baseline.
+//
+// Each glyph is fitted by itself, so the overshoot of a round letter can round
+// to a pixel more than the flat edge of its neighbour does.
+func fitAcrossLine(lo, hi float32) func(float32) float32 {
+	fitLo, fitHi := float32(math.Round(float64(lo))), float32(math.Round(float64(hi)))
+	if fitLo == fitHi {
+		// The pixel is on the side with more of the outline.
+		if -lo > hi {
+			fitLo--
+		} else {
+			fitHi++
+		}
+	}
+	// The point the outline is stretched from, and its place.
+	fixed, fitFixed := min(max(lo, 0), hi), min(max(fitLo, 0), fitHi)
+	// Dividing first keeps the edges exactly on their pixels.
+	return func(v float32) float32 {
+		switch {
+		case v < fixed:
+			return fitFixed - (fixed-v)/(fixed-lo)*(fitFixed-fitLo)
+		case v > fixed:
+			return fitFixed + (v-fixed)/(hi-fixed)*(fitHi-fitFixed)
+		}
+		return fitFixed
+	}
+}
+
+// isBar reports whether an outline is one horizontal bar: a single contour,
+// wider than tall, with no point between its top and its bottom edge.
+func isBar(outline goFont.GlyphOutline) bool {
+	box := outlineBox(outline)
+	contours := 0
+	for _, seg := range outline.Segments {
+		if seg.Op == ot.SegmentOpMoveTo {
+			contours++
+		}
+		for _, p := range seg.ArgsSlice() {
+			if p.Y != box.minY && p.Y != box.maxY {
+				return false
+			}
+		}
+	}
+	return contours == 1 && box.maxX-box.minX > box.maxY-box.minY
+}
+
+// fitBarAcrossLine returns the grid-fitting of a bar off the baseline, as a
+// hyphen: a shift that puts its top edge on a whole pixel. Hinting aligns a
+// single stem and keeps its thickness, which so grows evenly with the font
+// size.
+func fitBarAcrossLine(top float32) func(float32) float32 {
+	fitTop := float32(math.Round(float64(top)))
+	return func(v float32) float32 { return fitTop + (v - top) }
+}
+
 // renderGlyphTransformed is [RenderGlyph] for an outline mapped through m.
 // The returned info carries the mask's size and its place relative to the
 // pen (DrMin*, DrMax*, Width, Height); Advance is not set.
 //
 // Under an axis-aligned m the vertical extent is grid-fitted as in
-// RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY). Any
-// other m gets no grid-fitting, as FreeType does not hint a rotated or
-// skewed outline: both mask origins are floored.
+// RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY). Under a
+// quarter turn the horizontal one is, by fitAcrossLine, or by fitBarAcrossLine
+// for a bar off the baseline. With a different scale along each axis that is at
+// the size the glyph has across its line on the device, and the scale along the
+// line only stretches it: Skia hints at that size
+// (SkScalerContextRec::computeMatrices with PreMatrixScale::kVertical,
+// src/core/SkScalerContext.cpp:1060-1065, 1092-1093 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b). Any other m gets no
+// grid-fitting, as Skia does not hint a rotated or skewed outline: both mask
+// origins are floored.
 func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix) (*GlyphInfo, []byte) {
 	outline, ok := glyphOutline(face, gid)
 	if !ok {
@@ -309,8 +392,20 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		}
 	}
 
+	fitX := func(x float32) float32 { return x }
+	if m.isQuarterTurn() {
+		if (minX > 0 || maxX < 0) && isBar(outline) {
+			top, _ := pt(ot.SegmentPoint{Y: outlineBox(outline).maxY})
+			fitX = fitBarAcrossLine(top)
+		} else {
+			fitX = fitAcrossLine(minX, maxX)
+		}
+		minX, maxX = fitX(minX), fitX(maxX)
+	}
+
 	// Pixel bounds, with 1px of trailing padding for anti-aliasing.
 	pixMinX := int(math.Floor(float64(minX)))
+	offX := float32(pixMinX)
 	w := int(math.Ceil(float64(maxX))) + 1 - pixMinX
 	pixMinY := int(math.Floor(float64(minY)))
 	offY := float32(pixMinY)
@@ -325,10 +420,9 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 	}
 
 	r := vector.NewRasterizer(w, h)
-	offX := float32(pixMinX)
 	at := func(p ot.SegmentPoint) (float32, float32) {
 		x, y := pt(p)
-		return x - offX, y - offY
+		return fitX(x) - offX, y - offY
 	}
 	for _, seg := range outline.Segments {
 		ax, ay := at(seg.Args[0])
