@@ -93,13 +93,14 @@ func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
 	return float32(of.size), gm
 }
 
-// splitUnhinted splits text of the given size under m as Skia does for a glyph
-// it does not hint, to 1/64 pixel: the size its outline is scaled to, and the
-// matrix left to apply. That is m in 1024ths ([Matrix.relaxed]) with the size
-// along the text's y axis taken out (strikeSize), which the font scaler then
-// truncates (Scale26Dot6::new, skrifa 0.49.0, src/outline/glyf/mod.rs:433-441 @
-// 47a301615fd95acf0da9fb7dbcd0ea7c7df36943).
-func (m glyphMatrix) splitUnhinted(size float32) (float32, glyphMatrix) {
+// splitScale splits text of the given size under m as Skia does: the size the
+// outline is scaled to and rounded at, and the matrix left to apply. That is m in
+// 1024ths ([Matrix.relaxed]) with the size along the text's y axis taken out
+// (strikeSize), which the font scaler then truncates to 1/64 pixel
+// (Scale26Dot6::new, skrifa 0.49.0, src/outline/glyf/mod.rs:433-441 @
+// 47a301615fd95acf0da9fb7dbcd0ea7c7df36943). Anti-aliased masks are not rounded
+// and do without.
+func (m glyphMatrix) splitScale(size float32) (float32, glyphMatrix) {
 	m = glyphMatrixOf(Matrix{XX: float64(m.xx), YX: float64(m.yx), XY: float64(m.xy), YY: float64(m.yy)}.relaxed())
 	s := m.strikeSize(1)
 	if s == 0 {
@@ -499,7 +500,8 @@ const transformedGlyphCacheBytes = 8 << 20
 const transformedGlyphEntryBytes = 128
 
 // transformedGlyphCache holds the glyph masks rasterized through a matrix,
-// the counterpart of Skia's strike keyed on fPost2x2, and all colour glyphs.
+// the counterpart of Skia's strike keyed on fPost2x2, all colour glyphs, and the
+// masks of all text without anti-aliasing ([SetFontAntiAlias]).
 type transformedGlyphCache struct {
 	mu     sync.Mutex
 	glyphs map[transformedGlyphKey]*transformedGlyph
@@ -524,8 +526,8 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid
 		cost += g.color.rasterize(transformedGlyphCacheBytes - cost)
 	} else {
 		var info *GlyphInfo
-		if !key.antiAlias && !m.isAxisAligned() && !m.isQuarterTurn() {
-			size, m = m.splitUnhinted(size)
+		if !key.antiAlias {
+			size, m = m.splitScale(size)
 		}
 		scale := size / float32(of.face.Upem())
 		if m == identityGlyphMatrix {

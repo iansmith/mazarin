@@ -99,8 +99,8 @@ type HarfBuzzTextLayout struct {
 	// key, so runs shaped with a slot's earlier font are never returned for
 	// its current one.
 	slotGeneration [MaxFonts]uint32
-	// transformed holds glyph masks rasterized through a draw matrix, and
-	// colour glyphs.
+	// transformed holds glyph masks rasterized through a draw matrix, colour
+	// glyphs, and all masks without anti-aliasing.
 	transformed transformedGlyphCache
 }
 
@@ -345,10 +345,15 @@ func (tl *HarfBuzzTextLayout) placeGlyph(fontID int32, gid uint32, x, y int32) (
 	}, nil
 }
 
-// glyphMask returns the mask of a glyph that placeGlyph draws.
+// glyphMask returns the mask of a glyph that placeGlyph draws from its outline.
 func (tl *HarfBuzzTextLayout) glyphMask(fontID int32, gid uint32) (*GlyphInfo, []byte, error) {
 	if of := tl.openedFont(fontID); of != nil && !fontAntiAlias() {
-		g := tl.transformedGlyph(of, float32(of.size), gid, identityGlyphMatrix)
+		size := float32(of.size)
+		if of.hasBitmap(gid, size) { // which transformedGlyph would return
+			info, alpha := renderGlyph(of.face, goFont.GID(gid), of.scale(), false)
+			return info, alpha, nil
+		}
+		g := tl.transformedGlyph(of, size, gid, identityGlyphMatrix)
 		return &g.info, g.alpha, nil
 	}
 	return tl.provider.GlyphByGID(fontID, gid)

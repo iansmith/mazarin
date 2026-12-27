@@ -100,7 +100,7 @@ const maxCurveShift = 6
 // toFDot6 truncates pixels to 1/64 (SkFloatToFDot6, src/core/SkFDot6.h:67).
 func toFDot6(v float32) int { return int(v * 64) }
 
-// roundFDot6 returns the first row or column whose centre is not before v
+// roundFDot6 returns the first row or column whose centre is after v
 // (SkFDot6Round, src/core/SkFDot6.h:57).
 func roundFDot6(v int) int { return (v + 32) >> 6 }
 
