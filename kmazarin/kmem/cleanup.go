@@ -63,6 +63,19 @@ func releasePTPage(pa uintptr) bool {
 	return releasePageByPA(pa)
 }
 
+// ReleaseKernelHeapFrame frees the frame of a kernel heap page that has just been
+// unmapped by ReleaseKernelPage. Like all kernel frames it is pinned, and
+// ReleasePageByPA would keep it for good. A frame of any other type stays.
+// Returns true if the frame was freed.
+func ReleaseKernelHeapFrame(pa uintptr) bool {
+	desc := GetPageDescriptor(pa)
+	if desc == nil || desc.Type != PageKernelHeap {
+		return false
+	}
+	ClearPageDescriptorFlags(desc, PD_PINNED)
+	return releasePageByPA(pa)
+}
+
 // ReleasePageByPA decrements the refcount for the physical page at pa and
 // frees it back to the buddy allocator when refcount reaches zero.
 // Returns true if the page was freed.

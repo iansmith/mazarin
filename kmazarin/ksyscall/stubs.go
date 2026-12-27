@@ -226,7 +226,7 @@ func SyscallMadvise(addr, length, advice, _, _, _ uint64) int64 {
 		for va := alignedAddr; va < alignedEnd; va += pageSize {
 			pa := kmem.ReleaseKernelPage(uintptr(va))
 			if pa != 0 {
-				kmem.ReleasePageByPA(pa)
+				kmem.ReleaseKernelHeapFrame(pa)
 			}
 		}
 		restoreIRQs(savedDAIF)

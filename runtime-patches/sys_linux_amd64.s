@@ -392,15 +392,20 @@ TEXT runtime·callCgoMunmap(SB),NOSPLIT,$16-16
 
 // madvise - give heap pages back, as on ARM64. The runtime then takes them for
 // zeroed and does not clear them before it allocates them again, so this must
-// not report success without doing it (MAZ-284). Before the kernel's own system
-// call handler is installed, clear the memory instead.
+// not report success without doing it (MAZ-284). Before SetSyscallReady it
+// clears the memory instead. Other advice, about huge pages, needs no action.
 TEXT runtime·madvise(SB),NOSPLIT,$0
 	MOVQ	addr+0(FP), DI
 	MOVQ	n+8(FP), SI
+	MOVL	advice+16(FP), DX
+	CMPL	DX, $4			// MADV_DONTNEED
+	JE	madvise_release
+	CMPL	DX, $8			// MADV_FREE
+	JNE	madvise_done
+madvise_release:
 	MOVL	runtime·kmazarinSyscallReady(SB), AX
 	TESTL	AX, AX
 	JZ	madvise_early
-	MOVL	advice+16(FP), DX
 	MOVL	$SYS_madvise, AX
 	INT	$0x80
 	MOVL	AX, ret+24(FP)
@@ -411,6 +416,7 @@ madvise_early:
 	XORL	AX, AX
 	CLD
 	REP;	STOSQ
+madvise_done:
 	MOVL	$0, ret+24(FP)
 	RET
 
