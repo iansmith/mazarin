@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"unsafe"
 )
 
@@ -70,30 +71,44 @@ func pcs(start uintptr) []uintptr {
 	}
 }
 
-// afterCallOf returns the return addresses of the calls that the function at
-// start makes to functions whose name begins with callee.
-func afterCallOf(start uintptr, callee string) []uintptr {
-	var out []uintptr
+// call is a call instruction, or the jump of a wrapper that ends with its
+// call: the start of the function it goes to and the address behind it.
+type call struct{ target, ret uintptr }
+
+// callsTo returns the calls that the function at start makes to functions
+// whose name begins with callee.
+func callsTo(start uintptr, callee string) []call {
+	var out []call
 	for _, pc := range pcs(start) {
-		var target, ret uintptr
+		var c call
 		if runtime.GOARCH == "arm64" {
 			w := *(*uint32)(unsafe.Pointer(pc))
-			if w>>26 != 0x25 { // BL
+			if op := w >> 26; op != 0x25 && op != 0x05 { // BL, B
 				continue
 			}
-			target, ret = pc+uintptr(int64(int32(w<<6)>>6)*4), pc+4
+			c = call{pc + uintptr(int64(int32(w<<6)>>6)*4), pc + 4}
 		} else {
 			b := (*[5]byte)(unsafe.Pointer(pc))
-			if b[0] != 0xE8 { // CALL rel32
+			if b[0] != 0xE8 && b[0] != 0xE9 { // CALL, JMP rel32
 				continue
 			}
-			target, ret = pc+5+uintptr(int64(int32(binary.LittleEndian.Uint32(b[1:])))), pc+5
+			c.ret = pc + 5
+			c.target = c.ret + uintptr(int64(int32(binary.LittleEndian.Uint32(b[1:]))))
 		}
-		if f := runtime.FuncForPC(target); f != nil && f.Entry() == target && strings.HasPrefix(f.Name(), callee) {
-			out = append(out, ret)
+		if f := runtime.FuncForPC(c.target); f != nil && f.Entry() == c.target && strings.HasPrefix(f.Name(), callee) {
+			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// wrapped returns the assembly function behind the compiler's wrapper fn.
+func wrapped(fn any, name string) uintptr {
+	calls := callsTo(entry(fn), name)
+	if len(calls) != 1 {
+		panic(fmt.Sprint(name, ": want one call in the wrapper, found ", len(calls)))
+	}
+	return calls[0].target
 }
 
 // report prints the distinct answers for the given addresses.
@@ -112,11 +127,17 @@ func main() {
 	work := entry(plain)
 
 	report("plain", sp, pcs(work)...)
-	report("after-write-barrier-call", sp, afterCallOf(entry(storePointer), "runtime.gcWriteBarrier")...)
+	var slots []uintptr
+	for _, c := range callsTo(entry(storePointer), "runtime.gcWriteBarrier") {
+		slots = append(slots, c.ret)
+	}
+	report("after-write-barrier-call", sp, slots...)
 	report("runtime-function", sp, pcs(entry(runtime.GC))...)
+	report("sync-function", sp, pcs(entry((*sync.Pool).Get))...)
 	report("no-function", sp, 8)
-	report("assembly", sp, pcs(entry(otherAssembly))...)
-	report("wait-for-interrupt", sp, pcs(entry(WaitForInterrupt))...)
+	report("assembly", sp, pcs(wrapped(otherAssembly, "main.otherAssembly"))...)
+	report("wait-for-interrupt", sp, pcs(wrapped(WaitForInterrupt, "main.WaitForInterrupt"))...)
+	report("wait-for-interrupt-wrapper", sp, pcs(entry(WaitForInterrupt))...)
 	// The goroutine stack is far smaller than this distance.
 	report("stack-below", sp-1<<30, work)
 	report("stack-above", sp+1<<30, work)

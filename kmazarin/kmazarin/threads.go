@@ -1165,13 +1165,15 @@ func ProcessDeadlinesTopHalf() {
 	schedulerLock.Unlock()
 	RestoreIRQs(savedDAIF)
 
-	// Post-lock work that may allocate or do channel ops.
-	// Extracted to a separate function so it is NOT nosplit.
+	// Post-lock work, in a function of its own so that it is NOT nosplit.
 	processDeadlinesPostLock(cnt)
 }
 
 // processDeadlinesPostLock handles work after the scheduler lock is released
-// in ProcessDeadlinesTopHalf. NOT nosplit — can do channel sends safely.
+// in ProcessDeadlinesTopHalf. It is not nosplit, but it still runs on top of
+// whatever the interrupt found: no channel operation, no allocation, no
+// pointer store that needs a write barrier. It asks for the periodic reports
+// with a flag, which relayReportRequests turns into channel sends on thread 0.
 //
 //go:noinline
 func processDeadlinesPostLock(cnt uint64) {
@@ -1181,23 +1183,13 @@ func processDeadlinesPostLock(cnt uint64) {
 	}
 
 	// Epoch status every ~10 seconds (~330 Hz timer → 3300 ticks).
-	// Increment counter and wake channel. The bottom-half goroutine deduplicates
-	// by comparing its last-seen counter value, so multiple wakeups between
-	// goroutine scheduling produce only one status print.
-	if cnt%3300 == 0 && cnt > 0 {
-		atomic.AddUint64(&epochStatusCounter, 1)
-		select {
-		case epochStatusChan <- struct{}{}:
-		default:
-		}
+	if cnt%3300 == 0 {
+		atomic.StoreUint32(&epochStatusWanted, 1)
 	}
 
 	// Page audit every ~30 seconds (~330 Hz timer → 9900 ticks).
-	if cnt%9900 == 0 && cnt > 0 {
-		select {
-		case pageAuditChan <- struct{}{}:
-		default:
-		}
+	if cnt%9900 == 0 {
+		atomic.StoreUint32(&pageAuditWanted, 1)
 	}
 }
 
@@ -1206,23 +1198,40 @@ func processDeadlinesPostLock(cnt uint64) {
 // hits the UART; the detailed breakdown goes to stderr (ring when linux is
 // up, UART when not).
 //
-// epochStatusCounter is incremented by processDeadlinesPostLock every ~10s.
-// The bottom-half goroutine compares against its local copy to deduplicate.
-var epochStatusCounter uint64
+// epochStatusWanted asks for that report, pageAuditWanted for the page audit
+// (1 = wanted). Set in interrupt and system call context, taken by
+// relayReportRequests.
+var (
+	epochStatusWanted uint32
+	pageAuditWanted   uint32
+)
 
 // RequestEpochStatusDump asks the bottom-half goroutine to print one
 // extra [status] snapshot. Wired into ksyscall.EpochStatusDumpFn so
 // that .maz programs can request a dump via sys.DumpKernelStatus when
 // they observe an interesting event (slow syscall, async error, etc.).
-// Safe to call from any context — it just bumps a counter and pokes
-// a buffered channel (drops if already pending).
+// Safe to call from any context: it only sets a flag.
 //
 //go:nosplit
 func RequestEpochStatusDump() {
-	atomic.AddUint64(&epochStatusCounter, 1)
-	select {
-	case epochStatusChan <- struct{}{}:
-	default:
+	atomic.StoreUint32(&epochStatusWanted, 1)
+}
+
+// relayReportRequests passes the requests above on to the goroutines that
+// carry them out. Called from KernelIdleLoop. A send that finds the channel's
+// buffer full is dropped: that goroutine already has a report to print.
+func relayReportRequests() {
+	if atomic.SwapUint32(&epochStatusWanted, 0) != 0 {
+		select {
+		case epochStatusChan <- struct{}{}:
+		default:
+		}
+	}
+	if atomic.SwapUint32(&pageAuditWanted, 0) != 0 {
+		select {
+		case pageAuditChan <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -1383,6 +1392,17 @@ func printEpochStatus() {
 			atomic.LoadUint32(&dbgPWakeEL1h), atomic.LoadUint32(&dbgPWakeNoG0))
 	}
 
+	// Interrupts that did not switch away from a kernel thread, and the longest
+	// time user threads waited for that (switch_refusal.go).
+	if refused := atomic.LoadUint64(&switchRefusals); refused > 0 {
+		var longestMs uint64
+		if freq > 0 {
+			longestMs = switchRefusedLongest * 1000 / freq
+		}
+		extra += fmt.Sprintf("  switch refused: %d longest=%dms reason=%d pc=%#x\n",
+			refused, longestMs, switchRefusedReason, switchRefusedPC)
+	}
+
 	klog.Criticalf("[status] ",
 		"uptime=%ds syscalls=%d timer=%dHz ctx_switches=%d\n"+
 			"  threads: running=%d ready=%d futex=%d sleep=%d softirq=%d uring=%d blk_io=%d delegate=%d\n"+
@@ -1438,6 +1458,7 @@ func KernelIdleLoop() {
 		epollKW.Relay()
 		uringConnectKW.Relay()
 		cloneExecKW.Relay()
+		relayReportRequests()
 
 		// Reclaim pages of shepherds that died since the last iteration. Runs here
 		// on thread 0's growable stack with no scheduler lock held, so the heavy
@@ -3643,23 +3664,10 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 		return 0
 	}
 
-	// MAZ-147 (SKIP): never INVOLUNTARILY preempt g0 while it holds m.locks. The
-	// timer-preempt funnel has no m.locks checkpoint, so switching g0 out here leaks
-	// the count onto the borrowed m0 — the CONFIRMED dominant leak (PREEMPT-G0-LEAK
-	// ×6/9 boots, varied rips; design §8c) behind `schedule: holding locks`. Mirror
-	// stock Go's "m.locks ⇒ non-preemptible": leave g0 running; it finishes its short
-	// critical section (then preemptible) or reaches lock2 backoff → usleep (the
-	// VOLUNTARY yield, checkpointed by R1's save/restore). lock2 active-spin is
-	// bounded → no livelock. Placed before the lock AND before boostThread0ForPendingWork
-	// so this single early-return skips the WHOLE preemption attempt (the normal scheduler
-	// below and the boost) when g0 holds m.locks. (boostThread0ForPendingWork only fires
-	// when thread0 is Ready — i.e. NOT the running thread — so it cannot itself switch a
-	// running g0 out; the early return covers the preempt path here.) Both arches
-	// (arm64 ported, design §10). Reads the LIVE interrupted g from the frame (oldThread.Context
-	// isn't refreshed until SaveContextFromFrame below). Mirrors the gspUnsafeKernelResume
-	// skip above. (Option A is rejected ONLY for the mandatory-yield usleep path — C1;
-	// it is correct here, where preemption is involuntary.)
-	if g0PreemptHoldsMLocks(uintptr(framePtr)) {
+	// MAZ-284: never take the CPU from a kernel thread in the middle of work
+	// that a user thread's system call would then continue on (see
+	// switch_refusal.go). Before the boost below, which switches too.
+	if refuseSwitch(oldThread, uintptr(framePtr), sf.CurrentTime(0)) {
 		return 0
 	}
 

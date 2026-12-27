@@ -9,9 +9,9 @@ import (
 
 // MAZ-147 — checkpoint runtime `m.locks` across the kernel's raw context switch so
 // a leaked count on the borrowed g0/m0 is never observed by foreign code that
-// reuses or borrows m0. ARCH-NEUTRAL half (save + globals + selftest); the per-arch
-// asm RESTORE and the per-arch preempt SKIP-guard (`g0PreemptHoldsMLocks`) live in
-// maz147_mlocks_checkpoint_{amd64,arm64}.go.
+// reuses or borrows m0. This file has the save, the globals and the selftest; the
+// restore is per-arch assembly (below). An interrupt never switches g0 out while it
+// holds `m.locks`: refuseSwitch (switch_refusal.go).
 //
 // Root cause (design/maz147-mlocks-leak-root-cause.md): the Go runtime's `lock2`
 // mutex backoff runs `runtime.usleep` on g0 with `m.locks` nested; kmazarin's
@@ -130,8 +130,7 @@ var mlockTestThread Thread
 // cycles exercise the asm and assert no schedule:holding-locks. This test pins the Go
 // contract the asm consumes (correct pointer, correct value, correct gate).
 //
-// Arch-neutral: no frame reads (those are in the per-arch g0PreemptHoldsMLocks). It
-// borrows the real g0.m.locks for a tiny IRQ-masked window with NO allocation/klog
+// Arch-neutral: no frame reads. It borrows the real g0.m.locks for a tiny IRQ-masked window with NO allocation/klog
 // inside, and fully restores it (along with the checkpoint globals) before the
 // assertions, which klog/panic (and allocate).
 func runMLockCheckpointSelfTest() {

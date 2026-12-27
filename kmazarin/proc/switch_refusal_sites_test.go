@@ -51,6 +51,20 @@ func TestPreemptionAsksBeforeItSwitches(t *testing.T) {
 	}
 }
 
+// A futex wake switches to the woken thread. The runtime wakes threads while it
+// holds locks (startTheWorldWithSema under sched.lock, for example), so the
+// kernel's own wakes must look at m.locks first.
+func TestFutexWakeAsksForLocks(t *testing.T) {
+	k := parseKernelDir(t, "kmazarin")
+	fn := k.funcs["ThreadWakeFutexWithSwitch"]
+	if fn == nil {
+		t.Fatal("ThreadWakeFutexWithSwitch not found")
+	}
+	if n := len(callPositions(fn, "runtimeLocksHeld")); n != 1 {
+		t.Errorf("ThreadWakeFutexWithSwitch calls runtimeLocksHeld %d times, want once", n)
+	}
+}
+
 // interruptEntries are the Go functions that interrupt code reaches while the
 // interrupted thread's runtime state may be half updated: called from the
 // exception assembly, or through a function pointer by one that is.

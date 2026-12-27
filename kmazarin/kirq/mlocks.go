@@ -7,12 +7,20 @@ import "unsafe"
 //
 //go:nosplit
 func MLocksPtr(g uintptr) *int32 {
-	gmOff, mLocksOff := PreemptGMOffset, PreemptMLocksOffset
-	if g == 0 || gmOff == 0 || mLocksOff == 0 {
+	gmOff := PreemptGMOffset
+	if g == 0 || gmOff == 0 {
 		return nil
 	}
-	m := *(*uintptr)(unsafe.Pointer(g + gmOff))
-	if m == 0 {
+	return MLocksOfM(*(*uintptr)(unsafe.Pointer(g + gmOff)))
+}
+
+// MLocksOfM returns &m.locks for the m at address m, or nil if m is 0 or the
+// offset is not set yet: the runtime starts threads before InitPreemption.
+//
+//go:nosplit
+func MLocksOfM(m uintptr) *int32 {
+	mLocksOff := PreemptMLocksOffset
+	if m == 0 || mLocksOff == 0 {
 		return nil
 	}
 	return (*int32)(unsafe.Pointer(m + mLocksOff))
