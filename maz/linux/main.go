@@ -666,11 +666,11 @@ func MazarinMain() {
 	}
 
 	// 1. Wait for fs (needed by syscallHandler for file operations).
-	if err := sys.WaitForShepherdReady("fs", 10); err != nil {
+	if err := sys.WaitForShepherdReady("fs", sys.DependencyWaitSeconds); err != nil {
 		panic(fmt.Sprintf("[linux] FATAL: fs: %v", err))
 	}
 	// 2. Wait for rachel (needed by linux-ui for window management).
-	if err := sys.WaitForShepherdReady("rachel", 10); err != nil {
+	if err := sys.WaitForShepherdReady("rachel", sys.DependencyWaitSeconds); err != nil {
 		panic(fmt.Sprintf("[linux] FATAL: rachel: %v", err))
 	}
 	rachelSID := sys.MustGetShepherdByName("rachel")

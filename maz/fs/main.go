@@ -320,19 +320,18 @@ func bootSequence(fsys *ext2.FileSystem) {
 	// shepherd (maildb, mail, net, ...). The budget is generous, and on
 	// timeout we log and CONTINUE: every app self-gates via WaitForCoreServices,
 	// so launching them is strictly better than abandoning the desktop.
-	const readyBudgetSecs = 180
 
 	// 1. Launch rachel and wait — provides window manager + font service.
 	// Rachel only depends on fs (already ready) for loading fontsvc.maz.
 	launchShepherd(fsys, "rachel", "/rachel.maz", 0, 0)
-	if err := sys.WaitForShepherdReady("rachel", readyBudgetSecs); err != nil {
+	if err := sys.WaitForShepherdReady("rachel", sys.DependencyWaitSeconds); err != nil {
 		sys.UartWriteString("[fs] WARN: rachel not ready after wait (" + err.Error() + "); continuing\n")
 	}
 	// 2. Launch linux and wait — provides syscall delegation (Openat, Read, etc.).
 	// Linux depends on both fs (IPC) and rachel (fonts/WM).
 	launchShepherd(fsys, "linux", "/linux.maz", 0, 0)
 	fmt.Printf("[fs] waiting for linux ready...\n")
-	if err := sys.WaitForShepherdReady("linux", readyBudgetSecs); err != nil {
+	if err := sys.WaitForShepherdReady("linux", sys.DependencyWaitSeconds); err != nil {
 		sys.UartWriteString("[fs] WARN: linux not ready after wait (" + err.Error() + "); continuing\n")
 	} else {
 		fmt.Printf("[fs] linux is ready!\n")

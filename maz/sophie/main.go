@@ -106,10 +106,10 @@ func MazarinMain() {
 // failure is returned for the caller to print.
 func run(st *teststage.Stage) error {
 	// Wait for fs and net shepherds. sophie depends on both.
-	if err := sys.WaitForShepherdReady("fs", 5); err != nil {
+	if err := sys.WaitForShepherdReady("fs", sys.DependencyWaitSeconds); err != nil {
 		return fmt.Errorf("fs not ready: %w", err)
 	}
-	if err := sys.WaitForShepherdReady("net", 5); err != nil {
+	if err := sys.WaitForShepherdReady("net", sys.DependencyWaitSeconds); err != nil {
 		return fmt.Errorf("net not ready: %w", err)
 	}
 

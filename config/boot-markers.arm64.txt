@@ -36,6 +36,9 @@
 # set for emulated boots and are 60 s and more, so a short run sees a hang
 # as a missing marker first.
 
+# maildb, which waits for fti: with a mailbox or without one
+[maildb] Ready=true
+
 # transfertest (server) + transferprobe (client): mazarin/transfer Mode 1
 [transferprobe] PASS Reserve+Write+Commit
 [transfertest] PASS Mode 1 round-trip

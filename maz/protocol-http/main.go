@@ -68,10 +68,10 @@ func boot() error {
 	// (ring 0, the default) for a dispatcher until both upstreams are
 	// up — otherwise a client might race us with a Do before we have a
 	// CA pool to verify against.
-	if err := sys.WaitForShepherdReady("fs", 5); err != nil {
+	if err := sys.WaitForShepherdReady("fs", sys.DependencyWaitSeconds); err != nil {
 		return fmt.Errorf("WaitForShepherdReady(fs): %w", err)
 	}
-	if err := sys.WaitForShepherdReady("net", 5); err != nil {
+	if err := sys.WaitForShepherdReady("net", sys.DependencyWaitSeconds); err != nil {
 		return fmt.Errorf("WaitForShepherdReady(net): %w", err)
 	}
 

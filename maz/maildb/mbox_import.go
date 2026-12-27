@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -184,17 +186,18 @@ func (t *ftiTracker) waitForOne(ftiRespCh <-chan any) {
 //
 // Returns the open db immediately after badger flush. FTI indexing continues
 // in the background via the ftiTracker.
+//
+// An import that fails still returns the open db with the error: onFirstCommit
+// may have handed it out already, and maildb can serve what there is. Only a db
+// that cannot be opened gives nil.
 func mailImport(mailPath string, tracker *ftiTracker,
 	onFirstCommit func(db *badger.DB), onMessage func(msgId string, ts time.Time)) (*badger.DB, error) {
-	info, err := os.Stat(mailPath)
-	if err != nil {
-		return nil, fmt.Errorf("stat %s: %w", mailPath, err)
-	}
-
 	db, err := openImportBadger()
 	if err != nil {
 		return nil, err
 	}
+	// No more fti requests will be enqueued after this function.
+	defer tracker.close()
 
 	state := &importState{
 		db:            db,
@@ -203,28 +206,30 @@ func mailImport(mailPath string, tracker *ftiTracker,
 		onMessage:     onMessage,
 	}
 
-	if info.IsDir() {
+	info, err := os.Stat(mailPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// An image without mail is normal: the mailbox is not in the
+		// repository.
+		mlogInfo("[maildb] mailImport: no mailbox at %s, starting empty", mailPath)
+		return db, nil
+	case err != nil:
+		return db, fmt.Errorf("stat %s: %w", mailPath, err)
+	case info.IsDir():
 		mlogInfo("[maildb] mailImport: %s is a directory — using emlx walker", mailPath)
 		mlogInfo("Starting emlx import...")
-		if err := emlxImport(mailPath, state); err != nil {
-			db.Close()
-			return nil, err
-		}
-	} else {
+		err = emlxImport(mailPath, state)
+	default:
 		mlogInfo("[maildb] mailImport: %s is a file — using mbox parser", mailPath)
 		mlogInfo("Starting mbox import...")
-		if err := mboxImport(mailPath, state); err != nil {
-			db.Close()
-			return nil, err
-		}
+		err = mboxImport(mailPath, state)
+	}
+	if err != nil {
+		return db, err
 	}
 
 	mlogInfo("[maildb] mailImport: import complete, %d messages stored", state.count)
 	mlogInfo("Storage done: %d items stored", state.count)
-
-	// Signal that no more fti requests will be enqueued.
-	tracker.close()
-
 	return db, nil
 }
 
