@@ -14,7 +14,9 @@
 # Keep this list in step with config/startup.amd64.toml and with the PASS
 # lines the programs print. The x86_64 disk image carries the same test
 # programs as the ARM64 one (MAZ-277), so this list is
-# config/boot-markers.arm64.txt less four lines that x86_64 does not print:
+# config/boot-markers.arm64.txt with the `[tlstest]`, `[entrytest]`,
+# `[kmemtest]` and two `[sigtest]` lines that only x86_64 prints, less the
+# lines that it does not print:
 #
 #   - `[constest] PASS survived console backpressure`: the stage asserts
 #     handler-context drops, which only the ARM64 console has; xfertest
