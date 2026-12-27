@@ -28,7 +28,7 @@ type kmemCall func(addr uintptr) syscall.Errno
 func testKernelMemory(targetSID int) bool {
 	ok := true
 	run := func(name string, fn func() string) {
-		ok = stageCase(kmemStages, name, limitDelegated, fn) && ok
+		ok = stageCase(kmemStages, name, fn) && ok
 	}
 	refused := func(name string, call kmemCall) {
 		run(name, func() string { return kmemRefused(call) })
@@ -46,10 +46,9 @@ func testKernelMemory(targetSID int) bool {
 		word := uint32(1)
 		return kmemSyscall(syscall.SYS_FUTEX, uintptr(unsafe.Pointer(&word)), 0, 1, addr)
 	})
-	run("write to a pipe", kmemPipeWrite)
-	run("read from a pipe", kmemPipeRead)
+	run("write to a pipe", func() string { return kmemPipe(kmemPipeWrite) })
+	run("read from a pipe", func() string { return kmemPipe(kmemPipeRead) })
 	refused("openat path", func(addr uintptr) syscall.Errno {
-		const atFDCWD = ^uintptr(99)
 		return kmemSyscall(syscall.SYS_OPENAT, atFDCWD, addr, syscall.O_RDONLY, 0)
 	})
 	refused("nanosleep", func(addr uintptr) syscall.Errno {
@@ -106,47 +105,49 @@ func kmemRefused(call kmemCall) (bad string) {
 	return bad
 }
 
-// kmemPipeWrite: nothing arrives in the pipe.
-func kmemPipeWrite() (bad string) {
+// kmemPipe runs fn with every address, and a new pipe for each.
+func kmemPipe(fn func(r, w int, addr uintptr) string) (bad string) {
 	for _, addr := range kmemAddrs {
 		var p [2]int
 		if err := syscall.Pipe2(p[:], 0); err != nil {
 			return bad + "pipe2: " + err.Error()
 		}
-		if e := kmemSyscall(syscall.SYS_WRITE, uintptr(p[1]), addr, 64, 0); e != syscall.EFAULT {
-			bad += kmemWrong(addr, e)
-		}
-		// A byte of our own, so that the read does not block.
-		var buf [128]byte
-		if _, err := syscall.Write(p[1], []byte{'.'}); err != nil {
-			bad += "write after it: " + err.Error() + "; "
-		} else if n, err := syscall.Read(p[0], buf[:]); err != nil {
-			bad += "read after it: " + err.Error() + "; "
-		} else if n != 1 || buf[0] != '.' {
-			bad += sys.Itoa(int64(n)) + " bytes arrived, want 1; "
-		}
+		bad += fn(p[0], p[1], addr)
 		syscall.Close(p[0])
 		syscall.Close(p[1])
 	}
 	return bad
 }
 
-// kmemPipeRead: a read of eight bytes that are there.
-func kmemPipeRead() (bad string) {
-	for _, addr := range kmemAddrs {
-		var p [2]int
-		if err := syscall.Pipe2(p[:], 0); err != nil {
-			return bad + "pipe2: " + err.Error()
-		}
-		if _, err := syscall.Write(p[1], make([]byte, 8)); err != nil {
-			bad += "write before it: " + err.Error() + "; "
-		} else if e := kmemSyscall(syscall.SYS_READ, uintptr(p[0]), addr, 8, 0); e != syscall.EFAULT {
-			bad += kmemWrong(addr, e)
-		}
-		syscall.Close(p[0])
-		syscall.Close(p[1])
+// kmemPipeWrite: nothing arrives in the pipe.
+func kmemPipeWrite(r, w int, addr uintptr) (bad string) {
+	if e := kmemSyscall(syscall.SYS_WRITE, uintptr(w), addr, 64, 0); e != syscall.EFAULT {
+		bad = kmemWrong(addr, e)
+	}
+	// A byte of our own, so that the read does not block.
+	if _, err := syscall.Write(w, []byte{'.'}); err != nil {
+		return bad + "write after it: " + err.Error() + "; "
+	}
+	var buf [128]byte
+	n, err := syscall.Read(r, buf[:])
+	if err != nil {
+		return bad + "read after it: " + err.Error() + "; "
+	}
+	if n != 1 || buf[0] != '.' {
+		bad += sys.Itoa(int64(n)) + " bytes arrived, want 1; "
 	}
 	return bad
+}
+
+// kmemPipeRead: a read of eight bytes that are there.
+func kmemPipeRead(r, w int, addr uintptr) string {
+	if _, err := syscall.Write(w, make([]byte, 8)); err != nil {
+		return "write before it: " + err.Error() + "; "
+	}
+	if e := kmemSyscall(syscall.SYS_READ, uintptr(r), addr, 8, 0); e != syscall.EFAULT {
+		return kmemWrong(addr, e)
+	}
+	return ""
 }
 
 // kmemStillWorks makes the call with every address. Whatever it returns, the
@@ -173,6 +174,3 @@ func kmemStillWorks(call func(addr uintptr)) string {
 	}
 	return ""
 }
-
-// missingFile is a file that does not exist.
-const missingFile = "/no-such-file-295"

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"time"
-
 	"mazzy/maz/internal/teststage"
 )
 
@@ -13,10 +11,10 @@ func testKernelBoundary(targetSID int) bool {
 	return testKernelMemory(targetSID) && ok
 }
 
-// stageCase runs one case under a limit and prints its PASS or FAIL line. The
+// stageCase runs one case under limitDelegated and prints its PASS or FAIL line. The
 // case returns "" or what went wrong.
-func stageCase(r *teststage.Runner, name string, limit time.Duration, fn func() string) bool {
-	return r.Run(name, limit, func(st *teststage.Stage) bool {
+func stageCase(r *teststage.Runner, name string, fn func() string) bool {
+	return r.Run(name, limitDelegated, func(st *teststage.Stage) bool {
 		if bad := fn(); bad != "" {
 			st.Say("FAIL " + name + ": " + bad)
 			return false
@@ -25,3 +23,8 @@ func stageCase(r *teststage.Runner, name string, limit time.Duration, fn func() 
 		return true
 	})
 }
+
+const (
+	atFDCWD     = ^uintptr(99)        // -100
+	missingFile = "/no-such-file-295" // does not exist
+)

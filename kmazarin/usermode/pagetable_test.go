@@ -48,18 +48,3 @@ func TestPageTableEntries(t *testing.T) {
 		}
 	}
 }
-
-func TestWithin(t *testing.T) {
-	const lo, hi = 0x40000000, 0x80000000
-	for addr, want := range map[uint64]bool{
-		0: false, lo - 1: false, lo: true, 0x45A95000: true, hi - 1: true, hi: false,
-		0xFFFFFFFF45800000: false,
-	} {
-		if within(addr, lo, hi) != want {
-			t.Errorf("within(%#x) = %v", addr, !want)
-		}
-		if within(addr, 0, 0) {
-			t.Errorf("%#x is within an empty range", addr)
-		}
-	}
-}

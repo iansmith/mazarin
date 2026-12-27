@@ -21,7 +21,7 @@ var entryStages = teststage.New("[entrytest] ", uart)
 func testKernelEntry() bool {
 	ok := true
 	run := func(name string, fn func() string) {
-		ok = stageCase(entryStages, name, limitDelegated, func() string { return entryQuiet(fn) }) && ok
+		ok = stageCase(entryStages, name, func() string { return entryQuiet(fn) }) && ok
 	}
 	const excBottom, excTop = uintptr(constants.KernelExcStackBottom), uintptr(constants.KernelExcStackTop)
 	run("stack pointer with only bit 63", func() string { return entryStack(1 << 63) })
@@ -91,7 +91,6 @@ func entryFlagSimple(flag uintptr) string {
 // entryFlagBlocking: the linux shepherd answers this call, so the kernel
 // switches to other threads and back.
 func entryFlagBlocking(flag uintptr) string {
-	const atFDCWD = ^uintptr(99)
 	path := append([]byte(missingFile), 0)
 	r := rawcall.Call(syscall.SYS_OPENAT, atFDCWD, uintptr(unsafe.Pointer(&path[0])), syscall.O_RDONLY, 0, 0, flag)
 	return entryCheck(r, -int64(syscall.ENOENT), flag)

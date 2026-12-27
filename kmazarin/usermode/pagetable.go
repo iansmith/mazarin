@@ -49,12 +49,3 @@ func ARM64UserPage(e uint64) bool {
 	const page = arm64Valid | arm64Table | arm64EL0
 	return e&page == page
 }
-
-// InKernelImage says whether addr is one of the user addresses that the kernel
-// has for its own code and data.
-//
-//go:nosplit
-func InKernelImage(addr uint64) bool { return within(addr, kernelLo, kernelHi) }
-
-//go:nosplit
-func within(addr, lo, hi uint64) bool { return addr >= lo && addr < hi }

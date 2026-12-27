@@ -22,6 +22,15 @@ func rangeWithout(addr, size, lo, hi uint64) bool {
 	return addr < End && size <= End-addr && (addr+size <= lo || addr >= hi)
 }
 
+// InKernelLow says whether addr is one of the user addresses that the kernel
+// has for itself.
+//
+//go:nosplit
+func InKernelLow(addr uint64) bool { return within(addr, kernelLo, kernelHi) }
+
+//go:nosplit
+func within(addr, lo, hi uint64) bool { return addr >= lo && addr < hi }
+
 // minPC is the lowest address a program can have memory at.
 const minPC = 0x10000
 

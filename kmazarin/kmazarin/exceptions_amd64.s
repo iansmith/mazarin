@@ -2864,11 +2864,9 @@ TEXT ·syscallEntry(SB), NOSPLIT|NOFRAME, $0
 
 	MOVQ	SP, ·syscallScratchRSP(SB)
 
-	// Is the caller the kernel or a program? SYSCALL is 2 bytes long, so a
-	// kernel call returns to an address above kernelTextLo. An RCX equal to
-	// kernelTextLo comes from an instruction below the kernel's .text, and so
-	// from a program. kernelTextHi is 0 until InitThreads publishes the
-	// bounds; only kernel code runs before that.
+	// Is the caller the kernel or a program? Same range as inKernelText.
+	// kernelTextHi is 0 until InitThreads publishes the bounds; only kernel
+	// code runs before that.
 	// CX and R11 are free: both are in the scratch globals, and are loaded
 	// from there again below.
 	//
@@ -2881,7 +2879,7 @@ TEXT ·syscallEntry(SB), NOSPLIT|NOFRAME, $0
 	JAE	syscall_from_user
 	MOVQ	·kernelTextLo(SB), R11
 	CMPQ	CX, R11
-	JHI	syscall_from_kernel
+	JAE	syscall_from_kernel
 
 syscall_from_user:
 	// A program's call always switches stacks, whatever its RSP is.

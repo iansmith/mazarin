@@ -311,7 +311,8 @@ func copyGDTToOwnedBuffer() {
 }
 
 // SetupSyscallMSRs takes ownership of the GDT (copying from diplomat's buffer
-// to kmazarin-owned memory) and of FMASK, and checks the other SYSCALL MSRs.
+// to kmazarin-owned memory) and of FMASK (MAZ-297), and checks the other
+// SYSCALL MSRs.
 //
 // Diplomat already set up:
 //   - Standard GDT (Ring 0: 0x08/0x10, Ring 3: 0x18/0x20, TSS: 0x28)
@@ -321,8 +322,7 @@ func copyGDTToOwnedBuffer() {
 //
 // This function copies the GDT to kmazarin-owned memory (so it survives diplomat
 // memory reclaim), rebuilds the TSS descriptor to point to kmazarin's tssBuffer,
-// and reloads LTR. It sets EFER.SCE, STAR and LSTAR only where they are missing,
-// and always writes FMASK (MAZ-297).
+// and reloads LTR. It sets EFER.SCE, STAR and LSTAR only where they are missing.
 //
 // Must be called after SetVBAR (IDT loaded), and before any program runs.
 func SetupSyscallMSRs() {

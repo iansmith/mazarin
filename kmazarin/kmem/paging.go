@@ -974,15 +974,7 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 	}
 
 	// Use explicit L0 if provided, otherwise read from hardware page table register.
-	// CRITICAL: Don't use the global processL0PA - it can be stale when multiple
-	// processes are running. The hardware register always has the correct page table.
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
+	l0PA := userRoot(l0PAParam)
 
 	// Get L0 table VA
 	l0VA := paToVA(l0PA)
@@ -1104,11 +1096,6 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 //
 //go:nosplit
 func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
-	// Lazy initialization
-	if !pagingInitialized {
-		InitPaging()
-	}
-
 	// Extract indices
 	l0Idx := (va >> L0Shift) & 0x1FF
 	l1Idx := (va >> L1Shift) & 0x1FF
@@ -1121,13 +1108,7 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 	}
 
 	// Use explicit L0 if provided, otherwise read from hardware page table register.
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA // Fallback to the boot TTBR0 table
-	}
+	l0PA := userRoot(l0PAParam)
 
 	// Get L0 table VA
 	l0VA := paToVA(l0PA)
@@ -1556,7 +1537,7 @@ func callerIsKernel() bool
 //
 //go:nosplit
 func isDirectAddr(va uintptr) bool {
-	return isKernelAddr(va) || usermode.InKernelImage(uint64(va)) && callerIsKernel()
+	return isKernelAddr(va) || usermode.InKernelLow(uint64(va)) && callerIsKernel()
 }
 
 // ReadUserUint32 reads a 32-bit value from a virtual address.
