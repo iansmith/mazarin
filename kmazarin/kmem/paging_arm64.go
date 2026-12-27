@@ -1,6 +1,7 @@
 package kmem
 
 import (
+	"mazzy/kmazarin/usermode"
 	"mazzy/shared/constants"
 	"unsafe"
 )
@@ -174,6 +175,18 @@ func makeKernelDevicePTE(pa uintptr) uint64 {
 func pteIsValid(entry uint64) bool {
 	return (entry & PTE_VALID) != 0
 }
+
+// pteIsUserTable returns true if the entry, above the last level, points to a
+// table of a program's own mappings.
+//
+//go:nosplit
+func pteIsUserTable(entry uint64) bool { return usermode.ARM64UserTable(entry) }
+
+// pteIsUserPage returns true if the last-level entry is a page that the program
+// may use.
+//
+//go:nosplit
+func pteIsUserPage(entry uint64) bool { return usermode.ARM64UserPage(entry) }
 
 // pteExtractPA extracts the physical address from a PTE.
 //

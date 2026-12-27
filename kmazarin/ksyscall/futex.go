@@ -40,8 +40,9 @@ func syscallFutexInternal(uaddr, op, val, timeout, uaddr2, val3 uint64) int64 {
 	// Reject NULL but allow kernel addresses. The Go runtime running in
 	// kmazarin calls futex with kernel addresses for its own mutexes.
 	// isValidUserAddr would reject these when CurrentShepherd() is non-nil
-	// (Go scheduler can run kernel goroutines on a shepherd M). Futex is
-	// safe: WAIT only reads, WAKE uses the address as a lookup key.
+	// (Go scheduler can run kernel goroutines on a shepherd M). WAKE uses the
+	// address only as a lookup key. WAIT reads it with kmem.ReadUserUint32,
+	// which refuses the low addresses of the x86_64 kernel to a program.
 	if uaddr == 0 {
 		return -14 // EFAULT
 	}

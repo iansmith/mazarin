@@ -54,9 +54,17 @@ func initResumeGuardBounds() {
 func badResumeRIP(next *Thread) bool {
 	rip := next.Context.RIP
 	if next.Context.CS == kernelCS {
-		lo := uint64(uintptr(unsafe.Pointer(&kernelTextStart)))
-		hi := uint64(uintptr(unsafe.Pointer(&kernelTextEnd)))
-		return rip < lo || rip >= hi
+		return !inKernelText(rip)
 	}
 	return rip == 0
+}
+
+// inKernelText says whether pc is in the kernel's .text. No program can run
+// there: the pages are for the kernel only.
+//
+//go:nosplit
+func inKernelText(pc uint64) bool {
+	lo := uint64(uintptr(unsafe.Pointer(&kernelTextStart)))
+	hi := uint64(uintptr(unsafe.Pointer(&kernelTextEnd)))
+	return pc >= lo && pc < hi
 }

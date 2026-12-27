@@ -54,3 +54,9 @@ func initResumeGuardBounds() {
 func badResumeRIP(next *Thread) bool {
 	return proc.BadResumeARM64(next.Context.GetPC(), next.Context.GetProcessorState(), vectorBlobLo, vectorBlobHi)
 }
+
+// inKernelText says whether pc is an address of kernel code. The kernel is in
+// the upper half, where no program can run.
+//
+//go:nosplit
+func inKernelText(pc uint64) bool { return pc>>63 != 0 }

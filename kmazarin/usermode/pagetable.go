@@ -22,24 +22,33 @@ const (
 // table of a program's own mappings.
 //
 //go:nosplit
-func X86UserTable(e uint64) bool { return e&x86Present != 0 }
+func X86UserTable(e uint64) bool {
+	return e&(x86Present|x86User|x86PS) == x86Present|x86User
+}
 
 // X86UserPage says whether e, an entry of the last level, is a page that the
 // program may use. Bit 7 is a memory type bit here, not PS.
 //
 //go:nosplit
-func X86UserPage(e uint64) bool { return e&x86Present != 0 }
+func X86UserPage(e uint64) bool {
+	return e&(x86Present|x86User) == x86Present|x86User
+}
 
 // ARM64UserTable is X86UserTable for ARM64, where the levels above the last do
 // not say who may use the memory.
 //
 //go:nosplit
-func ARM64UserTable(e uint64) bool { return e&arm64Valid != 0 }
+func ARM64UserTable(e uint64) bool {
+	return e&(arm64Valid|arm64Table) == arm64Valid|arm64Table
+}
 
 // ARM64UserPage is X86UserPage for ARM64.
 //
 //go:nosplit
-func ARM64UserPage(e uint64) bool { return e&arm64Valid != 0 }
+func ARM64UserPage(e uint64) bool {
+	const page = arm64Valid | arm64Table | arm64EL0
+	return e&page == page
+}
 
 // InKernelImage says whether addr is one of the user addresses that the kernel
 // has for its own code and data.
@@ -48,4 +57,4 @@ func ARM64UserPage(e uint64) bool { return e&arm64Valid != 0 }
 func InKernelImage(addr uint64) bool { return within(addr, kernelLo, kernelHi) }
 
 //go:nosplit
-func within(addr, lo, hi uint64) bool { return false }
+func within(addr, lo, hi uint64) bool { return addr >= lo && addr < hi }
