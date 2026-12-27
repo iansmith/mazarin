@@ -104,6 +104,20 @@
 [sigtest] PASS thread-local area set in a handler
 [sigtest] PASS clone with a bad thread-local area
 [tlstest] PASS thread-local area
+[kmemtest] PASS futex word
+[kmemtest] PASS futex timeout
+[kmemtest] PASS write to a pipe
+[kmemtest] PASS read from a pipe
+[kmemtest] PASS openat path
+[kmemtest] PASS nanosleep
+[kmemtest] PASS QueryInputDevices
+[kmemtest] PASS GetFramebuffer
+[kmemtest] PASS ShepherdInfo
+[kmemtest] PASS SharePages
+[kmemtest] PASS SharePagesWithTarget
+[kmemtest] PASS ShareNetPageWithClient
+[kmemtest] PASS munmap
+[kmemtest] PASS madvise
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=
