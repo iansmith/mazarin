@@ -37,13 +37,29 @@ import (
 // src/tables/glyf.rs:850, used by src/tables/glyf/outline/path.rs:169, 266-271 @
 // 47a301615fd95acf0da9fb7dbcd0ea7c7df36943). go-text has filled such points in
 // and does not say which, so here one is any point that is exactly halfway. Where
-// the font has that point itself, it can be 1/64 pixel off.
+// the font has that point itself, it can be 1/64 pixel off. So can a component of
+// a composite glyph: the scaler rounds its points and its offset apart (skrifa
+// 0.49.0, src/outline/glyf/mod.rs:1000 @ the same), and go-text has only their sum.
 func snapOutline(outline goFont.GlyphOutline, scale float32) (goFont.GlyphOutline, float32) {
 	from := outline.Segments
 	to := make([]ot.Segment, len(from))
+	var first ot.SegmentPoint // of the contour
+	closed := true            // the contour is back there
 	for i, seg := range from {
+		args := seg.ArgsSlice()
+		end := args[len(args)-1]
+		switch {
+		case seg.Op == ot.SegmentOpMoveTo:
+			first, closed = end, false
+		case closed && seg.Op == ot.SegmentOpQuadTo && end == first:
+			// A contour of one control point, for which go-text has a curve from
+			// the end of the contour before and back. It encloses nothing.
+			seg.Op, args = ot.SegmentOpMoveTo, args[1:]
+		default:
+			closed = end == first
+		}
 		to[i].Op = seg.Op
-		for j, p := range seg.ArgsSlice() {
+		for j, p := range args {
 			to[i].Args[j] = ot.SegmentPoint{X: roundToFDot6(p.X * scale), Y: roundToFDot6(p.Y * scale)}
 		}
 	}
@@ -57,14 +73,14 @@ func snapOutline(outline goFont.GlyphOutline, scale float32) (goFont.GlyphOutlin
 		}
 	}
 	start := 0 // of the contour
-	for i, seg := range from {
-		switch last := i+1 == len(from) || from[i+1].Op == ot.SegmentOpMoveTo; {
+	for i, seg := range to {
+		switch last := i+1 == len(to) || to[i+1].Op == ot.SegmentOpMoveTo; {
 		case seg.Op == ot.SegmentOpMoveTo:
 			start = i
 		case seg.Op != ot.SegmentOpQuadTo:
-		case !last && from[i+1].Op == ot.SegmentOpQuadTo:
+		case !last && to[i+1].Op == ot.SegmentOpQuadTo:
 			halfway(i, i+1)
-		case last && from[start+1].Op == ot.SegmentOpQuadTo:
+		case last && to[start+1].Op == ot.SegmentOpQuadTo:
 			halfway(i, start+1)
 			to[start].Args[0] = to[i].Args[1]
 		}
@@ -156,18 +172,32 @@ func (r *scanRasterizer) QuadTo(bx, by, cx, cy float32) {
 func (r *scanRasterizer) CubeTo(bx, by, cx, cy, dx, dy float32) {
 	a, b, c, d := r.pen, scanPoint{bx, by}, scanPoint{cx, cy}, scanPoint{dx, dy}
 	r.pen = d
-	before := float32(0)
-	for _, t := range cubicExtrema(a.y, b.y, c.y, d.y) {
-		// t is of the whole curve, a to d are what is left of it.
-		t, before = (t-before)/(1-before), t
-		ab, bc, cd := lerp(a, b, t), lerp(b, c, t), lerp(c, d, t)
-		abc, bcd := lerp(ab, bc, t), lerp(bc, cd, t)
-		top := lerp(abc, bcd, t)
-		abc.y, bcd.y = top.y, top.y
-		r.addCubic(a, ab, abc, top)
-		a, b, c = top, bcd, cd
+	ts := cubicExtrema(a.y, b.y, c.y, d.y)
+	if len(ts) == 0 {
+		r.addCubic(a, b, c, d)
+		return
 	}
-	r.addCubic(a, b, c, d)
+	// Both cuts are of the whole curve, and the part between them has its control
+	// points from both (SkChopCubicAt, src/core/SkGeometry.cpp:504-539).
+	first, last := chopCubic(a, b, c, d, ts[0]), chopCubic(a, b, c, d, ts[len(ts)-1])
+	r.addCubic(a, first.ab, scanPoint{first.abc.x, first.top.y}, first.top)
+	if len(ts) == 2 {
+		r.addCubic(first.top,
+			scanPoint{lerp(first.abc, first.bcd, ts[1]).x, first.top.y},
+			scanPoint{lerp(last.abc, last.bcd, ts[0]).x, last.top.y}, last.top)
+	}
+	r.addCubic(last.top, scanPoint{last.bcd.x, last.top.y}, last.cd, d)
+}
+
+// cubicChop has the control points of the two parts of a cubic curve: ab and abc,
+// then bcd and cd. The parts meet at top.
+type cubicChop struct{ ab, abc, top, bcd, cd scanPoint }
+
+// chopCubic cuts a cubic curve at t.
+func chopCubic(a, b, c, d scanPoint, t float32) cubicChop {
+	ab, bc, cd := lerp(a, b, t), lerp(b, c, t), lerp(c, d, t)
+	abc, bcd := lerp(ab, bc, t), lerp(bc, cd, t)
+	return cubicChop{ab, abc, lerp(abc, bcd, t), bcd, cd}
 }
 
 // cubicExtrema returns, in order, the parameters inside (0, 1) at which one
