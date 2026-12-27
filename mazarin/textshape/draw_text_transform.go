@@ -300,8 +300,8 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 // line, in pixels from the baseline: a stretch that puts both edges on whole
 // pixels, at least one apart. It stands for the hinting of the font. The
 // baseline stays, so the glyphs of a line keep a common one: the outline is
-// stretched on each side of it by itself. One wholly on one side, as a hyphen,
-// is stretched from its edge nearest to the baseline.
+// stretched on each side of it by itself. One wholly on one side, as an equals
+// sign, is stretched from its edge nearest to the baseline.
 //
 // Each glyph is fitted by itself, so the overshoot of a round letter can round
 // to a pixel more than the flat edge of its neighbour does.
@@ -329,16 +329,44 @@ func fitAcrossLine(lo, hi float32) func(float32) float32 {
 	}
 }
 
+// isBar reports whether an outline is one horizontal bar: a single contour,
+// wider than tall, with no point between its top and its bottom edge.
+func isBar(outline goFont.GlyphOutline) bool {
+	box := outlineBox(outline)
+	contours := 0
+	for _, seg := range outline.Segments {
+		if seg.Op == ot.SegmentOpMoveTo {
+			contours++
+		}
+		for _, p := range seg.ArgsSlice() {
+			if p.Y != box.minY && p.Y != box.maxY {
+				return false
+			}
+		}
+	}
+	return contours == 1 && box.maxX-box.minX > box.maxY-box.minY
+}
+
+// fitBarAcrossLine returns the grid-fitting of a bar off the baseline, as a
+// hyphen: a shift that puts its top edge on a whole pixel. Hinting aligns a
+// single stem and keeps its thickness, which so grows evenly with the font
+// size.
+func fitBarAcrossLine(top float32) func(float32) float32 {
+	fitTop := float32(math.Round(float64(top)))
+	return func(v float32) float32 { return fitTop + (v - top) }
+}
+
 // renderGlyphTransformed is [RenderGlyph] for an outline mapped through m.
 // The returned info carries the mask's size and its place relative to the
 // pen (DrMin*, DrMax*, Width, Height); Advance is not set.
 //
 // Under an axis-aligned m the vertical extent is grid-fitted as in
 // RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY). Under a
-// quarter turn the horizontal one is, by fitAcrossLine. With a different scale
-// along each axis that is at the size the glyph has across its line on the
-// device, and the scale along the line only stretches it: Skia hints at that
-// size (SkScalerContextRec::computeMatrices with PreMatrixScale::kVertical,
+// quarter turn the horizontal one is, by fitAcrossLine, or by fitBarAcrossLine
+// for a bar off the baseline. With a different scale along each axis that is at
+// the size the glyph has across its line on the device, and the scale along the
+// line only stretches it: Skia hints at that size
+// (SkScalerContextRec::computeMatrices with PreMatrixScale::kVertical,
 // src/core/SkScalerContext.cpp:1060-1065, 1092-1093 @ skia
 // 0426edc17189413179d678b2cb18ba27d97a364b). Any other m gets no
 // grid-fitting, as Skia does not hint a rotated or skewed outline: both mask
@@ -366,7 +394,12 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 
 	fitX := func(x float32) float32 { return x }
 	if m.isQuarterTurn() {
-		fitX = fitAcrossLine(minX, maxX)
+		if (minX > 0 || maxX < 0) && isBar(outline) {
+			top, _ := pt(ot.SegmentPoint{Y: outlineBox(outline).maxY})
+			fitX = fitBarAcrossLine(top)
+		} else {
+			fitX = fitAcrossLine(minX, maxX)
+		}
 		minX, maxX = fitX(minX), fitX(maxX)
 	}
 
