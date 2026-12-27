@@ -143,7 +143,7 @@ func TestDrawTextRotationRotatesGlyphs(t *testing.T) {
 // is on: the ink of an Ahem 'X' has whole pixels at both edges, its ascent and
 // its descent rounded from the baseline.
 func TestDrawTextQuarterTurnGridFitsAcrossTheLine(t *testing.T) {
-	const baseline = 50
+	provider := NewDirectGlyphProvider(fontDir(t))
 	for _, tt := range []struct {
 		name      string
 		angle     float64
@@ -159,45 +159,94 @@ func TestDrawTextQuarterTurnGridFitsAcrossTheLine(t *testing.T) {
 	} {
 		for size := 11; size <= 24; size++ {
 			t.Run(fmt.Sprintf("%s, %dpx", tt.name, size), func(t *testing.T) {
-				dc := newTextTestContext(t, 100, 100)
-				fontID := openTestFont(t, dc, testFontAhem, int32(size))
-				dc.Translate(baseline, baseline)
-				dc.Rotate(tt.angle)
-				dc.Scale(tt.sx, tt.sy)
-				dc.DrawText("X", fontID, 0, 0)
-
+				dc, ink := quarterTurnedInk(t, provider, testFontAhem, "X", size, tt.angle, tt.sx, tt.sy)
 				across := float64(size) * math.Abs(tt.sy)
 				left, right := int(math.Round(0.2*across)), int(math.Round(0.8*across))
 				if tt.topIsLeft {
 					left, right = right, left
 				}
-				ink := boundsOfAlpha(dc, 1)
-				if ink.Min.X != baseline-left || ink.Max.X != baseline+right {
+				if ink.Min.X != turnBaseline-left || ink.Max.X != turnBaseline+right {
 					t.Errorf("the ink is in columns %d to %d, want %d to %d",
-						ink.Min.X, ink.Max.X, baseline-left, baseline+right)
+						ink.Min.X, ink.Max.X, turnBaseline-left, turnBaseline+right)
 				}
-				y := (ink.Min.Y + ink.Max.Y) / 2
-				wantAlpha(t, dc, ink.Min.X, y, true, "the left edge")
-				wantAlpha(t, dc, ink.Max.X-1, y, true, "the right edge")
+				wantWholeEdges(t, dc, ink)
 			})
 		}
 	}
 }
 
+// turnBaseline is the column of the baseline in quarterTurnedInk.
+const turnBaseline = 50
+
+// quarterTurnedInk draws text turned by angle about its baseline and scaled by
+// sx along its line and sy across it, and returns the context and the bounds of
+// the ink. Tests that draw many share the provider, which opens each size once.
+func quarterTurnedInk(t *testing.T, provider GlyphProvider, family, text string, size int, angle, sx, sy float64) (*DrawContextImpl, image.Rectangle) {
+	t.Helper()
+	dc := NewDrawContext(100, 100, provider)
+	dc.SetColor(color.Black)
+	fontID := openTestFont(t, dc, family, int32(size))
+	dc.Translate(turnBaseline, turnBaseline)
+	dc.Rotate(angle)
+	dc.Scale(sx, sy)
+	dc.DrawText(text, fontID, 0, 0)
+	return dc, boundsOfAlpha(dc, 1)
+}
+
+// wantWholeEdges checks that ink has whole pixels at its left and right edges,
+// halfway down.
+func wantWholeEdges(t *testing.T, dc *DrawContextImpl, ink image.Rectangle) {
+	t.Helper()
+	y := (ink.Min.Y + ink.Max.Y) / 2
+	wantAlpha(t, dc, ink.Min.X, y, true, "the left edge")
+	wantAlpha(t, dc, ink.Max.X-1, y, true, "the right edge")
+}
+
 // TestDrawTextQuarterTurnKeepsTheBaseline: grid-fitting a glyph under a quarter
-// turn leaves its baseline where it is, so the glyphs of a word share one.
+// turn leaves its baseline where it is, so the glyphs of a word share one, those
+// of round letters ('o') too.
 func TestDrawTextQuarterTurnKeepsTheBaseline(t *testing.T) {
-	const baseline = 50
+	provider := NewDirectGlyphProvider(fontDir(t))
 	for size := 11; size <= 24; size++ {
-		for _, text := range []string{"H", "x", "z"} {
-			dc := newTextTestContext(t, 100, 100)
-			fontID := openTestFont(t, dc, testFontLatin, int32(size))
-			dc.Translate(baseline, baseline)
-			dc.Rotate(math.Pi / 2)
-			dc.DrawText(text, fontID, 0, 0)
-			if got := boundsOfAlpha(dc, 1).Min.X; got != baseline {
-				t.Errorf("%q at %dpx starts in column %d, want %d", text, size, got, baseline)
+		for _, text := range []string{"H", "x", "z", "o"} {
+			_, ink := quarterTurnedInk(t, provider, testFontLatin, text, size, math.Pi/2, 1, 1)
+			if ink.Min.X != turnBaseline {
+				t.Errorf("%q at %dpx clockwise starts in column %d, want %d", text, size, ink.Min.X, turnBaseline)
 			}
+			_, ink = quarterTurnedInk(t, provider, testFontLatin, text, size, -math.Pi/2, 1, 1)
+			if ink.Max.X != turnBaseline {
+				t.Errorf("%q at %dpx counterclockwise ends before column %d, want %d", text, size, ink.Max.X, turnBaseline)
+			}
+		}
+	}
+}
+
+// TestDrawTextQuarterTurnFitsGlyphsOffTheBaseline: a bar that lies wholly above
+// or wholly below the baseline is fitted at both edges, and stays at least a
+// pixel thick. The text is stretched along its line, so that even a short bar
+// covers whole pixels there.
+func TestDrawTextQuarterTurnFitsGlyphsOffTheBaseline(t *testing.T) {
+	provider := NewDirectGlyphProvider(fontDir(t))
+	for size := 6; size <= 24; size++ {
+		for _, text := range []string{"-", "_"} {
+			for _, angle := range []float64{math.Pi / 2, -math.Pi / 2} {
+				t.Run(fmt.Sprintf("%s, %dpx, turned %.2f", text, size, angle), func(t *testing.T) {
+					dc, ink := quarterTurnedInk(t, provider, testFontLatin, text, size, angle, 4, 1)
+					wantWholeEdges(t, dc, ink)
+				})
+			}
+		}
+	}
+}
+
+// TestGlyphMatrixTinyTurnIsNoQuarterTurn: a 2×2 that rounds to nothing in
+// 1024ths does not become a quarter turn by it.
+func TestGlyphMatrixTinyTurnIsNoQuarterTurn(t *testing.T) {
+	const s = 1.0 / 4096
+	m := Matrix{XX: s, XY: -s, YX: s, YY: s}
+	for _, m := range []Matrix{m, m.relaxed()} {
+		if gm := newGlyphMatrix(m); gm.isQuarterTurn() {
+			t.Errorf("%+v is taken as a quarter turn", gm)
 		}
 	}
 }
