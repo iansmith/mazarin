@@ -73,14 +73,14 @@ type config struct {
 	EndpointIP string `toml:"endpoint_ip"` // dig api.anthropic.com +short to refresh
 }
 
-// exchangeLimit is the limit of everything sophie does: two waits for
-// shepherds (5 s each at most), two file reads, a TCP connect (5 s at most),
+// exchangeLimit is the limit of everything sophie does: the waits for fs (5 s
+// at most) and net (60 s at most), two file reads, a TCP connect (5 s at most),
 // the TLS handshake and one request. NOT measured on a full exchange: the
 // machine this limit was chosen on has no API key. Measured there under
 // software emulation (TCG): the SKIP path prints within 1 s, and xfertest's
 // HTTPS GET of example.com, the nearest thing, takes 2 to 4 s. The model's
 // answer is the part with no measurement, hence the wide margin.
-const exchangeLimit = 180 * time.Second
+const exchangeLimit = 240 * time.Second
 
 var stages = teststage.New(tag, func(line string) { sys.UartWriteString(line) })
 
@@ -109,7 +109,7 @@ func run(st *teststage.Stage) error {
 	if err := sys.WaitForShepherdReady("fs", 5); err != nil {
 		return fmt.Errorf("fs not ready: %w", err)
 	}
-	if err := sys.WaitForShepherdReady("net", 5); err != nil {
+	if err := sys.WaitForShepherdReady("net", 60); err != nil {
 		return fmt.Errorf("net not ready: %w", err)
 	}
 

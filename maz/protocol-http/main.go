@@ -38,6 +38,13 @@ const (
 
 const caBundlePath = "/protocol-http/ssl/cacert.pem"
 
+// netReadySeconds is how long boot waits for net. net reads the 11 MB
+// gvisor.maz through fs while every other program loads too. In the emulated
+// (TCG) boots where 5 s was too short, net was ready at most 40 s after this
+// wait began. A client that waits for protocol-http must allow for this wait
+// (see httpReadySeconds in maz/xfertest).
+const netReadySeconds = 60
+
 // Globals owned by MazarinMain; handleDo reads them. Single-writer
 // (boot) → many-reader (dispatch) so a plain variable is fine.
 var (
@@ -71,7 +78,7 @@ func boot() error {
 	if err := sys.WaitForShepherdReady("fs", 5); err != nil {
 		return fmt.Errorf("WaitForShepherdReady(fs): %w", err)
 	}
-	if err := sys.WaitForShepherdReady("net", 5); err != nil {
+	if err := sys.WaitForShepherdReady("net", netReadySeconds); err != nil {
 		return fmt.Errorf("WaitForShepherdReady(net): %w", err)
 	}
 

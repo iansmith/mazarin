@@ -96,13 +96,24 @@ const (
 	// One kernel page-transfer syscall and at most one round trip to the
 	// peer. Measured: under 1 s; the 4104-page rollback stage up to 2 s.
 	limitTransfer = 60 * time.Second
+	// The wait for net, which may still be loading gvisor.maz (see
+	// netReadySeconds in maz/protocol-http). NetIPCConnect waits inside
+	// limitNetLocal, which leaves 30 s for its connect (5 s at most).
+	netReadySeconds = 60
+	// The wait for protocol-http. It must be longer than protocol-http's own
+	// waits: 5 s for fs, 60 s for net and 5 s for its connect to net.
+	httpReadySeconds = 90
 	// The NetIPC stages against net.elf's own stack (loopback): connect,
 	// UDP, TCP. Measured: 1 to 3 s each.
 	limitNetLocal = 90 * time.Second
-	// The two stages that reach example.com. Measured: 1 to 3 s (plain TCP)
-	// and 2 to 4 s (HTTPS) with the host online. An unreachable peer is
-	// reported by netclient's own 5 s connect timeout, well inside this.
+	// The plain TCP stage that reaches example.com. Measured: 1 to 3 s with
+	// the host online. An unreachable peer is reported by netclient's own 5 s
+	// connect timeout, well inside this.
 	limitNetExample = 120 * time.Second
+	// The HTTPS stage that reaches example.com. Measured: 2 to 4 s. It is
+	// above httpReadySeconds plus httpclient's own 30 s limit for a request,
+	// so that either of them prints its own FAIL line first.
+	limitHTTPSExample = 150 * time.Second
 )
 
 // One Runner for each tag that stages under a limit print with.
@@ -230,7 +241,7 @@ func runSmokeTests() bool {
 	// shepherd. Uses its own mazarin/httpclient (it does not share
 	// testNetClient's NetClient) on a dedicated response ring, so it runs
 	// even when the NetClient could not be set up.
-	ok = stages.Run("httpsExample", limitNetExample, testHttpsExample) && ok
+	ok = stages.Run("httpsExample", limitHTTPSExample, testHttpsExample) && ok
 
 	ok = stages.Run("TransferPages rollback", limitTransfer, func(st *teststage.Stage) bool {
 		return testTransferPagesRollback(st, targetSID)
@@ -1047,7 +1058,7 @@ func deliverNetResp(v any) {
 func testNetClient() bool {
 	var nc netclient.NetClient
 	if !stages.Run("NetIPCConnect", limitNetLocal, func(st *teststage.Stage) bool {
-		if err := sys.WaitForShepherdReady("net", 5); err != nil {
+		if err := sys.WaitForShepherdReady("net", netReadySeconds); err != nil {
 			st.Say("FAIL: net not ready: " + err.Error())
 			return false
 		}
@@ -1489,13 +1500,13 @@ func testRealTCPExample(st *teststage.Stage, nc netclient.NetClient) bool {
 // through the protocol-http shepherd via mazarin/httpclient: it issues a
 // GET / against example.com and validates StatusCode==200 and that the
 // response body contains "Example Domain". The caller runs it under
-// limitNetExample.
+// limitHTTPSExample.
 //
 // example.com is currently Cloudflare-fronted; the IP must match
 // realTcpExample's pin (refresh both together with `dig example.com`
 // if either stage starts failing).
 func testHttpsExample(st *teststage.Stage) bool {
-	if err := sys.WaitForShepherdReady("protocol-http", 5); err != nil {
+	if err := sys.WaitForShepherdReady("protocol-http", httpReadySeconds); err != nil {
 		st.Say("FAIL: httpsExample WaitForShepherdReady(protocol-http): " + err.Error())
 		return false
 	}
