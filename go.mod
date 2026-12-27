@@ -188,7 +188,7 @@ replace louis14 => /Users/iansmith/louis14
 // louis14 needs goja with fixes and names it in a replace, which holds only
 // for the module that is built: keep this line the same as the one in
 // louis14's go.mod.
-replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227153459-c913f2194109
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227170315-140774745c74
 
 // Tool directives - these can be run with "go tool <name>"
 tool (
