@@ -157,7 +157,7 @@ func main() {
 
 	// 1. Wait for core services, then fti.
 	scratch := mazhost.EnterScratchDir("maildb", func() {
-		if err := sys.WaitForShepherdReady("fti", 20); err != nil {
+		if err := sys.WaitForShepherdReady("fti", sys.DependencyWaitSeconds); err != nil {
 			panic(fmt.Sprintf("[maildb] FATAL: fti: %v", err))
 		}
 	})
@@ -327,8 +327,8 @@ func main() {
 		defer db.Close()
 	}
 
-	// If the import finished without onFirstCommit firing (e.g. empty mbox or
-	// error before first message), set up stores and signal ready now.
+	// If the import finished without onFirstCommit firing (an empty or
+	// missing mailbox), set up stores and signal ready now.
 	if ms == nil && ir.db != nil {
 		ms = newMessageStore(ir.db)
 		cs = newCollectionStore(ir.db, ms)

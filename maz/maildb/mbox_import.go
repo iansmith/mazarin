@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -187,7 +189,8 @@ func (t *ftiTracker) waitForOne(ftiRespCh <-chan any) {
 func mailImport(mailPath string, tracker *ftiTracker,
 	onFirstCommit func(db *badger.DB), onMessage func(msgId string, ts time.Time)) (*badger.DB, error) {
 	info, err := os.Stat(mailPath)
-	if err != nil {
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
 		return nil, fmt.Errorf("stat %s: %w", mailPath, err)
 	}
 
@@ -203,7 +206,12 @@ func mailImport(mailPath string, tracker *ftiTracker,
 		onMessage:     onMessage,
 	}
 
-	if info.IsDir() {
+	if missing {
+		// An image without mail is normal: the mailbox is not in the
+		// repository. The database stays empty, and maildb becomes ready;
+		// without that, mail waits its whole limit for it.
+		mlogInfo("[maildb] mailImport: no mailbox at %s, starting empty", mailPath)
+	} else if info.IsDir() {
 		mlogInfo("[maildb] mailImport: %s is a directory — using emlx walker", mailPath)
 		mlogInfo("Starting emlx import...")
 		if err := emlxImport(mailPath, state); err != nil {
