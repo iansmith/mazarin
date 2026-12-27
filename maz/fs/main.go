@@ -324,7 +324,10 @@ func bootSequence(fsys *ext2.FileSystem) {
 
 	// 1. Launch rachel and wait — provides window manager + font service.
 	// Rachel only depends on fs (already ready) for loading fontsvc.maz.
-	launchShepherd(fsys, "rachel", "/rachel.maz", 0, 0)
+	// It keeps two full-size decoration buffers for each window, so it
+	// can pass amd64's 24 MB default limit, and then it collects garbage
+	// all the time. 256 MB is ARM64's default.
+	launchShepherd(fsys, "rachel", "/rachel.maz", 256, 0)
 	if err := sys.WaitForShepherdReady("rachel", readyBudgetSecs); err != nil {
 		sys.UartWriteString("[fs] WARN: rachel not ready after wait (" + err.Error() + "); continuing\n")
 	}
