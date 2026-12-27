@@ -221,17 +221,53 @@ func TestDrawTextQuarterTurnKeepsTheBaseline(t *testing.T) {
 	}
 }
 
-// TestDrawTextQuarterTurnFitsGlyphsOffTheBaseline: a bar that lies wholly above
-// or wholly below the baseline is fitted at both edges, and stays at least a
-// pixel thick. The text is stretched along its line, so that even a short bar
-// covers whole pixels there.
-func TestDrawTextQuarterTurnFitsGlyphsOffTheBaseline(t *testing.T) {
+// TestDrawTextQuarterTurnKeepsTheThicknessOfABar: a hyphen under a quarter turn
+// has its top edge on a whole pixel and the thickness of its outline, as Chrome
+// draws it, so it does not jump between one, two and three pixels as the font
+// grows. The text is stretched along its line, so that even a short bar covers
+// whole pixels there.
+func TestDrawTextQuarterTurnKeepsTheThicknessOfABar(t *testing.T) {
 	provider := NewDirectGlyphProvider(fontDir(t))
-	for size := 6; size <= 24; size++ {
-		for _, text := range []string{"-", "_"} {
+	for size := 6; size <= 30; size++ {
+		for _, angle := range []float64{math.Pi / 2, -math.Pi / 2} {
+			t.Run(fmt.Sprintf("%dpx, turned %.2f", size, angle), func(t *testing.T) {
+				dc, ink := quarterTurnedInk(t, provider, testFontLatin, "-", size, angle, 4, 1)
+				fontID := openTestFont(t, dc, testFontLatin, int32(size))
+				glyphs, _ := glyphRun(t, dc, "-", fontID, 0, 0)
+				thickness := dc.tl.GlyphBounds(fontID, glyphs[0]).Height
+				if thickness <= 0 {
+					t.Fatal("the hyphen has no outline")
+				}
+
+				top, inward := ink.Max.X-1, -1
+				if angle < 0 {
+					top, inward = ink.Min.X, 1
+				}
+				y := (ink.Min.Y + ink.Max.Y) / 2
+				for x, left := top, thickness; left > 0; x, left = x+inward, left-1 {
+					want := 255 * min(left, 1)
+					if got := float64(alphaAt(dc, x, y)); math.Abs(got-want) > 2 {
+						t.Errorf("alpha in column %d = %v, want %.0f of a bar %.2fpx thick", x, got, want, thickness)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestDrawTextQuarterTurnFitsGlyphsOnOneSideOfTheBaseline: a glyph that lies on
+// one side of the baseline is fitted at both edges: '=' and the upright stroke
+// of a quote above it, and '_' from it down, which stays at least a pixel thick.
+func TestDrawTextQuarterTurnFitsGlyphsOnOneSideOfTheBaseline(t *testing.T) {
+	provider := NewDirectGlyphProvider(fontDir(t))
+	for _, tt := range []struct {
+		text    string
+		minSize int // from which its strokes cover whole pixels both ways
+	}{{"_", 6}, {"'", 11}, {"=", 16}} {
+		for size := tt.minSize; size <= 24; size++ {
 			for _, angle := range []float64{math.Pi / 2, -math.Pi / 2} {
-				t.Run(fmt.Sprintf("%s, %dpx, turned %.2f", text, size, angle), func(t *testing.T) {
-					dc, ink := quarterTurnedInk(t, provider, testFontLatin, text, size, angle, 4, 1)
+				t.Run(fmt.Sprintf("%s, %dpx, turned %.2f", tt.text, size, angle), func(t *testing.T) {
+					dc, ink := quarterTurnedInk(t, provider, testFontLatin, tt.text, size, angle, 4, 1)
 					wantWholeEdges(t, dc, ink)
 				})
 			}
