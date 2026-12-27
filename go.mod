@@ -20,7 +20,7 @@ require (
 	github.com/go-text/typesetting v0.3.4
 	github.com/pelletier/go-toml/v2 v2.3.0
 	golang.org/x/image v0.24.0
-	golang.org/x/mod v0.36.0
+	golang.org/x/mod v0.41.0
 	gvisor.dev/gvisor v0.0.0-20260518063529-209a0ce076a1
 	louis14 v0.0.0-00010101000000-000000000000
 	mazarin/textshape v0.0.0-00010101000000-000000000000
@@ -39,7 +39,7 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.55.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.55.0 // indirect
 	github.com/Ladicle/tabwriter v1.0.0 // indirect
-	github.com/Masterminds/semver/v3 v3.4.0 // indirect
+	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/RoaringBitmap/roaring/v2 v2.4.5 // indirect
 	github.com/alecthomas/chroma/v2 v2.21.1 // indirect
 	github.com/andybalholm/brotli v1.2.0 // indirect
@@ -91,7 +91,7 @@ require (
 	github.com/dgraph-io/ristretto/v2 v2.2.0 // indirect
 	github.com/dlclark/regexp2 v1.11.5 // indirect
 	github.com/dominikbraun/graph v0.23.0 // indirect
-	github.com/dop251/goja v0.0.0-20260106131823-651366fbe6e3 // indirect
+	github.com/dop251/goja v0.0.0-20261227120842-3189570005ad // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/elliotchance/orderedmap/v3 v3.1.0 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.36.0 // indirect
@@ -119,6 +119,7 @@ require (
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-getter v1.8.6 // indirect
 	github.com/hashicorp/go-version v1.8.0 // indirect
+	github.com/iansmith/catherine v0.0.0-20261227151609-41eef19e88d9 // indirect
 	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
@@ -162,10 +163,10 @@ require (
 	golang.org/x/exp v0.0.0-20260508232706-74f9aab9d74a // indirect
 	golang.org/x/net v0.52.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
-	golang.org/x/sync v0.20.0 // indirect
+	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.43.0 // indirect
 	golang.org/x/term v0.42.0 // indirect
-	golang.org/x/text v0.36.0 // indirect
+	golang.org/x/text v0.43.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	google.golang.org/api v0.274.0 // indirect
 	google.golang.org/genproto v0.0.0-20260319201613-d00831a3d3e7 // indirect
@@ -183,6 +184,11 @@ replace github.com/fogleman/gg v1.3.0 => ./internal/gg
 replace mazarin/textshape => ./mazarin/textshape
 
 replace louis14 => /Users/iansmith/louis14
+
+// louis14 needs goja with fixes and names it in a replace, which holds only
+// for the module that is built: keep this line the same as the one in
+// louis14's go.mod.
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227153459-c913f2194109
 
 // Tool directives - these can be run with "go tool <name>"
 tool (
