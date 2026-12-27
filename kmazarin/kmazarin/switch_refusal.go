@@ -2,7 +2,7 @@ package main
 
 import (
 	"sync/atomic"
-	"unsafe"
+	_ "unsafe" // for go:linkname
 
 	"mazzy/kmazarin/kirq"
 )
@@ -17,8 +17,10 @@ import (
 // (MAZ-140), m.locks that is not 0 (MAZ-147). So an interrupt does not switch
 // then, and the next tick asks again.
 //
-// This covers the switches an interrupt makes. A switch that thread 0 asks for
-// (futex, nanosleep, yield) happens at a point the runtime chose.
+// This covers the switches an interrupt makes. The switches a kernel thread
+// asks for are waits (futex, nanosleep, yield), at a point the runtime chose,
+// and the futex wake, which the runtime also does while it holds locks:
+// ThreadWakeFutexWithSwitch asks runtimeLocksHeld.
 //
 // It relies on m0 holding the kernel's only P, as KERNEL MAIN MUST NEVER
 // GOPARK in main.go demands, and on one CPU.
@@ -43,6 +45,21 @@ var (
 	switchRefusedPC      uint64 // the address of its last refusal
 )
 
+// runtimeLocksHeld reports whether t is a kernel thread that holds locks of the
+// Go runtime (m.locks of its own M is not 0).
+//
+//go:nosplit
+func runtimeLocksHeld(t *Thread) bool {
+	if t == nil || t.PID != 0 {
+		return false
+	}
+	locks := kirq.MLocksOfM(uintptr(t.MPtr))
+	if t.TID == 0 {
+		locks = g0MLocksPtr()
+	}
+	return locks != nil && *locks != 0
+}
+
 // refuseSwitch reports whether the interrupt with the exception frame at
 // framePtr must leave the CPU to t, the thread it interrupted. If so it makes
 // the next tick ask again: a priority wake has already been taken off
@@ -63,7 +80,7 @@ func refuseSwitch(t *Thread, framePtr uintptr, now uint64) bool {
 		// Another kernel thread has an M of its own. What it shares with
 		// the system calls is the runtime's locks: switched out while it
 		// holds one, it would leave them waiting for it.
-		if locks := (*int32)(unsafe.Pointer(uintptr(t.MPtr) + kirq.PreemptMLocksOffset)); *locks != 0 {
+		if runtimeLocksHeld(t) {
 			reason = 1
 		}
 	}

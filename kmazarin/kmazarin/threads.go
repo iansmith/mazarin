@@ -3332,7 +3332,10 @@ func threadBlockFutexImpl(sf *SchedulerFunc, futexAddr uint64, expectedVal uint3
 // target for the first woken thread. This matches Linux behavior: futex_wake
 // triggers immediate scheduling of the woken thread, preempting the waker.
 // Returns (woken count, context pointer). Context pointer is 0 if no thread
-// was woken or the woken thread shouldn't be switched to.
+// was woken or the woken thread shouldn't be switched to: a kernel thread that
+// holds runtime locks keeps the CPU until the next tick, because a user thread
+// that runs before it lets go would find its system calls on the same M
+// (MAZ-284).
 //
 //go:nosplit
 func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr) {
@@ -3341,7 +3344,8 @@ func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 	schedulerLock.Lock()
 
 	callerSID := ShepherdId(-1)
-	if caller := GetCurrentThread(); caller != nil {
+	caller := GetCurrentThread()
+	if caller != nil {
 		callerSID = caller.PID
 	}
 
@@ -3369,6 +3373,13 @@ func ThreadWakeFutexWithSwitch(futexAddr uint64, maxWake int32) (int32, uintptr)
 				atomic.AddUint64(&DbgFutexPIDMismatch, 1)
 			}
 			blockedQueue.PushNoDuplicate(tid)
+		}
+	}
+
+	if firstWoken != nil && runtimeLocksHeld(caller) {
+		firstWoken = nil
+		if now := sf.CurrentTime(0); caller.ThreadPreemptDeadline > now {
+			caller.ThreadPreemptDeadline = now
 		}
 	}
 
@@ -3651,6 +3662,13 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 		return ctxPtr
 	}
 
+	// MAZ-284: never take the CPU from a kernel thread in the middle of work
+	// that a user thread's system call would then continue on (see
+	// switch_refusal.go). Before the boost below, which switches too.
+	if refuseSwitch(oldThread, uintptr(framePtr), sf.CurrentTime(0)) {
+		return 0
+	}
+
 	// MAZ-143 fix C: never checkpoint thread 0 caught inside runtime.morestack's
 	// g→g0 / SP-switch transient (kernel-mode, TLS-g==g0, SP on a non-g0 stack).
 	// Faithfully saving and later restoring that (g,SP) resumes into
@@ -3661,13 +3679,6 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 	// guard is irrelevant there and must not suppress its work pickup. amd64-only
 	// check; arm64 is immune (stub returns false).
 	if gspUnsafeKernelResume(uintptr(framePtr)) {
-		return 0
-	}
-
-	// MAZ-284: never take the CPU from a kernel thread in the middle of work
-	// that a user thread's system call would then continue on (see
-	// switch_refusal.go). Before the boost below, which switches too.
-	if refuseSwitch(oldThread, uintptr(framePtr), sf.CurrentTime(0)) {
 		return 0
 	}
 

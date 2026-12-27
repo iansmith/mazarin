@@ -736,7 +736,11 @@ func KernelSwitchRefusal(pc, sp uintptr) uint32 {
 	}
 	if stringslite.HasPrefix(name, "runtime.") ||
 		stringslite.HasPrefix(name, "internal/runtime/") ||
-		stringslite.HasPrefix(name, "reflect.") {
+		stringslite.HasPrefix(name, "reflect.") ||
+		// sync.Pool holds a mutex of its own for a moment with m.locks 0.
+		// A system call that logs takes it too, and cannot wait on g0.
+		stringslite.HasPrefix(name, "sync.") ||
+		stringslite.HasPrefix(name, "internal/sync.") {
 		return kernelSwitchRuntimeCode
 	}
 	// Also true of every address in a nosplit function, so this comes after
