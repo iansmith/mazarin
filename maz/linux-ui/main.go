@@ -184,6 +184,7 @@ func buildUI(a *linuxapp.App[linuxio.LinuxIO]) linuxapp.BuildResult {
 			}
 		},
 		NotifyCh: a.Injected.NotifyChannel(),
+		Repaint:  console.Repaint,
 	}
 }
 

@@ -70,6 +70,9 @@ type BuildResult struct {
 	Drain    DrainFunc
 	// NotifyCh, if non-nil, is included in the event loop's select to wake on app events.
 	NotifyCh <-chan struct{}
+	// Repaint, if non-nil, paints only what Drain changed. It reports false
+	// when it cannot; then, as without Repaint, the whole window is drawn.
+	Repaint func() bool
 }
 
 // App holds all the framework state created during bootstrap. BuildUI
@@ -271,14 +274,14 @@ func Bootstrap[T any](inj *Injection[T], cfg AppConfig[T]) {
 	appWin.SendBlit()
 
 	// Enter event loop.
-	runLoop(appWin, wmCh, drain, br.NotifyCh, winW, winH, dc, bsImg, leftInset, topInset)
+	runLoop(appWin, wmCh, drain, br.Repaint, br.NotifyCh, winW, winH, dc, bsImg, leftInset, topInset)
 }
 
 // runLoop is the main event loop. It processes WM messages, constraint
 // change notifications, app notifications, and calls drain for app-specific traffic.
 // dc and bsImg are passed so that WindowResized and BackingStoreReady messages
 // can update the clip rect and remap the backing store during resize drags.
-func runLoop(appWin *std.AppWindow, wmCh chan any, drain DrainFunc, notifyCh <-chan struct{},
+func runLoop(appWin *std.AppWindow, wmCh chan any, drain DrainFunc, repaint func() bool, notifyCh <-chan struct{},
 	winW, winH int, dc mancini.DrawContext, bsImg *image.RGBA, leftInset, topInset float64) {
 	eagerCh := attr.OnEager()
 	appLH := appWin.GetLayout()
@@ -301,9 +304,14 @@ func runLoop(appWin *std.AppWindow, wmCh chan any, drain DrainFunc, notifyCh <-c
 	}
 
 	drainAndRedraw := func() {
-		if drain() {
-			redraw()
+		if !drain() {
+			return
 		}
+		if repaint != nil && repaint() {
+			appWin.SendBlit()
+			return
+		}
+		redraw()
 	}
 
 	// If no notify channel, use a nil channel (never fires, costs nothing in select).
@@ -358,21 +366,15 @@ func runLoop(appWin *std.AppWindow, wmCh chan any, drain DrainFunc, notifyCh <-c
 					dirty = true
 				}
 			}
-			// Also drain app messages while we're here.
-			if drain() {
-				dirty = true
-			}
 			if dirty {
+				drain() // redraw shows these messages too
 				redraw()
+			} else {
+				drainAndRedraw()
 			}
 
 		case <-eagerCh:
-			if drain() {
-				dirty = true
-			}
-			if dirty {
-				redraw()
-			}
+			drainAndRedraw()
 
 		case <-notifyCh:
 			drainAndRedraw()

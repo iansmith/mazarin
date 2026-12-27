@@ -524,22 +524,52 @@ func neuInset(pal mancini.Palette, dc mancini.DrawContext, x1, y1, x2, y2, r flo
 	lx1, ly1, lx2, ly2 := ix1-ox, iy1-oy, ix2-ox, iy2-oy
 	dst := image.Rect(int(ox), int(oy), int(ox)+lw, int(oy)+lh)
 
-	mask := roundedRectMask(lw, lh, lx1, ly1, lx2, ly2, r)
-	type shadowSpec struct {
-		ox, oy float64
-		alpha  uint8
-		blur   float64
-		c      color.NRGBA
+	key := neuInsetCacheKey{w: lw, h: lh, lx1: lx1, ly1: ly1, lx2: lx2, ly2: ly2, r: r, p: p,
+		darkC: pal.DarkShadow(), lightC: pal.LightShadow()}
+	entry, ok := neuInsetCache[key]
+	if !ok {
+		if len(neuInsetCache) >= neuInsetCacheMax {
+			clear(neuInsetCache)
+		}
+		entry = newNeuInsetEntry(key)
+		neuInsetCache[key] = entry
 	}
-	shadows := []shadowSpec{
-		{-p.Off, -p.Off, 190, p.DarkBlur, pal.DarkShadow()},
-		{+p.Off, +p.Off, 190, p.LightBlur, pal.LightShadow()},
-	}
-	for _, s := range shadows {
-		sh := shadowLayer(lw, lh,
-			lx1+s.ox, ly1+s.oy, lx2+s.ox, ly2+s.oy,
-			r, s.c, s.alpha, s.blur)
-		draw.DrawMask(canvas, dst, sh, image.Point{}, mask, image.Point{}, draw.Over)
+	draw.DrawMask(canvas, dst, entry.dark, image.Point{}, entry.mask, image.Point{}, draw.Over)
+	draw.DrawMask(canvas, dst, entry.light, image.Point{}, entry.mask, image.Point{}, draw.Over)
+}
+
+// neuInsetCacheKey identifies the shadow layers of an inset box. As in
+// neuRaisedCacheKey, the rect is local, because localRect clamps to the canvas.
+type neuInsetCacheKey struct {
+	w, h               int     // local buffer dimensions
+	lx1, ly1, lx2, ly2 float64 // rect position within local buffer
+	r                  float64
+	p                  mancini.InsetParams
+	darkC, lightC      color.NRGBA
+}
+
+// neuInsetCacheEntry holds the two blurred shadows and the mask that keeps
+// them inside the box. The face is not here: the caller draws it each time.
+type neuInsetCacheEntry struct {
+	dark, light *image.NRGBA
+	mask        *image.Alpha
+}
+
+// neuInsetCacheMax bounds neuInsetCache, since a box that is being resized
+// has a new key for each size. A full cache is emptied.
+const neuInsetCacheMax = 16
+
+var neuInsetCache = make(map[neuInsetCacheKey]*neuInsetCacheEntry)
+
+func newNeuInsetEntry(k neuInsetCacheKey) *neuInsetCacheEntry {
+	const alpha = 190
+	off := k.p.Off
+	return &neuInsetCacheEntry{
+		dark: shadowLayer(k.w, k.h, k.lx1-off, k.ly1-off, k.lx2-off, k.ly2-off,
+			k.r, k.darkC, alpha, k.p.DarkBlur),
+		light: shadowLayer(k.w, k.h, k.lx1+off, k.ly1+off, k.lx2+off, k.ly2+off,
+			k.r, k.lightC, alpha, k.p.LightBlur),
+		mask: roundedRectMask(k.w, k.h, k.lx1, k.ly1, k.lx2, k.ly2, k.r),
 	}
 }
 

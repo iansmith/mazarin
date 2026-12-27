@@ -99,6 +99,11 @@ type Console struct {
 	lineCount int // number of lines with content (may exceed rows)
 	maxBuf    int // max content lines to retain
 
+	// What the last Draw or Repaint left on the screen, and where.
+	dc      mancini.DrawContext
+	x, y, w int64
+	shown   []lineData
+
 	// Terminal state.
 	inEscape bool
 	lastFd   byte
@@ -216,52 +221,98 @@ func (c *Console) StderrColor() color.NRGBA {
 // draws each consoleLine child at the correct Y position. The most
 // recent content lines are shown (auto-scroll to bottom).
 func (c *Console) Draw(self mancini.Interactor, x, y, w, h int64, damage image.Rectangle) {
-	dc := self.DC()
-	if dc == nil {
-		return
+	if dc := self.DC(); dc != nil {
+		c.paint(dc, x, y, w, h)
 	}
+}
 
-	// Fill console background.
+// Repaint shows new content in the place of the last Draw. It moves the rows
+// that only scrolled and draws the others, and touches nothing outside the
+// console. It reports false when there was no Draw yet.
+func (c *Console) Repaint() bool {
+	if c.dc == nil {
+		return false
+	}
+	want := c.visible()
+	scroll, same := 0, -1
+	for n := range want {
+		k := 0
+		for i := range want[n:] {
+			if want[i] == c.shown[i+n] {
+				k++
+			}
+		}
+		if k > same {
+			scroll, same = n, k
+		}
+	}
+	copy(c.shown, c.shown[scroll:])
+	first := len(want)
+	for i := range want {
+		if i >= len(want)-scroll || want[i] != c.shown[i] {
+			first = i
+			break
+		}
+	}
+	if first == len(want) {
+		return true
+	}
+	x, y, w := float64(c.x), float64(c.y), float64(c.w)
+	if scroll > 0 {
+		canvas := c.dc.Image().(*image.RGBA)
+		x0, y0 := c.dc.TransformPoint(x, y)
+		x1, y1 := c.dc.TransformPoint(x+w, y+float64(c.lineH)*float64(len(want)))
+		area := image.Rect(int(x0), int(y0), int(x1), int(y1)).Intersect(canvas.Rect)
+		from := scroll * int(c.lineH)
+		for row := area.Min.Y; row+from < area.Max.Y; row++ {
+			src := canvas.Pix[canvas.PixOffset(area.Min.X, row+from):canvas.PixOffset(area.Max.X, row+from)]
+			copy(canvas.Pix[canvas.PixOffset(area.Min.X, row):], src)
+		}
+	}
+	// A glyph can be higher than its row, so the row above is drawn again too.
+	// The clip keeps that row's own glyphs out of the rows that stay.
+	first = max(0, first-1)
+	c.dc.Push()
+	c.dc.DrawRectangle(x, y+float64(first)*float64(c.lineH), w, float64(len(want)-first)*float64(c.lineH))
+	c.dc.Clip()
+	c.drawRows(want, first)
+	c.dc.Pop()
+	return true
+}
+
+// paint draws the whole console and notes what it shows, for Repaint.
+func (c *Console) paint(dc mancini.DrawContext, x, y, w, h int64) {
+	c.dc, c.x, c.y, c.w = dc, x, y, w
 	dc.SetColor(c.bgColor)
 	dc.FillRectangle(float64(x), float64(y), float64(w), float64(h))
+	c.drawRows(c.visible(), 0)
+}
 
-	if len(c.lines) == 0 {
-		return
+// visible returns the content of each row: the most recent lines.
+func (c *Console) visible() []lineData {
+	rows := make([]lineData, len(c.lines))
+	copy(rows, c.content[max(0, len(c.content)-c.rows):])
+	for i := range rows {
+		if rows[i].color.A == 0 {
+			rows[i].color = c.fgColor
+		}
 	}
+	return rows
+}
 
-	// Determine which content lines are visible (most recent rows).
-	visibleStart := len(c.content) - c.rows
-	if visibleStart < 0 {
-		visibleStart = 0
-	}
-
-	// Max characters that fit in the width.
+// drawRows draws the rows from first to the last one, from top to bottom.
+func (c *Console) drawRows(rows []lineData, first int) {
 	maxChars := c.cols
 	if c.charW > 0 {
-		maxChars = int(w / c.charW)
+		maxChars = max(0, int(c.w/c.charW))
 	}
-	if maxChars < 0 {
-		maxChars = 0
-	}
-
-	// Draw each consoleLine.
 	lineH := float64(c.lineH)
-	for i, cl := range c.lines {
-		contentIdx := visibleStart + i
-		if contentIdx < len(c.content) {
-			cl.text = c.content[contentIdx].text
-			cl.fg = c.content[contentIdx].color
-			if cl.fg.A == 0 {
-				cl.fg = c.fgColor
-			}
-		} else {
-			cl.text = ""
-			cl.fg = c.fgColor
-		}
-
-		lineY := float64(y) + float64(i)*lineH
-		cl.draw(dc, float64(x), lineY, float64(w), lineH, c.bgColor, maxChars)
+	for i := first; i < len(rows); i++ {
+		cl := c.lines[i]
+		cl.text, cl.fg = rows[i].text, rows[i].color
+		cl.draw(c.dc, float64(c.x), float64(c.y)+float64(i)*lineH, float64(c.w), lineH, c.bgColor, maxChars)
 	}
+	c.shown = rows
 }
 
 // --- Terminal API ---
