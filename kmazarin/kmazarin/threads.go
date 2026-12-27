@@ -173,7 +173,7 @@ func signalAtSyscallExit(framePtr uint64) uint64 {
 	// switch.
 	SaveAndDisableIRQs()
 	SaveContextFromFrame(uintptr(framePtr))
-	deliverIfPending(t)
+	deliverSignalHook(t)
 	return uint64(uintptr(unsafe.Pointer(&t.Context)))
 }
 
@@ -3674,10 +3674,7 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 		if ctxPtr != 0 {
 			// Deliver pending signals at this stack depth (shallower than inside
 			// tryPickupWorkIdleCPU) to stay within nosplit stack budget.
-			next := GetCurrentThread()
-			if next != nil {
-				deliverIfPending(next)
-			}
+			deliverIfPending(GetCurrentThread())
 		}
 		return ctxPtr
 	}

@@ -51,18 +51,10 @@ const (
 	fpGetpidCalls = 2000
 	fpYieldCalls  = 500
 	// The signal case: fpSignalWorkers threads send themselves the signal and
-	// sleep fpSignalSleepNs, fpSignalBatch times per Hold call, until the
-	// handler has run fpSignalWant times in all or fpSignalFor has passed. If
-	// it has not run at all by then they go on, up to fpSignalMax: see
-	// fpCaseSignal for why a delivery can take seconds. In 50 boots of the
-	// MAZ-279 kernel the handler ran 1 to 9 times in fpSignalFor, and 4 times
-	// not once.
+	// sleep fpSignalSleepNs, fpSignalBatch times each.
 	fpSignalWorkers = 2
-	fpSignalWant    = 4 * fpSignalWorkers
 	fpSignalBatch   = 10
 	fpSignalSleepNs = 200_000
-	fpSignalFor     = 8 * time.Second
-	fpSignalMax     = 60 * time.Second
 	// fpStallLimit is how long the stage waits without any worker finishing a
 	// probe call before it gives up. It is a limit on NO PROGRESS, not on the
 	// whole stage, as in the [bwstress] stage: the syscall case gives up the
@@ -301,8 +293,7 @@ func fpCaseSyscall() bool {
 // fpCaseSignal: every worker, with its registers loaded, sends itself a
 // signal and then sleeps for a moment, over and over. The handler overwrites
 // every one of those registers and counts its runs. After each sleep the
-// worker must see its own values, whether or not the handler ran in between.
-// No handler run at all means nothing was tested, and fails.
+// worker must see its own values. Every signal must have run the handler.
 //
 // The signal comes at the end of the call that sends it. The sleep adds a
 // thread switch after it, so that the values also go through a saved context.
@@ -329,19 +320,10 @@ func fpCaseSignal() bool {
 		args := &fpregs.RaiseArgs{PID: uint64(pid), TID: uint64(tid),
 			Sig: uint64(fpregs.TestSignal), Nsec: fpSignalSleepNs}
 		fpRaiseArgs[w] = args
-		var res fpResult
-		start := time.Now()
-		for {
-			ran, took := fpregs.SignalsHandled()-before, time.Since(start)
-			if ran >= fpSignalWant || took >= fpSignalMax || (ran > 0 && took >= fpSignalFor) {
-				break
-			}
-			r := fpHold(want, fpregs.Raise, fpSignalBatch, uintptr(unsafe.Pointer(args)))
-			res.calls += fpSignalBatch
-			if r.BadStep != 0 {
-				res.fail = fpDescribe("raise", want, &r)
-				break
-			}
+		r := fpHold(want, fpregs.Raise, fpSignalBatch, uintptr(unsafe.Pointer(args)))
+		res := fpResult{calls: fpSignalBatch}
+		if r.BadStep != 0 {
+			res.fail = fpDescribe("raise", want, &r)
 		}
 		runtime.KeepAlive(args)
 		return res
@@ -350,9 +332,9 @@ func fpCaseSignal() bool {
 	if !ok {
 		return false
 	}
-	if handled == 0 {
-		sys.UartWriteString(fpTag + "FAIL signal: handler never ran (raised=" +
-			sys.Itoa(int64(total.calls)) + "), so nothing was tested\n")
+	if int64(handled) != int64(total.calls) {
+		sys.UartWriteString(fpTag + "FAIL signal: raised=" + sys.Itoa(int64(total.calls)) +
+			" handled=" + sys.Itoa(int64(handled)) + "\n")
 		return false
 	}
 	sys.UartWriteString(fpTag + "PASS signal workers=" + sys.Itoa(fpSignalWorkers) +

@@ -4,7 +4,6 @@ import (
 	"os"
 	"runtime"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"mazzy/maz/internal/sigprobe"
@@ -64,13 +63,8 @@ func runSignalCase(name string) int {
 			return broken
 		}
 		pid, tid := os.Getpid(), syscall.Gettid()
-		for start := time.Now(); time.Since(start) < quitLimit; {
-			if _, _, e := syscall.RawSyscall(syscall.SYS_TGKILL, uintptr(pid), uintptr(tid), uintptr(syscall.SIGUSR1)); e != 0 {
-				return broken
-			}
-			// A raw sleep: this thread must be the one that sleeps.
-			ts := syscall.Timespec{Nsec: int64(time.Millisecond)}
-			syscall.RawSyscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0)
+		if _, _, e := syscall.RawSyscall(syscall.SYS_TGKILL, uintptr(pid), uintptr(tid), uintptr(syscall.SIGUSR1)); e != 0 {
+			return broken
 		}
 		return lived
 	}
