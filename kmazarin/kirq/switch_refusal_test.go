@@ -58,6 +58,7 @@ func TestKernelSwitchRefusal(t *testing.T) {
 		{"after-write-barrier-call", "7", "the slots of the write barrier buffer are not filled yet"},
 		{"runtime-function", "9", "runtime code may be in the middle of an update"},
 		{"sync-function", "9", "sync.Pool takes a lock of its own that a logging system call takes too"},
+		{"atomic-function", "9", "it may be inlined in code of internal/sync that holds a lock"},
 		{"no-function", "6", "nothing is known about the code"},
 		{"assembly", "8", "assembly may be in the middle of anything"},
 		{"wait-for-interrupt", "0", "the idle loop sits here; refusing it delays every wake"},

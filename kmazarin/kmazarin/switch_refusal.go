@@ -17,10 +17,10 @@ import (
 // (MAZ-140), m.locks that is not 0 (MAZ-147). So an interrupt does not switch
 // then, and the next tick asks again.
 //
-// This covers the switches an interrupt makes. The switches a kernel thread
-// asks for are waits (futex, nanosleep, yield), at a point the runtime chose,
-// and the futex wake, which the runtime also does while it holds locks:
-// ThreadWakeFutexWithSwitch asks runtimeLocksHeld.
+// This covers the switches an interrupt makes. The other switches are system
+// calls of the kernel thread itself: waits (futex, nanosleep, yield) and clone,
+// at a point the runtime chose, and the futex wake. The runtime also wakes
+// while it holds sched.lock, so ThreadWakeFutexWithSwitch asks runtimeLocksHeld.
 //
 // It relies on m0 holding the kernel's only P, as KERNEL MAIN MUST NEVER
 // GOPARK in main.go demands, and on one CPU.
@@ -34,8 +34,8 @@ const switchRefusedInUserCall = 10
 func kernelSwitchRefusal(pc, sp uintptr) uint32
 
 // Refused switches, for the status report. A run is a series of refusals
-// without a longer pause than two ticks; a long one means that user threads
-// had to wait. Written with interrupts masked.
+// without a longer pause than two ticks. User threads waited no longer than
+// that, and not at all if none was ready. Written with interrupts masked.
 var (
 	switchRefusals       uint64
 	switchRefusedAt      uint64 // counter value of the last refusal

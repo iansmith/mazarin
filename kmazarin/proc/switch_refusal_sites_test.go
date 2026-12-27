@@ -2,6 +2,7 @@ package proc
 
 import (
 	"go/ast"
+	"go/printer"
 	"go/token"
 	"sort"
 	"strings"
@@ -25,6 +26,31 @@ func callPositions(fn *ast.FuncDecl, callee string) []token.Pos {
 	return out
 }
 
+// guarded returns the body, as source text, of the if statement of fn whose
+// condition calls callee, or "" if there is none.
+func guarded(fset *token.FileSet, fn *ast.FuncDecl, callee string) string {
+	body := ""
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		i, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		ast.Inspect(i.Cond, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok && calleeName(c) == callee {
+				var b strings.Builder
+				for _, s := range i.Body.List {
+					printer.Fprint(&b, fset, s)
+					b.WriteString("\n")
+				}
+				body = b.String()
+			}
+			return true
+		})
+		return true
+	})
+	return body
+}
+
 // checkThreadPreemptionImpl is the only way an interrupt takes the CPU from a
 // running thread. It asks refuseSwitch before it does anything that leads to a
 // switch.
@@ -37,6 +63,9 @@ func TestPreemptionAsksBeforeItSwitches(t *testing.T) {
 	ask := callPositions(fn, "refuseSwitch")
 	if len(ask) != 1 {
 		t.Fatalf("checkThreadPreemptionImpl calls refuseSwitch %d times, want once", len(ask))
+	}
+	if got := guarded(k.fset, fn, "refuseSwitch"); got != "return 0\n" {
+		t.Errorf("checkThreadPreemptionImpl does not simply return 0 when refuseSwitch says so, but: %q", got)
 	}
 	for _, later := range []string{"boostThread0ForPendingWork", "SaveContextFromFrame", "findReadyThreadSchedLockHeld", "SetCurrentThreadGlobal"} {
 		at := callPositions(fn, later)
@@ -62,6 +91,9 @@ func TestFutexWakeAsksForLocks(t *testing.T) {
 	}
 	if n := len(callPositions(fn, "runtimeLocksHeld")); n != 1 {
 		t.Errorf("ThreadWakeFutexWithSwitch calls runtimeLocksHeld %d times, want once", n)
+	}
+	if got := guarded(k.fset, fn, "runtimeLocksHeld"); !strings.HasPrefix(got, "firstWoken = nil\n") {
+		t.Errorf("ThreadWakeFutexWithSwitch does not drop the switch target when locks are held, but: %q", got)
 	}
 }
 

@@ -1392,8 +1392,8 @@ func printEpochStatus() {
 			atomic.LoadUint32(&dbgPWakeEL1h), atomic.LoadUint32(&dbgPWakeNoG0))
 	}
 
-	// Interrupts that did not switch away from a kernel thread, and the longest
-	// time user threads waited for that (switch_refusal.go).
+	// Interrupts that did not switch away from a kernel thread, and an upper
+	// limit of the time user threads waited for that (switch_refusal.go).
 	if refused := atomic.LoadUint64(&switchRefusals); refused > 0 {
 		var longestMs uint64
 		if freq > 0 {

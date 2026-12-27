@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -134,6 +135,7 @@ func main() {
 	report("after-write-barrier-call", sp, slots...)
 	report("runtime-function", sp, pcs(entry(runtime.GC))...)
 	report("sync-function", sp, pcs(entry((*sync.Pool).Get))...)
+	report("atomic-function", sp, pcs(entry((*atomic.Value).Load))...)
 	report("no-function", sp, 8)
 	report("assembly", sp, pcs(wrapped(otherAssembly, "main.otherAssembly"))...)
 	report("wait-for-interrupt", sp, pcs(wrapped(WaitForInterrupt, "main.WaitForInterrupt"))...)

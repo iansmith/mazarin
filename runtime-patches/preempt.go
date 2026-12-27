@@ -740,10 +740,11 @@ func KernelSwitchRefusal(pc, sp uintptr) uint32 {
 		// sync.Pool holds a mutex of its own for a moment with m.locks 0.
 		// A system call that logs takes it too, and cannot wait on g0.
 		stringslite.HasPrefix(name, "sync.") ||
+		stringslite.HasPrefix(name, "sync/atomic.") ||
 		stringslite.HasPrefix(name, "internal/sync.") {
 		return kernelSwitchRuntimeCode
 	}
-	// Also true of every address in a nosplit function, so this comes after
+	// Also true of a nosplit function, except at its calls, so this comes after
 	// the exceptions above.
 	if pcdatavalue1(f, abi.PCDATA_UnsafePoint, pc, false) == abi.UnsafePointUnsafe {
 		return kernelSwitchUnsafePoint
