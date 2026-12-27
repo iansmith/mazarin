@@ -289,6 +289,13 @@ TEXT ·getISR255Addr(SB), NOSPLIT, $0-8
 // ISR stubs, we use a global to pass the vector number.
 //
 TEXT common_exception_entry(SB), NOSPLIT|NOFRAME, $0
+	// The CPU does not clear the direction flag when it delivers an interrupt or
+	// a fault, so DF is still that of the interrupted code here. Go code and
+	// the string instructions in it need DF=0. The interrupted RFLAGS is
+	// already in the CPU frame, and both ways out load it from there or from the
+	// ThreadContext (MAZ-297).
+	CLD
+
 	// MAZ-139 item 2: XMM is NOT saved here anymore. The GPR pushes below and
 	// the IST/RSP0 cursor rotation do not touch any XMM register, so the
 	// interrupted XMM state survives unchanged until rsp0_rotate_done, where it
@@ -2835,7 +2842,8 @@ rsp0_ovr_halt:
 // ============================================================================
 // SYSCALL Entry - entered via x86_64 SYSCALL instruction
 // ============================================================================
-// SYSCALL sets: RCX=return RIP, R11=RFLAGS, clears IF via FMASK.
+// SYSCALL sets: RCX=return RIP, R11=RFLAGS, clears the flags in FMASK
+// (syscallFlagMask in syscall_amd64.go: IF, TF, DF, NT and AC).
 // We build a fake exception frame compatible with common_exception_entry,
 // then route through the same handler as INT $0x80 with vector=129 for
 // syscall number translation (x86_64→ARM64).
