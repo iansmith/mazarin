@@ -4,9 +4,6 @@ build/
 # Personal scratch space (managed outside git; formerly docs/)
 scratch/
 
-# slopstop project-local ticket tracking (transient working state, not source)
-.slopstop/
-
 # Binary artifacts
 *.o
 *.elf
@@ -144,9 +141,3 @@ vibe-coded-os/
 
 # Compiled MailTransfer applet: hard-codes personal Mail.app account names.
 tools/mailtransfer/MailTransfer.app/
-
-# slopstop project config. The SHARED file is tracked -- it holds project settings (system,
-# key, prefix, tiers, thresholds), not per-machine ones, and ignoring it means a second
-# developer clones the repo and gets none of them. Per-developer deviations -- a fork URL, a
-# local endpoint -- go in the LOCAL file, which is ignored.
-.project-conf-local.toml

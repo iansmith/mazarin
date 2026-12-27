@@ -161,7 +161,7 @@ func scanTreeAsm(t *testing.T, re *regexp.Regexp) []string {
 			// bin/ holds a full vendored GOROOT and build/ holds artifacts;
 			// runtime-patches/ is stock Go runtime asm, whose NZCV use is
 			// legitimate. .claude/ holds stale worktree copies of this tree.
-			case ".git", ".claude", "build", "bin", "runtime-patches", ".slopstop":
+			case ".git", ".claude", "build", "bin", "runtime-patches":
 				return filepath.SkipDir
 			}
 			return nil
