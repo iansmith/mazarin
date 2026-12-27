@@ -604,6 +604,7 @@ func simpleMain() {
 	}
 
 	runMadviseSelfTest()
+	runKernelTLSSelfTest()
 
 	// MAZ-135 context-marshal value-flow self-test, gated by config
 	// (ctx_marshal_test). Drives the real savers with synthetic inputs on a
