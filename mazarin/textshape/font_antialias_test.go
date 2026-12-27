@@ -3,6 +3,7 @@ package textshape
 import (
 	"bytes"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,15 +140,29 @@ func polygons(contours ...[]float32) goFont.GlyphOutline {
 // box is the contour of a rectangle.
 func box(x0, y0, x1, y1 float32) []float32 { return []float32{x0, y0, x1, y0, x1, y1, x0, y1} }
 
-// aliasedRows is the w×h mask of an outline without anti-aliasing, a row a
-// string, '#' for a painted pixel.
-func aliasedRows(t *testing.T, o goFont.GlyphOutline, w, h int) []string {
-	t.Helper()
-	mask := rasterizeOutline(o, w, h, func(p ot.SegmentPoint) (float32, float32) { return p.X, p.Y }, false)
-	rows := make([]string, h)
-	for y := range rows {
+// quad and cubic are the segments of curves, points as in polygons.
+func quad(x1, y1, x2, y2 float32) ot.Segment {
+	return ot.Segment{Op: ot.SegmentOpQuadTo, Args: [3]ot.SegmentPoint{{X: x1, Y: y1}, {X: x2, Y: y2}}}
+}
+
+func cubic(x1, y1, x2, y2, x3, y3 float32) ot.Segment {
+	return ot.Segment{Op: ot.SegmentOpCubeTo, Args: [3]ot.SegmentPoint{{X: x1, Y: y1}, {X: x2, Y: y2}, {X: x3, Y: y3}}}
+}
+
+// under is the contour of what is under a curve from the left edge of a 4×4
+// mask at height y to its right edge.
+func under(y float32, curve ot.Segment) goFont.GlyphOutline {
+	o := polygons([]float32{0, y, 4, 4, 0, 4})
+	return goFont.GlyphOutline{Segments: append([]ot.Segment{o.Segments[0], curve}, o.Segments[1:]...)}
+}
+
+// maskRows returns a mask without anti-aliasing, a row a string, '#' for a
+// painted pixel.
+func maskRows(mask []byte, w int) []string {
+	var rows []string
+	for ; len(mask) > 0; mask = mask[w:] {
 		var b strings.Builder
-		for _, v := range mask[y*w : (y+1)*w] {
+		for _, v := range mask[:w] {
 			switch v {
 			case 0:
 				b.WriteByte('.')
@@ -157,46 +172,136 @@ func aliasedRows(t *testing.T, o goFont.GlyphOutline, w, h int) []string {
 				b.WriteByte('?')
 			}
 		}
-		rows[y] = b.String()
+		rows = append(rows, b.String())
 	}
 	return rows
 }
 
-// TestAliasedMaskFollowsFreeType: which pixels FreeType's monochrome rasterizer
-// paints (src/raster/ftraster.c @ a5877f48fff8dd6cf8d53c505ce055499376aee2).
-func TestAliasedMaskFollowsFreeType(t *testing.T) {
+// TestAliasedMaskFollowsSkia: Skia paints a pixel whose centre is inside the
+// outline, and has no drop-out control (walk_edges, src/core/SkScan_Path.cpp:115,
+// with SkFDot6Round, src/core/SkFDot6.h:57, @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b).
+func TestAliasedMaskFollowsSkia(t *testing.T) {
 	tests := []struct {
 		name    string
 		outline goFont.GlyphOutline
 		want    string
 	}{
 		{"centres inside", polygons(box(0.6, 0.6, 2.6, 2.6)), ".... .##. .##. ...."},
-		{"a centre on the edge is inside, on every side", polygons(box(0.5, 0.5, 2.5, 2.5)), "###. ###. ###. ...."},
-		{"a stem between two centres takes the left one", polygons(box(1.6, 0, 2.4, 4)), ".#.. .#.. .#.. .#.."},
-		{"a bar between two centres takes the lower one", polygons(box(0, 1.6, 4, 2.4)), ".... .... #### ...."},
-		{"a stem less than half a pixel wide loses its ends", polygons(box(1.7, 0, 2.1, 4)), ".... .#.. .#.. ...."},
-		{"a stem at the edge of the outline's box stays in it", polygons(box(0, 0, 0.4, 4)), ".... #... #... ...."},
-		{"a bar at the edge of the outline's box stays in it", polygons(box(0, 3.6, 4, 4)), ".... .... .... .##."},
-		{"a gap between two centres is no stem", polygons(box(0, 0, 1.6, 4), box(2.4, 0, 4, 4)), "#### #### #### ####"},
+		{"a centre on the edge is inside at the right and the bottom", polygons(box(0.5, 0.5, 2.5, 2.5)), ".... .##. .##. ...."},
+		{"a stem between two centres", polygons(box(1.6, 0, 2.4, 4)), ".... .... .... ...."},
+		{"a bar between two centres", polygons(box(0, 1.6, 4, 2.4)), ".... .... .... ...."},
+		{"a thin stem on a centre", polygons(box(1.4, 0, 1.6, 4)), ".#.. .#.. .#.. .#.."},
+		{"a gap between two centres", polygons(box(0, 0, 1.6, 4), box(2.4, 0, 4, 4)), "#### #### #### ####"},
 		{"a counter", polygons(box(0, 0, 4, 4), []float32{1, 1, 1, 3, 3, 3, 3, 1}), "#### #..# #..# ####"},
 		{"overlapping contours", polygons(box(0, 0, 3, 2), box(1, 1, 4, 4)), "###. #### .### .###"},
 		{"the other direction", polygons([]float32{1, 1, 1, 3, 3, 3, 3, 1}), ".... .##. .##. ...."},
-		{"a diagonal hairline has no holes", polygons([]float32{0, 0, 0.2, 0, 4, 3.8, 4, 4, 3.8, 4, 0, 0.2}), "#... .#.. ..#. ...#"},
-		{"a stem next to a painted pixel adds none", polygons(box(1.6, 0, 2.4, 4), box(2.4, 0, 4, 4)), "..## ..## ..## ..##"},
-		{"a dot that no centre is in", polygons(box(1.6, 1.6, 2.4, 2.4)), ".... .... .... ...."},
-		{"a thin tip over a stem is a stub", polygons([]float32{1, 4, 1, 1, 1.8, 0.4, 2.2, 1, 2.2, 4}), ".... .#.. .#.. .#.."},
+		{"a diagonal hairline", polygons([]float32{0, 0, 0.2, 0, 4, 3.8, 4, 4, 3.8, 4, 0, 0.2}), "#... .#.. ..#. ...#"},
+		{"a quadratic curve that turns back", under(4, quad(2, -4, 4, 4)), ".##. .##. #### ####"},
+		// Each side of the turn is two lines, which are up to 0.3 pixel off the curve.
+		{"a cubic curve that turns back", under(4, cubic(0, -1, 4, -1, 4, 4)), ".... .##. #### ####"},
+		{"a cubic curve that turns back twice", under(2, cubic(4./3, -4.5, 8./3, 8.5, 4, 2)), "#... ##.. ##.. ###."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := strings.Join(aliasedRows(t, tc.outline, 5, 5), " "); got != padded(tc.want) {
-				t.Errorf("got\n%s\nwant\n%s", strings.ReplaceAll(got, " ", "\n"), strings.ReplaceAll(padded(tc.want), " ", "\n"))
+			mask := rasterizeOutline(tc.outline, 4, 4, func(p ot.SegmentPoint) (float32, float32) { return p.X, p.Y }, false)
+			if got, want := maskRows(mask, 4), strings.Fields(tc.want); !slices.Equal(got, want) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
 		})
 	}
 }
 
-// padded adds to a 4×4 mask the empty column and row that every glyph's mask
-// has on its right and at its bottom.
-func padded(rows string) string {
-	return strings.ReplaceAll(rows, " ", ". ") + ". ....."
+// TestAliasedMaskIsChromes: glyphs of 16px text under matrix(.96, .28, -.28, .96)
+// as Chrome 159 (feb46ee808abee961e9321277b70b55697d3f8ad) paints them on Linux
+// with --enable-blink-features=NoFontAntialiasing. It does not hint them, so
+// they show the outline and the fill alone.
+func TestAliasedMaskIsChromes(t *testing.T) {
+	chrome := map[rune][]string{
+		'c': {
+			"...###.",
+			"..#####",
+			".##...##",
+			".#.....",
+			"##.....",
+			"##.....",
+			".#.....",
+			"..#####",
+			"....#..",
+		},
+		'g': {
+			"...##...",
+			"..##.##.",
+			".##...##",
+			".#.....#",
+			".#....##",
+			".#....##",
+			".##...#.",
+			"..###.#.",
+			".....##.",
+			"##...#..",
+			".#####..",
+		},
+		')': {
+			"....#.",
+			"....#.",
+			"....##",
+			"....##",
+			"....##",
+			"....#.",
+			"....#.",
+			"....#.",
+			"...#..",
+			"...#..",
+			"..#...",
+			".#....",
+			"#.....",
+		},
+		'C': {
+			"...####....",
+			"..##..###..",
+			".##.....#..",
+			"##......##.",
+			"##.........",
+			"##.........",
+			"##.........",
+			"##.........",
+			".#.........",
+			".###..##...",
+			"...####....",
+		},
+	}
+	defer SetFontAntiAlias(false)()
+	dc := newTextTestContext(t, 1, 1)
+	of := dc.tl.openedFont(openTestFont(t, dc, testFontLatin, 16))
+	for ch, want := range chrome {
+		gid, _ := of.face.NominalGlyph(ch)
+		g := dc.tl.transformedGlyph(of, 16, uint32(gid), glyphMatrix{xx: 0.96, yx: 0.28, xy: -0.28, yy: 0.96})
+		if got := trimmed(maskRows(g.alpha, int(g.info.Width))); !slices.Equal(got, trimmed(want)) {
+			t.Errorf("%c: got\n%s\nwant\n%s", ch, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// trimmed returns the rows of a mask from the first to the last painted one,
+// from the leftmost painted column on.
+func trimmed(rows []string) []string {
+	left := math.MaxInt
+	var out []string
+	for _, row := range rows {
+		if row = strings.TrimRight(row, "."); row != "" {
+			left = min(left, strings.IndexFunc(row, func(r rune) bool { return r != '.' }))
+		}
+		out = append(out, row)
+	}
+	for len(out) > 0 && out[0] == "" {
+		out = out[1:]
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	for i, row := range out {
+		out[i] = row[min(left, len(row)):]
+	}
+	return out
 }
