@@ -82,11 +82,6 @@ var kmazarinG0Addr uint64
 // pointing to a demand-paged TLS page causes a nested #PF → #DF → triple fault.
 var kmazarinFSBase uint64
 
-// savedExcFSBase holds the FS_BASE value saved at exception entry (x86_64 only).
-// Used by exception_return to restore the original FS_BASE after handling.
-// Safe as a global because interrupts are disabled during exception handling.
-var savedExcFSBase uint64
-
 // topHalfTimeUpdateHook is called from ProcessDeadlinesTopHalf via function
 // pointer (indirect call) so the nosplit checker doesn't trace the
 // TopHalfTickTimeUpdate → dirtyPropagate chain against ExceptionVectorTable's
@@ -3666,19 +3661,6 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 	// that a user thread's system call would then continue on (see
 	// switch_refusal.go). Before the boost below, which switches too.
 	if refuseSwitch(oldThread, uintptr(framePtr), sf.CurrentTime(0)) {
-		return 0
-	}
-
-	// MAZ-143 fix C: never checkpoint thread 0 caught inside runtime.morestack's
-	// g→g0 / SP-switch transient (kernel-mode, TLS-g==g0, SP on a non-g0 stack).
-	// Faithfully saving and later restoring that (g,SP) resumes into
-	// `morestack on g0`. Skip the switch (return 0 = no preemption); the timer /
-	// device IRQ retries next tick, by which time the thread has cleared the
-	// 1-instruction window. Placed AFTER the idle-CPU (oldThread==nil) check: that
-	// path picks up a NEW thread and never checkpoints the current one, so the
-	// guard is irrelevant there and must not suppress its work pickup. amd64-only
-	// check; arm64 is immune (stub returns false).
-	if gspUnsafeKernelResume(uintptr(framePtr)) {
 		return 0
 	}
 

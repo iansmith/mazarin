@@ -188,6 +188,10 @@ func runSmokeTests() bool {
 	// runs early so that a hang in a later stage cannot hide it.
 	ok = testFPRegs() && ok
 
+	// --- MAZ-287 stage (x86_64): a program moves its thread-local area.
+	// Prints a [tlstest] PASS/FAIL line.
+	ok = testTLSBase() && ok
+
 	// --- MAZ-279 stage: a thread that waits on a deadline is woken. Prints
 	// its own [schedtest] PASS/FAIL lines. Early for the same reason.
 	ok = testSched(targetSID) && ok

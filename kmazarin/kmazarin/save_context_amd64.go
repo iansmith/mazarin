@@ -15,10 +15,10 @@ import (
 //
 // Layout, as offsets from the lowered SP (= BP - excFrameExtSize), low to high:
 //
-//	[excFrameTLSGOff]   savedExcKernelTLSG — interrupted kernel TLS-g  (DoD #2)
+//	[excFrameTLSGOff]   interrupted kernel g, from FS_BASE-8 (0 for user mode)
 //	[excFrameVecOff]    currentVector       — interrupt/exception vector (DoD #2)
 //	[excFrameCanaryOff] D2 nested-clobber canary
-//	(8 bytes spare for 16-alignment)
+//	[excFrameFSBaseOff] interrupted FS_BASE
 //	[excFrameXMMOff]    XMM snapshot (256 B) — X0..X15 (DoD #1); lands at framePtr-256
 //
 // excFrameExtSize is 16-byte aligned (288 = 18×16). The 256→288 growth is one
@@ -27,9 +27,10 @@ import (
 // go_asm.h as $const_excFrame* — these Go consts are the ONLY definition.
 const (
 	excFrameExtSize   = 288 // bytes reserved below the GPR frame base (BP)
-	excFrameTLSGOff   = 0   // savedExcKernelTLSG slot (from the lowered SP)
+	excFrameTLSGOff   = 0   // interrupted kernel g (from the lowered SP)
 	excFrameVecOff    = 8   // currentVector slot (DoD #2 SLICE 2)
 	excFrameCanaryOff = 16  // D2 canary slot
+	excFrameFSBaseOff = 24  // interrupted FS_BASE
 	excFrameXMMOff    = 32  // XMM snapshot base; = framePtr-256
 )
 
@@ -78,45 +79,6 @@ func vectorFromFrame(framePtr uintptr) uint64 {
 	return *(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameVecOff))
 }
 
-// gLooksValid reports whether v is nonzero and below 0x0000800000000000. Of the
-// kernel's g values only g0, in the kernel image, passes. Goroutine g's come
-// from the kernel heap (a high address) and are rejected, so for them callers
-// use frame R14. A zero slot (TLS-g not set up yet) is rejected too.
-//
-//go:nosplit
-func gLooksValid(v uint64) bool {
-	return v != 0 && v < 0x0000800000000000
-}
-
-// kernelModeEffG extracts the EFFECTIVE restored g from a KERNEL-mode exception
-// frame — the same gLooksValid(slot)?slot:R14 value SaveContextFromFrame's kernel
-// branch writes into Context.TLSG (and that load_context_and_iretq later restores
-// into TLS-g). Returns (effG, true) only for a kernel-mode frame (CS==kernelCS)
-// once kmazarinG0Addr is established; (0, false) for framePtr==0, a user-mode
-// frame, or pre-init. gspUnsafeKernelResume (MAZ-143) uses it;
-// SaveContextFromFrame has its own copy of the same choice. SAFETY: dereferences only the exception frame (always mapped) — never
-// the captured g.
-//
-//go:nosplit
-func kernelModeEffG(framePtr uintptr) (effG uint64, ok bool) {
-	if framePtr == 0 {
-		return 0, false
-	}
-	frame := (*[21]uint64)(unsafe.Pointer(framePtr))
-	if frame[17] != kernelCS {
-		return 0, false // user-mode frame
-	}
-	if kmazarinG0Addr == 0 {
-		return 0, false // pre-init: no kernel g0 yet
-	}
-	slot := *(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameTLSGOff))
-	effG = slot
-	if !gLooksValid(slot) {
-		effG = frame[13] // R14 — mirror SaveContextFromFrame's fallback
-	}
-	return effG, true
-}
-
 // SaveContextFromFrame saves the current thread's context from an x86_64 exception frame.
 //
 // Frame layout (pushed by exception handler):
@@ -160,42 +122,14 @@ func SaveContextFromFrame(framePtr uintptr) {
 	t.Context.RFLAGS = frame[18]
 	t.Context.RSP = frame[19]
 	t.Context.SS = frame[20]
-	// For user-mode exceptions, savedExcFSBase holds the user's FS_BASE
-	// (saved by common_exception_entry before switching to kernel TLS).
-	// For kernel-mode exceptions (CS=0x08), common_exception_entry skips
-	// saving FS_BASE to prevent nested exceptions from overwriting the user
-	// value. But when preempting a kernel thread, we need the kernel FSBase.
-	if frame[17] == kernelCS {
-		t.Context.FSBase = kmazarinFSBase
-		// The interrupted code's TLS g was captured into THIS exception level's
-		// per-frame slot (framePtr-excFrameExtSize+excFrameTLSGOff) at entry, before
-		// the handler overwrote [kmazarinFSBase-8] with its own g0 (MAZ-139: a
-		// nested exception has its own slot).
-		//
-		// gLooksValid accepts only g0 from that slot. For a heap goroutine g, or a
-		// zero slot, we take frame R14. In the systemstack exit window R14 is the
-		// stale g0, so the save records g0; gspUnsafeKernelResume makes
-		// checkThreadPreemption skip that window (MAZ-143).
-		kernelTLSG := *(*uint64)(unsafe.Pointer(framePtr - excFrameExtSize + excFrameTLSGOff))
-		if gLooksValid(kernelTLSG) {
-			t.Context.TLSG = kernelTLSG
-		} else {
-			t.Context.TLSG = frame[13]
-		}
-	} else {
-		t.Context.FSBase = savedExcFSBase
-		// MAZ-135: capture the SECOND g home — the live user TLS-g at
-		// [user-FS_BASE - 8]. Entry only switched FS_BASE + wrote the KERNEL TLS,
-		// so the USER TLS slot still holds the interrupted thread's g (= curg even
-		// when R14 is the stale g0 of systemstack's exit window). Restore this one,
-		// not frame R14. Ring-0 read of the user TLS page is safe (SMAP effectively
-		// off; the page is mapped — the thread was using g via it).
-		if savedExcFSBase != 0 {
-			t.Context.TLSG = *(*uint64)(unsafe.Pointer(uintptr(savedExcFSBase - 8)))
-		} else {
-			t.Context.TLSG = frame[13]
-		}
-	}
+	// common_exception_entry saved FS_BASE and, for kernel code, the g at
+	// FS_BASE-8 in this exception level's extension of the frame. Take both as
+	// they were: g can differ from R14 for a moment, and the thread sorts that
+	// out itself when it continues (MAZ-287). For user code TLSG is 0; the g is
+	// in user memory, where the kernel leaves it.
+	ext := framePtr - excFrameExtSize
+	t.Context.FSBase = *(*uint64)(unsafe.Pointer(ext + excFrameFSBaseOff))
+	t.Context.TLSG = *(*uint64)(unsafe.Pointer(ext + excFrameTLSGOff))
 	// Copy XMM state from THIS exception level's per-frame slot to per-thread
 	// context. MAZ-139 DoD#1: common_exception_entry no longer saves XMM to the
 	// single global xmmSaveArea (which an inner nested exception would clobber);
