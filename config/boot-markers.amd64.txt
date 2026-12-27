@@ -14,7 +14,9 @@
 # Keep this list in step with config/startup.amd64.toml and with the PASS
 # lines the programs print. The x86_64 disk image carries the same test
 # programs as the ARM64 one (MAZ-277), so this list is
-# config/boot-markers.arm64.txt less four lines that x86_64 does not print:
+# config/boot-markers.arm64.txt with the `[tlstest]`, `[entrytest]`,
+# `[kmemtest]` and two `[sigtest]` lines that only x86_64 prints, less the
+# lines that it does not print:
 #
 #   - `[constest] PASS survived console backpressure`: the stage asserts
 #     handler-context drops, which only the ARM64 console has; xfertest
@@ -104,6 +106,34 @@
 [sigtest] PASS thread-local area set in a handler
 [sigtest] PASS clone with a bad thread-local area
 [tlstest] PASS thread-local area
+[entrytest] PASS stack pointer with only bit 63
+[entrytest] PASS stack pointer at a kernel address
+[entrytest] PASS stack pointer at the end of the exception stack
+[entrytest] PASS stack pointer inside the exception stack
+[entrytest] PASS flag NT, simple call
+[entrytest] PASS flag NT, blocking call
+[entrytest] PASS flag DF, simple call
+[entrytest] PASS flag DF, blocking call
+[entrytest] PASS flag TF, simple call
+[entrytest] PASS flag TF, blocking call
+[entrytest] PASS flag AC, simple call
+[entrytest] PASS flag AC, blocking call
+[entrytest] PASS flag DF, page faults
+[entrytest] PASS flag DF, interrupts
+[kmemtest] PASS futex word
+[kmemtest] PASS futex timeout
+[kmemtest] PASS write to a pipe
+[kmemtest] PASS read from a pipe
+[kmemtest] PASS openat path
+[kmemtest] PASS nanosleep
+[kmemtest] PASS QueryInputDevices
+[kmemtest] PASS GetFramebuffer
+[kmemtest] PASS ShepherdInfo
+[kmemtest] PASS SharePages
+[kmemtest] PASS SharePagesWithTarget
+[kmemtest] PASS ShareNetPageWithClient
+[kmemtest] PASS munmap
+[kmemtest] PASS madvise
 [schedtest] PASS short sleeps
 [schedtest] PASS thread 0 wake
 [xfertest] PASS TransferDMAClump dstVA=

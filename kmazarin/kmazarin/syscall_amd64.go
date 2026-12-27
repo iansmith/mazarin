@@ -27,6 +27,16 @@ const (
 	syscallCS = uint64(0x0008) // Code segment selector for SYSCALL entry (Ring 0 code at GDT 0x08)
 )
 
+// syscallFlagMask is the value of FMASK: the RFLAGS bits that SYSCALL clears
+// on entry. SYSCALL keeps every other flag as the program had it. The program
+// gets its own flags back from R11, where the CPU saves them.
+const syscallFlagMask = uint64(
+	0x100 | // TF: no single-step trap in the kernel
+		0x200 | // IF: no interrupt before the entry has switched stacks
+		0x400 | // DF: Go code needs it clear
+		0x4000 | // NT: IRETQ faults when it is set
+		0x40000) // AC: the kernel does not use it; Linux clears it too
+
 // newGDT holds the standard GDT copied from diplomat's buffer to kmazarin-owned memory.
 // Standard layout: 0x00 (null), 0x08 (Ring 0 code), 0x10 (Ring 0 data),
 // 0x18 (Ring 3 code), 0x20 (Ring 3 data), 0x28 (TSS).
@@ -301,18 +311,20 @@ func copyGDTToOwnedBuffer() {
 }
 
 // SetupSyscallMSRs takes ownership of the GDT (copying from diplomat's buffer
-// to kmazarin-owned memory) and validates that SYSCALL MSRs are configured.
+// to kmazarin-owned memory) and of FMASK (MAZ-297), and checks the other
+// SYSCALL MSRs.
 //
 // Diplomat already set up:
 //   - Standard GDT (Ring 0: 0x08/0x10, Ring 3: 0x18/0x20, TSS: 0x28)
 //   - TSS with RSP0 = exception stack top
-//   - EFER.SCE, STAR, LSTAR, FMASK MSRs
+//   - EFER.SCE, STAR, LSTAR
+//   - FMASK, with IF only. That is enough while only the kernel runs.
 //
 // This function copies the GDT to kmazarin-owned memory (so it survives diplomat
 // memory reclaim), rebuilds the TSS descriptor to point to kmazarin's tssBuffer,
-// and reloads LTR.
+// and reloads LTR. It sets EFER.SCE, STAR and LSTAR only where they are missing.
 //
-// Must be called after SetVBAR (IDT loaded).
+// Must be called after SetVBAR (IDT loaded), and before any program runs.
 func SetupSyscallMSRs() {
 	// Copy diplomat's GDT to kmazarin-owned buffer, rebuild TSS, reload LGDT+LTR
 	copyGDTToOwnedBuffer()
@@ -335,8 +347,5 @@ func SetupSyscallMSRs() {
 		writeMSR(msrSTAR, syscallCS<<32)
 	}
 
-	fmask := readMSR(msrFMASK)
-	if fmask == 0 {
-		writeMSR(msrFMASK, 0x200)
-	}
+	writeMSR(msrFMASK, syscallFlagMask)
 }

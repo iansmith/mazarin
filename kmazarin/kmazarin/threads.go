@@ -371,6 +371,10 @@ type Thread struct {
 	SyscallSPSR   uint64  // SPSR for this thread's current syscall (processor state)
 	SyscallSwitch uintptr // Context switch target for clone (0 = no switch, else ptr to ThreadContext)
 
+	// SyscallFromKernel is true while this thread handles a system call that
+	// kernel code made. syscallDispatchInternal sets and restores it.
+	SyscallFromKernel bool
+
 	// Delegate-block instrumentation: when a thread enters ThreadBlockedDelegate
 	// in BlockForDelegatedSyscall, ksyscall first calls RecordDelegateBlock to
 	// stash the timer tick + sysID. printEpochStatus reads these for any thread

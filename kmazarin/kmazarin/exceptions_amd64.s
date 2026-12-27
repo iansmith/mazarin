@@ -289,6 +289,13 @@ TEXT ·getISR255Addr(SB), NOSPLIT, $0-8
 // ISR stubs, we use a global to pass the vector number.
 //
 TEXT common_exception_entry(SB), NOSPLIT|NOFRAME, $0
+	// The CPU does not clear the direction flag when it delivers an interrupt or
+	// a fault, so DF is still that of the interrupted code here. Go code and
+	// the string instructions in it need DF=0. The interrupted RFLAGS is
+	// already in the CPU frame, and both ways out load it from there or from the
+	// ThreadContext (MAZ-297).
+	CLD
+
 	// MAZ-139 item 2: XMM is NOT saved here anymore. The GPR pushes below and
 	// the IST/RSP0 cursor rotation do not touch any XMM register, so the
 	// interrupted XMM state survives unchanged until rsp0_rotate_done, where it
@@ -2835,16 +2842,18 @@ rsp0_ovr_halt:
 // ============================================================================
 // SYSCALL Entry - entered via x86_64 SYSCALL instruction
 // ============================================================================
-// SYSCALL sets: RCX=return RIP, R11=RFLAGS, clears IF via FMASK.
+// SYSCALL sets: RCX=return RIP, R11=RFLAGS, clears the flags in FMASK
+// (syscallFlagMask in syscall_amd64.go: IF, TF, DF, NT and AC).
 // We build a fake exception frame compatible with common_exception_entry,
 // then route through the same handler as INT $0x80 with vector=129 for
 // syscall number translation (x86_64→ARM64).
 //
 // Normally reached from Ring 3 userspace (overlayed INT $0x80 for Ring 0).
 // However, Go compiler-generated code (e.g. time.now's VDSO fallback,
-// syscall.rawSyscallNoError) can issue SYSCALL from Ring 0. We detect this
-// by checking the saved RSP: kernel stacks use high canonical addresses
-// (bit 63 = 1), user stacks use low canonical addresses (bit 63 = 0).
+// syscall.rawSyscallNoError) can issue SYSCALL from Ring 0. SYSCALL does not
+// record the ring it came from. We take it from RCX, the return address, which
+// the CPU sets: the call is the kernel's own when RCX is in kernel .text. RSP
+// does not tell, because a program can load any value into it (MAZ-296).
 //
 // Not using SYSRET for return — IRETQ handles all cases safely.
 TEXT ·syscallEntry(SB), NOSPLIT|NOFRAME, $0
@@ -2853,26 +2862,55 @@ TEXT ·syscallEntry(SB), NOSPLIT|NOFRAME, $0
 	MOVQ	CX, ·syscallScratchRCX(SB)
 	MOVQ	R11, ·syscallScratchR11(SB)
 
+	MOVQ	SP, ·syscallScratchRSP(SB)
+
+	// Is the caller the kernel or a program? Same range as inKernelText.
+	// kernelTextHi is 0 until InitThreads publishes the bounds; only kernel
+	// code runs before that.
+	// CX and R11 are free: both are in the scratch globals, and are loaded
+	// from there again below.
+	//
+	// CS/SS go through scratch globals to avoid duplicate PUSH sequences
+	// (the Go linker's nosplit checker sums all PUSHQs in a function).
+	MOVQ	·kernelTextHi(SB), R11
+	TESTQ	R11, R11
+	JZ	syscall_from_kernel	// bounds not published yet
+	CMPQ	CX, R11
+	JAE	syscall_from_user
+	MOVQ	·kernelTextLo(SB), R11
+	CMPQ	CX, R11
+	JAE	syscall_from_kernel
+
+syscall_from_user:
+	// A program's call always switches stacks, whatever its RSP is.
+	MOVQ	$0x23, ·syscallScratchSS(SB)	// Ring 3 data: GDT 0x20 | RPL=3
+	MOVQ	$0x1B, ·syscallScratchCS(SB)	// Ring 3 code: GDT 0x18 | RPL=3
+	JMP	syscall_do_switch
+
+syscall_from_kernel:
+	// Without the ring 0 selectors, exception_return would IRETQ to Ring 3 at
+	// a kernel address.
+	MOVQ	$0x10, ·syscallScratchSS(SB)	// Ring 0 data: GDT 0x10
+	MOVQ	$0x08, ·syscallScratchCS(SB)	// Ring 0 code: GDT 0x08
+
 	// Switch to the kernel exception stack — UNLESS the caller is already
 	// on it. A ring-0 SYSCALL (Go runtime nanotime / rawSyscallNoError
 	// fallbacks) issued from a handler chain resident on the exception
 	// stack must NEST at the current SP: resetting to the fixed top
 	// tramples the suspended chain, which then RETs through an overwritten
 	// return-address slot into dead stack — the MAZ-136 deterministic
-	// RIP=0xFFFFFFFF44125BF0 corruption. Callers on other stacks (user,
-	// g0, goroutine) still switch for guaranteed dispatch headroom.
+	// RIP=0xFFFFFFFF44125BF0 corruption. Kernel callers on other stacks (g0,
+	// goroutine) still switch for guaranteed dispatch headroom.
 	// Mirrors ARM64: EL1t→EL1h switches to SP_EL1, EL1h→EL1h nests.
-	// CX is free: the caller's CX is already in syscallScratchRCX and CX
-	// is reloaded from the scratch globals below. Bounds zero until
-	// InitThreads publishes them → both compares fail low → switch (the
-	// pre-fix behavior; SYSCALLs cannot occur that early).
-	MOVQ	SP, ·syscallScratchRSP(SB)
+	// The kernel sets its own RSP, so here RSP can be trusted.
+	// Bounds zero until InitThreads publishes them → SP is above both →
+	// switch (SYSCALLs cannot occur that early).
 	MOVQ	·excStackBottom(SB), CX
 	CMPQ	SP, CX
 	JB	syscall_do_switch	// below the exception stack → switch
 	MOVQ	·excStackTop(SB), CX
 	CMPQ	SP, CX
-	JB	syscall_keep_stack	// inside [excStackBottom, excStackTop) → nest in place
+	JB	syscall_build_frame	// inside [excStackBottom, excStackTop) → nest in place
 syscall_do_switch:
 	// ‼ RSP0 ROTATION COUPLING (MAZ-136) — this switch MUST track the LIVE
 	// cursor. SYSCALL switches no stacks in hardware, so ring-3 SYSCALLs
@@ -2891,29 +2929,9 @@ syscall_do_switch:
 	TESTQ	CX, CX
 	JZ	syscall_switch_boot
 	MOVQ	·tssBuffer+4(SB), SP	// live RSP0 cursor: land BELOW parked chains
-	JMP	syscall_keep_stack
+	JMP	syscall_build_frame
 syscall_switch_boot:
 	MOVQ	·excStackTopForSyscall(SB), SP	// boot window only (rsp0Floor==0)
-syscall_keep_stack:
-
-	// Detect Ring 0 vs Ring 3 SYSCALL by checking the caller's RSP.
-	// Kernel stacks use high canonical addresses (bit 63 = 1).
-	// User stacks use low canonical addresses (bit 63 = 0).
-	// This handles compiler-generated SYSCALL instructions (e.g. time.now's
-	// VDSO fallback, syscall.rawSyscallNoError) that fire from Ring 0.
-	// Without this, exception_return would IRETQ to Ring 3 at a kernel address.
-	//
-	// Use scratch globals for CS/SS to avoid duplicate PUSH sequences
-	// (the Go linker's nosplit checker sums all PUSHQs in a function).
-	MOVQ	·syscallScratchRSP(SB), CX
-	TESTQ	CX, CX
-	JS	syscall_ring0_cs
-	MOVQ	$0x23, ·syscallScratchSS(SB)	// Ring 3 data: GDT 0x20 | RPL=3
-	MOVQ	$0x1B, ·syscallScratchCS(SB)	// Ring 3 code: GDT 0x18 | RPL=3
-	JMP	syscall_build_frame
-syscall_ring0_cs:
-	MOVQ	$0x10, ·syscallScratchSS(SB)	// Ring 0 data: GDT 0x10
-	MOVQ	$0x08, ·syscallScratchCS(SB)	// Ring 0 code: GDT 0x08
 
 syscall_build_frame:
 	// Build fake exception frame (single push sequence for nosplit safety)

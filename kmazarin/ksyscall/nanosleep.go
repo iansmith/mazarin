@@ -21,7 +21,7 @@ func SyscallNanosleep(req, rem, _, _, _, _ uint64) int64 {
 
 	// Read the timespec structure directly. ReadUserInt64Pair handles both
 	// kernel addresses (direct dereference) and user addresses (page table
-	// walk) via its isKernelAddr check. We do NOT gate on isValidUserAddr
+	// walk) via its isDirectAddr check. We do NOT gate on isValidUserAddr
 	// here because kernel goroutines (e.g. sysmon) pass kernel-stack pointers
 	// and CurrentShepherd() can return stale shepherd context on kernel threads.
 	ts, ok := kmem.ReadUserInt64Pair(uintptr(req))

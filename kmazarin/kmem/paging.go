@@ -5,6 +5,7 @@ import (
 	"mazzy/kmazarin/kmem/mapfail"
 	"mazzy/kmazarin/proc"
 	"mazzy/kmazarin/serial"
+	"mazzy/kmazarin/usermode"
 	"mazzy/shared/constants"
 	"sync/atomic"
 	"unsafe"
@@ -956,6 +957,9 @@ const (
 //
 // If l0PAParam is 0, reads the current process's page table from TTBR0_EL1.
 //
+// It refuses an address whose way through the page table is not the program's
+// own: a table of the kernel, or a large page.
+//
 //go:nosplit
 func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool {
 	// Extract indices
@@ -970,15 +974,7 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 	}
 
 	// Use explicit L0 if provided, otherwise read from hardware page table register.
-	// CRITICAL: Don't use the global processL0PA - it can be stale when multiple
-	// processes are running. The hardware register always has the correct page table.
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
+	l0PA := userRoot(l0PAParam)
 
 	// Get L0 table VA
 	l0VA := paToVA(l0PA)
@@ -1006,6 +1002,8 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 		tlbiVAE1IS(0)
 		dsbSY()
 		isbSY()
+	} else if !pteIsUserTable(*l0Entry) {
+		return false
 	} else {
 		l1PA := pteExtractPA(*l0Entry)
 		l1VA = paToVA(l1PA)
@@ -1030,6 +1028,8 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 		*l1Entry = makeUserTablePTE(l2PA)
 		dcCIVAC(uintptr(unsafe.Pointer(l1Entry)))
 		dsbSY()
+	} else if !pteIsUserTable(*l1Entry) {
+		return false
 	} else {
 		l2PA := pteExtractPA(*l1Entry)
 		l2VA = paToVA(l2PA)
@@ -1054,6 +1054,8 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 		*l2Entry = makeUserTablePTE(l3PA)
 		dcCIVAC(uintptr(unsafe.Pointer(l2Entry)))
 		dsbSY()
+	} else if !pteIsUserTable(*l2Entry) {
+		return false
 	} else {
 		l3PA := pteExtractPA(*l2Entry)
 		l3VA = paToVA(l3PA)
@@ -1090,15 +1092,10 @@ func mapUserPageWithL0(va, pa uintptr, elfFlags uint32, l0PAParam uintptr) bool 
 }
 
 // MapUserDevicePageWithL0 maps a device page using an explicit L0 page table PA.
-// If l0PAParam is 0, reads from TTBR0.
+// If l0PAParam is 0, reads from TTBR0. It refuses what mapUserPageWithL0 does.
 //
 //go:nosplit
 func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
-	// Lazy initialization
-	if !pagingInitialized {
-		InitPaging()
-	}
-
 	// Extract indices
 	l0Idx := (va >> L0Shift) & 0x1FF
 	l1Idx := (va >> L1Shift) & 0x1FF
@@ -1111,13 +1108,7 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 	}
 
 	// Use explicit L0 if provided, otherwise read from hardware page table register.
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA // Fallback to the boot TTBR0 table
-	}
+	l0PA := userRoot(l0PAParam)
 
 	// Get L0 table VA
 	l0VA := paToVA(l0PA)
@@ -1145,6 +1136,8 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 		tlbiVAE1IS(0)
 		dsbSY()
 		isbSY()
+	} else if !pteIsUserTable(*l0Entry) {
+		return false
 	} else {
 		l1PA := pteExtractPA(*l0Entry)
 		l1VA = paToVA(l1PA)
@@ -1172,6 +1165,8 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 		tlbiVAE1IS(0)
 		dsbSY()
 		isbSY()
+	} else if !pteIsUserTable(*l1Entry) {
+		return false
 	} else {
 		l2PA := pteExtractPA(*l1Entry)
 		l2VA = paToVA(l2PA)
@@ -1199,6 +1194,8 @@ func MapUserDevicePageWithL0(va, pa uintptr, l0PAParam uintptr) bool {
 		tlbiVAE1IS(0)
 		dsbSY()
 		isbSY()
+	} else if !pteIsUserTable(*l2Entry) {
+		return false
 	} else {
 		l3PA := pteExtractPA(*l2Entry)
 		l3VA = paToVA(l3PA)
@@ -1266,9 +1263,50 @@ func MapPAToKernelScratch(pa uintptr) uintptr {
 	return pa + constants.KernelVAOffset
 }
 
+// userRoot returns l0PA, or the page table in use when l0PA is 0. The hardware
+// register always has the page table of the running process.
+//
+//go:nosplit
+func userRoot(l0PA uintptr) uintptr {
+	if !pagingInitialized {
+		InitPaging()
+	}
+	if l0PA == 0 {
+		l0PA = readCurrentL0PA()
+	}
+	if l0PA == 0 {
+		l0PA = ttbr0L0PA
+	}
+	return l0PA
+}
+
+// userPTE walks the page table at l0PA, which must not be 0, and returns the
+// last-level entry for va. It returns nil unless the program itself may use the
+// page: on x86_64 the table also has memory of the kernel in it.
+//
+//go:nosplit
+func userPTE(va, l0PA uintptr) *uint64 {
+	if va>>63 != 0 {
+		return nil
+	}
+	table := l0PA + constants.KernelVAOffset
+	for shift := uintptr(L0Shift); shift > L3Shift; shift -= 9 {
+		entry := *(*uint64)(unsafe.Pointer(table + (va>>(shift&63)&0x1FF)*8))
+		if !pteIsUserTable(entry) {
+			return nil
+		}
+		table = pteExtractPA(entry) + constants.KernelVAOffset
+	}
+	pte := (*uint64)(unsafe.Pointer(table + (va>>L3Shift&0x1FF)*8))
+	if !pteIsUserPage(*pte) {
+		return nil
+	}
+	return pte
+}
+
 // WalkUserPageTable translates a userspace VA to PA by walking TTBR0 page tables.
 // Reads the current process's page table from TTBR0_EL1.
-// Returns the physical address, or 0 if not mapped.
+// Returns the physical address, or 0 if the program has nothing mapped there.
 //
 //go:nosplit
 func WalkUserPageTable(va uintptr) uintptr {
@@ -1277,130 +1315,24 @@ func WalkUserPageTable(va uintptr) uintptr {
 
 // WalkUserPageTableWithL0 translates a userspace VA to PA by walking the given page table.
 // If l0PA is 0, reads the current process's page table from TTBR0_EL1.
-// Returns the physical address, or 0 if not mapped.
+// Returns the physical address, or 0 if the program has nothing mapped there.
 //
 //go:nosplit
 func WalkUserPageTableWithL0(va uintptr, l0PAParam uintptr) uintptr {
-	// Lazy initialization
-	if !pagingInitialized {
-		InitPaging()
-	}
-
-	// Userspace addresses must have bit 63 = 0
-	if (va>>63)&1 != 0 {
-		return 0
-	}
-
-	// Extract indices
-	l0Idx := (va >> L0Shift) & 0x1FF
-	l1Idx := (va >> L1Shift) & 0x1FF
-	l2Idx := (va >> L2Shift) & 0x1FF
-	l3Idx := (va >> L3Shift) & 0x1FF
-
-	// Use explicit L0 if provided, otherwise read from hardware page table register.
-	// CRITICAL: Don't use the global processL0PA - it can be stale when multiple
-	// processes are running. The hardware register always has the correct page table.
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		return 0
-	}
-
-	// L0 entry
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	if !pteIsValid(l0Entry) {
-		return 0
-	}
-
-	// L1 table
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := paToVA(l1PA)
-	if l1VA == 0 {
-		return 0
-	}
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	if !pteIsValid(l1Entry) {
-		return 0
-	}
-
-	// L2 table
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := paToVA(l2PA)
-	if l2VA == 0 {
-		return 0
-	}
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	if !pteIsValid(l2Entry) {
-		return 0
-	}
-
-	// L3 table
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := paToVA(l3PA)
-	if l3VA == 0 {
-		return 0
-	}
-	l3Entry := *(*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-	if !pteIsValid(l3Entry) {
-		return 0
-	}
-
-	// Extract PA from L3 entry and add page offset
-	pa := pteExtractPA(l3Entry)
-	return pa | (va & (PageSize - 1))
+	return WalkUserPTLean(va, userRoot(l0PAParam))
 }
 
 // WalkUserPTLean translates a userspace VA to PA using an explicit L0 page table.
-// Unlike WalkUserPageTableWithL0, this function:
-//   - Skips pagingInitialized check (caller guarantees paging is initialized)
-//   - Uses direct linear map (pa + KernelVAOffset) instead of VA cache
-//   - Requires l0PA to be non-zero
-//
-// Designed for use from deep nosplit call chains (signal frame building)
-// where the full WalkUserPageTableWithL0 exceeds the nosplit stack budget.
+// Unlike WalkUserPageTableWithL0 it requires l0PA to be non-zero and paging to
+// be initialized. It is for deep nosplit call chains (signal frame building).
 //
 //go:nosplit
 func WalkUserPTLean(va uintptr, l0PA uintptr) uintptr {
-	l0Idx := (va >> L0Shift) & 0x1FF
-	l1Idx := (va >> L1Shift) & 0x1FF
-	l2Idx := (va >> L2Shift) & 0x1FF
-	l3Idx := (va >> L3Shift) & 0x1FF
-
-	l0VA := l0PA + constants.KernelVAOffset
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	if !pteIsValid(l0Entry) {
+	pte := userPTE(va, l0PA)
+	if pte == nil {
 		return 0
 	}
-
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := l1PA + constants.KernelVAOffset
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	if !pteIsValid(l1Entry) {
-		return 0
-	}
-
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := l2PA + constants.KernelVAOffset
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	if !pteIsValid(l2Entry) {
-		return 0
-	}
-
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := l3PA + constants.KernelVAOffset
-	l3Entry := *(*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-	if !pteIsValid(l3Entry) {
-		return 0
-	}
-
-	pa := pteExtractPA(l3Entry)
-	return pa | (va & (PageSize - 1))
+	return pteExtractPA(*pte) | (va & (PageSize - 1))
 }
 
 // repeatFaultDiagnostic prints repeat-fault diagnostic information.
@@ -1418,92 +1350,7 @@ func repeatFaultDiagnostic(faultAddr uintptr) {
 //
 //go:nosplit
 func UnmapUserPage(va uintptr) uintptr {
-	// Lazy initialization
-	if !pagingInitialized {
-		InitPaging()
-	}
-
-	// Userspace addresses must have bit 63 = 0
-	if (va>>63)&1 != 0 {
-		return 0
-	}
-
-	// Align to page boundary
-	pageVA := va &^ (PageSize - 1)
-
-	// Extract indices
-	l0Idx := (pageVA >> L0Shift) & 0x1FF
-	l1Idx := (pageVA >> L1Shift) & 0x1FF
-	l2Idx := (pageVA >> L2Shift) & 0x1FF
-	l3Idx := (pageVA >> L3Shift) & 0x1FF
-
-	// CRITICAL: Get the current process's L0PA from the hardware page table register,
-	// NOT from the global processL0PA. The global can be stale if multiple processes
-	// are running. The hardware register always has the correct page table.
-	l0PA := readCurrentL0PA()
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		return 0
-	}
-
-	// L0 entry
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	if !pteIsValid(l0Entry) {
-		return 0 // Not mapped
-	}
-
-	// L1 table
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := paToVA(l1PA)
-	if l1VA == 0 {
-		return 0
-	}
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	if !pteIsValid(l1Entry) {
-		return 0 // Not mapped
-	}
-
-	// L2 table
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := paToVA(l2PA)
-	if l2VA == 0 {
-		return 0
-	}
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	if !pteIsValid(l2Entry) {
-		return 0 // Not mapped
-	}
-
-	// L3 table
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := paToVA(l3PA)
-	if l3VA == 0 {
-		return 0
-	}
-	l3EntryPtr := (*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-	l3Entry := *l3EntryPtr
-	if !pteIsValid(l3Entry) {
-		return 0 // Not mapped
-	}
-
-	// Get PA before clearing
-	pa := pteExtractPA(l3Entry)
-
-	// Clear the L3 entry (unmap the page)
-	*l3EntryPtr = 0
-
-	// Ensure PTE write is visible
-	dsbSY()
-
-	// Invalidate TLB for this VA
-	tlbiVAE1IS(pageVA)
-	dsbSY()
-	isbSY()
-
-	return pa
+	return UnmapUserPageWithL0(va, 0) // 0 = read from TTBR0
 }
 
 // UnmapUserPageWithL0 removes the mapping for a userspace page using an explicit L0 PA.
@@ -1513,88 +1360,20 @@ func UnmapUserPage(va uintptr) uintptr {
 //
 //go:nosplit
 func UnmapUserPageWithL0(va uintptr, l0PAParam uintptr) uintptr {
-	if !pagingInitialized {
-		InitPaging()
-	}
-
-	// Userspace addresses must have bit 63 = 0
-	if (va>>63)&1 != 0 {
+	pte := userPTE(va, userRoot(l0PAParam))
+	if pte == nil {
 		return 0
 	}
-
-	// Align to page boundary
-	pageVA := va &^ (PageSize - 1)
-
-	// Extract indices
-	l0Idx := (pageVA >> L0Shift) & 0x1FF
-	l1Idx := (pageVA >> L1Shift) & 0x1FF
-	l2Idx := (pageVA >> L2Shift) & 0x1FF
-	l3Idx := (pageVA >> L3Shift) & 0x1FF
-
-	// Use explicit L0 if provided, otherwise read from hardware
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		return 0
-	}
-
-	// L0 entry
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	if !pteIsValid(l0Entry) {
-		return 0
-	}
-
-	// L1 table
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := paToVA(l1PA)
-	if l1VA == 0 {
-		return 0
-	}
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	if !pteIsValid(l1Entry) {
-		return 0
-	}
-
-	// L2 table
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := paToVA(l2PA)
-	if l2VA == 0 {
-		return 0
-	}
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	if !pteIsValid(l2Entry) {
-		return 0
-	}
-
-	// L3 table
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := paToVA(l3PA)
-	if l3VA == 0 {
-		return 0
-	}
-	l3EntryPtr := (*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-	l3Entry := *l3EntryPtr
-	if !pteIsValid(l3Entry) {
-		return 0
-	}
-
-	// Get PA before clearing
-	pa := pteExtractPA(l3Entry)
+	pa := pteExtractPA(*pte)
 
 	// Clear the L3 entry (unmap the page)
-	*l3EntryPtr = 0
+	*pte = 0
 
 	// Ensure PTE write is visible
 	dsbSY()
 
 	// Invalidate TLB for this VA
-	tlbiVAE1IS(pageVA)
+	tlbiVAE1IS(va &^ (PageSize - 1))
 	dsbSY()
 	isbSY()
 
@@ -1618,69 +1397,11 @@ func UnmapUserPageWithL0(va uintptr, l0PAParam uintptr) uintptr {
 //
 //go:nosplit
 func GetUserPTEFlags(va, l0PAParam uintptr) (uint32, bool) {
-	if !pagingInitialized {
-		InitPaging()
-	}
-
-	if (va>>63)&1 != 0 {
+	pte := userPTE(va, userRoot(l0PAParam))
+	if pte == nil {
 		return 0, false
 	}
-
-	pageVA := va &^ (PageSize - 1)
-
-	l0Idx := (pageVA >> L0Shift) & 0x1FF
-	l1Idx := (pageVA >> L1Shift) & 0x1FF
-	l2Idx := (pageVA >> L2Shift) & 0x1FF
-	l3Idx := (pageVA >> L3Shift) & 0x1FF
-
-	l0PA := l0PAParam
-	if l0PA == 0 {
-		l0PA = readCurrentL0PA()
-	}
-	if l0PA == 0 {
-		l0PA = ttbr0L0PA
-	}
-	l0VA := paToVA(l0PA)
-	if l0VA == 0 {
-		return 0, false
-	}
-
-	l0Entry := *(*uint64)(unsafe.Pointer(l0VA + l0Idx*8))
-	if !pteIsValid(l0Entry) {
-		return 0, false
-	}
-
-	l1PA := pteExtractPA(l0Entry)
-	l1VA := paToVA(l1PA)
-	if l1VA == 0 {
-		return 0, false
-	}
-	l1Entry := *(*uint64)(unsafe.Pointer(l1VA + l1Idx*8))
-	if !pteIsValid(l1Entry) {
-		return 0, false
-	}
-
-	l2PA := pteExtractPA(l1Entry)
-	l2VA := paToVA(l2PA)
-	if l2VA == 0 {
-		return 0, false
-	}
-	l2Entry := *(*uint64)(unsafe.Pointer(l2VA + l2Idx*8))
-	if !pteIsValid(l2Entry) {
-		return 0, false
-	}
-
-	l3PA := pteExtractPA(l2Entry)
-	l3VA := paToVA(l3PA)
-	if l3VA == 0 {
-		return 0, false
-	}
-	l3Entry := *(*uint64)(unsafe.Pointer(l3VA + l3Idx*8))
-	if !pteIsValid(l3Entry) {
-		return 0, false
-	}
-
-	return ElfFlagsFromPTEFlags(platformPTEToFlags(l3Entry)), true
+	return ElfFlagsFromPTEFlags(platformPTEToFlags(*pte)), true
 }
 
 // MapPageInProcess maps a physical page into a specific shepherd's address space.
@@ -1748,7 +1469,7 @@ func MapContiguousUserPages(shepherdID int16, l0PA, baseVA, basePA uintptr, numP
 //
 //go:nosplit
 func ReadUserByte(va uintptr) (byte, bool) {
-	if isKernelAddr(va) {
+	if isDirectAddr(va) {
 		return *(*byte)(unsafe.Pointer(va)), true
 	}
 	pa := WalkUserPageTable(va)
@@ -1774,7 +1495,7 @@ func ReadUserByte(va uintptr) (byte, bool) {
 //
 //go:nosplit
 func ReadUserUint64(va uintptr) (uint64, bool) {
-	if isKernelAddr(va) {
+	if isDirectAddr(va) {
 		return *(*uint64)(unsafe.Pointer(va)), true
 	}
 	pa := WalkUserPageTable(va)
@@ -1799,6 +1520,26 @@ func isKernelAddr(va uintptr) bool {
 	return va&0xFFFF000000000000 != 0
 }
 
+// callerIsKernel says whether the system call in progress came from kernel code.
+// It is in kmazarin/kmazarin/main.go.
+//
+//go:linkname callerIsKernel main.callerIsKernel
+func callerIsKernel() bool
+
+// isDirectAddr returns true if the kernel may use va as it is. Besides the
+// addresses of isKernelAddr these are the low ones of the x86_64 kernel image,
+// but only in a system call that the kernel's own code made: its Go runtime
+// passes globals and constants. From a program they are refused, because the
+// page walk finds no page of the program there.
+//
+// The helpers with an explicit L0 do not use this: they are always for a
+// program.
+//
+//go:nosplit
+func isDirectAddr(va uintptr) bool {
+	return isKernelAddr(va) || usermode.InKernelLow(uint64(va)) && callerIsKernel()
+}
+
 // ReadUserUint32 reads a 32-bit value from a virtual address.
 // For kernel addresses, reads directly. For user addresses, walks page tables
 // and reads through the kernel linear map.
@@ -1806,7 +1547,7 @@ func isKernelAddr(va uintptr) bool {
 //
 //go:nosplit
 func ReadUserUint32(va uintptr) (uint32, bool) {
-	if isKernelAddr(va) {
+	if isDirectAddr(va) {
 		return *(*uint32)(unsafe.Pointer(va)), true
 	}
 	pa := WalkUserPageTable(va)
@@ -1828,7 +1569,7 @@ func ReadUserUint32(va uintptr) (uint32, bool) {
 //
 //go:nosplit
 func ReadUserInt64Pair(va uintptr) ([2]int64, bool) {
-	if isKernelAddr(va) {
+	if isDirectAddr(va) {
 		return *(*[2]int64)(unsafe.Pointer(va)), true
 	}
 	pa := WalkUserPageTable(va)
@@ -1850,7 +1591,7 @@ func ReadUserInt64Pair(va uintptr) ([2]int64, bool) {
 //
 //go:nosplit
 func WriteUserUint32(va uintptr, val uint32) bool {
-	if isKernelAddr(va) {
+	if isDirectAddr(va) {
 		*(*uint32)(unsafe.Pointer(va)) = val
 		return true
 	}
@@ -1874,7 +1615,7 @@ func WriteUserUint32(va uintptr, val uint32) bool {
 //
 //go:nosplit
 func WriteUserUint64(va uintptr, val uint64) bool {
-	if isKernelAddr(va) {
+	if isDirectAddr(va) {
 		*(*uint64)(unsafe.Pointer(va)) = val
 		return true
 	}
@@ -2114,7 +1855,7 @@ func resolveUserPageWithFallback(va, l0PA uintptr) (uintptr, bool) {
 //
 //go:nosplit
 func CopyFromUser(dst []byte, userVA uintptr, n int) bool {
-	if isKernelAddr(userVA) {
+	if isDirectAddr(userVA) {
 		for i := 0; i < n; i++ {
 			dst[i] = *(*byte)(unsafe.Pointer(userVA + uintptr(i)))
 		}
@@ -2156,7 +1897,7 @@ func CopyFromUser(dst []byte, userVA uintptr, n int) bool {
 //go:nosplit
 func CopyToUser(userVA uintptr, src []byte) bool {
 	n := len(src)
-	if isKernelAddr(userVA) {
+	if isDirectAddr(userVA) {
 		for i := 0; i < n; i++ {
 			*(*byte)(unsafe.Pointer(userVA + uintptr(i))) = src[i]
 		}
@@ -2261,6 +2002,7 @@ func AllocAndMapUserPageWithL0(userVA uintptr, elfFlags uint32, l0PA uintptr) (f
 	// Step 2: Map the frame to userspace VA using explicit page table
 	if !mapUserPageWithL0(userVA, framePA, elfFlags, l0PA) {
 		serial.RawUARTPuts("[kmem] AllocAndMapUserPageWithL0: user map failed\r\n")
+		FreeUserFrame(framePA)
 		return 0, 0
 	}
 

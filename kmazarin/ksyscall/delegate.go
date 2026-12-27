@@ -306,9 +306,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 			if count > 4096 {
 				count = 4096
 			}
-			pa, va, n := allocAndCopyCallerData(handlerSID, handlerShepherd, uintptr(arg1), count)
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, n, errno := allocAndCopyCallerData(handlerSID, handlerShepherd, uintptr(arg1), count)
+			if errno != 0 {
+				return errno
 			}
 			dataPagePA = pa
 			handlerDataVA = va
@@ -335,9 +335,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		// Openat: copy pathname string into data page.
 		// arg0 = dirfd, arg1 = pathname pointer, arg2 = flags, arg3 = mode
 		if arg1 != 0 {
-			pa, va, n := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, n, errno := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			if errno != 0 {
+				return errno
 			}
 			dataPagePA = pa
 			handlerDataVA = va
@@ -350,9 +350,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		sysid.Faccessat, sysid.Readlinkat:
 		// *at-family syscalls take dirfd in arg0 and pathname in arg1.
 		if arg1 != 0 {
-			pa, va, n := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, n, errno := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			if errno != 0 {
+				return errno
 			}
 			dataPagePA = pa
 			handlerDataVA = va
@@ -367,13 +367,17 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		var pa, pathLen uintptr
 		var va, n uint64
 		if arg1 != 0 {
-			pa, va, n = allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			var errno int64
+			pa, va, n, errno = allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			if errno != 0 {
+				return errno
+			}
 			pathLen = uintptr(n)
 		} else {
 			pa, va = allocEmptyDataPage(handlerSID, handlerShepherd)
-		}
-		if pa == 0 {
-			return -12 // ENOMEM
+			if pa == 0 {
+				return -12 // ENOMEM
+			}
 		}
 		end := pathLen + 1
 		if arg2 != 0 {
@@ -397,9 +401,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		// syscall). Without this case the handler would see an empty path
 		// and return EINVAL.
 		if arg0 != 0 {
-			pa, va, n := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg0))
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, n, errno := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg0))
+			if errno != 0 {
+				return errno
 			}
 			dataPagePA = pa
 			handlerDataVA = va
@@ -412,9 +416,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		// 120-byte struct statfs64 back. Kernel copies it to arg1 via the
 		// isCopyBackSyscall path.
 		if arg0 != 0 {
-			pa, va, _ := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg0))
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, _, errno := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg0))
+			if errno != 0 {
+				return errno
 			}
 			dataPagePA = pa
 			handlerDataVA = va
@@ -426,9 +430,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		// into one data page as "oldpath\0newpath\0". The dirfds stay in
 		// arg0 and arg2.
 		if arg1 != 0 && arg3 != 0 {
-			pa, va, oldLen := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, oldLen, errno := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			if errno != 0 {
+				return errno
 			}
 			page := unsafe.Slice((*byte)(unsafe.Pointer(kmem.MapPAToKernelScratch(pa))), 4096)
 			newOff := oldLen + 1
@@ -464,9 +468,9 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 		// dataLen must cover the full page so the handler can write 128
 		// bytes of struct stat back into DataBuf().
 		if arg1 != 0 {
-			pa, va, _ := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
-			if pa == 0 {
-				return -12 // ENOMEM
+			pa, va, _, errno := allocAndCopyCallerString(handlerSID, handlerShepherd, uintptr(arg1))
+			if errno != 0 {
+				return errno
 			}
 			dataPagePA = pa
 			handlerDataVA = va
@@ -720,23 +724,25 @@ func DelegateSyscall(id sysid.ID, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int
 }
 
 // allocAndCopyCallerData allocates a page, copies caller data into it, and
-// maps it into the handler's address space. Returns (PA, handlerVA, bytesCopied).
-func allocAndCopyCallerData(handlerSID int16, handlerShepherd *proc.Shepherd, callerBufVA uintptr, count uint64) (uintptr, uint64, uint64) {
-	// MAZ-156 forensics: every failure branch below silently ENOMEMs the
+// maps it into the handler's address space.
+// Returns (PA, handlerVA, bytesCopied, errno); errno is 0 on success, -EFAULT if
+// the caller cannot read the data, or -ENOMEM.
+func allocAndCopyCallerData(handlerSID int16, handlerShepherd *proc.Shepherd, callerBufVA uintptr, count uint64) (uintptr, uint64, uint64, int64) {
+	// MAZ-156 forensics: every failure branch below silently fails the
 	// caller's delegate (the redirected-stdio write-loss suspect), so each
 	// gets a distinct klog line naming the branch and the caller.
 	pa := kmem.AllocPage(kmem.PageSharedIPC, handlerSID)
 	if pa == 0 {
 		klog.Errf("[DLG:alloc] AllocPage FAIL caller=%d free=%d\n",
 			int32(getCurrentThreadSID()), kmem.GetPoolStats().RemainingPages)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 
 	scratchVA := kmem.MapPAToKernelScratch(pa)
 	if scratchVA == 0 {
 		klog.Errf("[DLG:alloc] scratch map FAIL caller=%d\n", int32(getCurrentThreadSID()))
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 
 	// Zero the page first
@@ -748,7 +754,7 @@ func allocAndCopyCallerData(handlerSID int16, handlerShepherd *proc.Shepherd, ca
 		klog.Errf("[DLG:alloc] CopyFromUser FAIL caller=%d va=%x n=%d\n",
 			int32(getCurrentThreadSID()), uint64(callerBufVA), count)
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -14 // EFAULT
 	}
 
 	va := bumpAllocForShepherd(handlerShepherd, 4096)
@@ -756,17 +762,17 @@ func allocAndCopyCallerData(handlerSID int16, handlerShepherd *proc.Shepherd, ca
 		klog.Errf("[DLG:alloc] bump VA exhausted caller=%d handler=%d\n",
 			int32(getCurrentThreadSID()), int32(handlerSID))
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 	if !kmem.MapPageInProcess(handlerSID, uintptr(va), pa, 0) { // RW
 		klog.Errf("[DLG:alloc] MapPageInProcess FAIL caller=%d handler=%d va=%x\n",
 			int32(getCurrentThreadSID()), int32(handlerSID), va)
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 	handlerShepherd.Spans.Add(va, 4096)
 
-	return pa, va, count
+	return pa, va, count, 0
 }
 
 // allocEmptyDataPage allocates a zeroed page and maps it into the handler's space.
@@ -802,38 +808,39 @@ func allocEmptyDataPage(handlerSID int16, handlerShepherd *proc.Shepherd) (uintp
 
 // allocAndCopyCallerString allocates a data page and copies a null-terminated
 // string from the caller's address space into it.
-// Returns (PA, handlerVA, stringLength).
-func allocAndCopyCallerString(handlerSID int16, handlerShepherd *proc.Shepherd, callerStrVA uintptr) (uintptr, uint64, uint64) {
+// Returns (PA, handlerVA, stringLength, errno); errno is 0 on success, an error
+// of copyCallerString, or -ENOMEM.
+func allocAndCopyCallerString(handlerSID int16, handlerShepherd *proc.Shepherd, callerStrVA uintptr) (uintptr, uint64, uint64, int64) {
 	pa := kmem.AllocPage(kmem.PageSharedIPC, handlerSID)
 	if pa == 0 {
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 
 	scratchVA := kmem.MapPAToKernelScratch(pa)
 	if scratchVA == 0 {
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 	zeroPage(scratchVA)
 
 	strLen := copyCallerString(unsafe.Slice((*byte)(unsafe.Pointer(scratchVA)), 4096), callerStrVA)
 	if strLen < 0 {
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, strLen
 	}
 
 	va := bumpAllocForShepherd(handlerShepherd, 4096)
 	if va == 0 {
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 	if !kmem.MapPageInProcess(handlerSID, uintptr(va), pa, 0) { // RW
 		kmem.ReleasePageByPA(pa)
-		return 0, 0, 0
+		return 0, 0, 0, -12 // ENOMEM
 	}
 	handlerShepherd.Spans.Add(va, 4096)
 
-	return pa, va, uint64(strLen)
+	return pa, va, uint64(strLen), 0
 }
 
 // copyCallerString copies the null-terminated string at va, terminator

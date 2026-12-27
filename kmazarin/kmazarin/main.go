@@ -36,7 +36,28 @@ import (
 //go:nosplit
 //go:noinline
 func syscallDispatchInternal(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5 uint64) int64 {
-	return ksyscall.DispatchSyscall(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5)
+	t := GetCurrentThread()
+	if t == nil {
+		return ksyscall.DispatchSyscall(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5)
+	}
+	// The kernel's own code makes system calls too, also while it handles one
+	// of a program on the same thread. Restore the flag for that one.
+	saved := t.SyscallFromKernel
+	t.SyscallFromKernel = inKernelText(t.SyscallELR)
+	ret := ksyscall.DispatchSyscall(syscallNum, arg0, arg1, arg2, arg3, arg4, arg5)
+	t.SyscallFromKernel = saved
+	return ret
+}
+
+// callerIsKernel says whether the system call in progress came from kernel
+// code. kmem uses it through a linkname. A thread of the kernel (PID 0) runs
+// nothing else, and may come here without a system call instruction
+// (ksyscall.DispatchFromOverlay). With no thread yet, only the kernel runs.
+//
+//go:nosplit
+func callerIsKernel() bool {
+	t := GetCurrentThread()
+	return t == nil || t.PID == 0 || t.SyscallFromKernel
 }
 
 // IRQDispatch is defined in abi_stubs_<arch>.s as an ABI0 entry point

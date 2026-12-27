@@ -77,9 +77,10 @@ const (
 	// Arbitrary page-aligned user VAs for the synthetic child's entry and
 	// stack pages. The self-test does NOT loadELF — CreateCloneExecThread only
 	// needs a mapped entry VA + stack VA + the child L0PA; it never dereferences
-	// them (the child never runs).
-	cloneExecRaceEntryVA = uintptr(0x4000_0000)
-	cloneExecRaceStackVA = uintptr(0x4001_0000)
+	// them (the child never runs). On x86_64 the kernel has 0x4000_0000 to
+	// 0x7FFF_FFFF for itself.
+	cloneExecRaceEntryVA = uintptr(0x1000_0000)
+	cloneExecRaceStackVA = uintptr(0x1001_0000)
 
 	cloneExecRaceParentPID proc.ShepherdId = proc.MinPID + 7
 	cloneExecRaceStdioMask uint8           = 0b01 // fd 1 redirected (MAZ-149)
