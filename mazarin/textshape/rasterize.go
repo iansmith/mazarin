@@ -67,6 +67,9 @@ func renderGlyph(face *goFont.Face, gid goFont.GID, scale float32, antiAlias boo
 		// Space or glyph with no outline -- return info with zero dimensions.
 		return &GlyphInfo{Advance: advFixed}, nil
 	}
+	if !antiAlias {
+		outline, scale = snapOutline(outline, scale)
+	}
 
 	// Scale segments from font units to pixels and find bounding box.
 	// Font coords: Y up. Screen coords: Y down. Flip Y.
@@ -124,11 +127,30 @@ func renderGlyph(face *goFont.Face, gid goFont.GID, scale float32, antiAlias boo
 	// Snapping X too would distort glyph shape and inter-glyph spacing on real
 	// fonts, so leave it — revisit only with a case that shows an actual
 	// vertical seam.
+	r := newOutlineRasterizer(w, h, antiAlias)
 	offX := float32(pixMinX)
 	offY := minY
-	alpha := rasterizeOutline(outline, w, h, func(p ot.SegmentPoint) (float32, float32) {
-		return p.X*scale - offX, -p.Y*scale - offY
-	}, antiAlias)
+	for _, seg := range outline.Segments {
+		switch seg.Op {
+		case ot.SegmentOpMoveTo:
+			r.MoveTo(seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY)
+		case ot.SegmentOpLineTo:
+			r.LineTo(seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY)
+		case ot.SegmentOpQuadTo:
+			r.QuadTo(
+				seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY,
+				seg.Args[1].X*scale-offX, -seg.Args[1].Y*scale-offY,
+			)
+		case ot.SegmentOpCubeTo:
+			r.CubeTo(
+				seg.Args[0].X*scale-offX, -seg.Args[0].Y*scale-offY,
+				seg.Args[1].X*scale-offX, -seg.Args[1].Y*scale-offY,
+				seg.Args[2].X*scale-offX, -seg.Args[2].Y*scale-offY,
+			)
+		}
+	}
+
+	alpha := r.draw(w, h)
 
 	// DrMinY is the integer (rounded) top edge used by the compositor to
 	// place the grid-fitted mask; DrMaxY stays consistent as DrMinY + Height.
@@ -143,26 +165,30 @@ func renderGlyph(face *goFont.Face, gid goFont.GID, scale float32, antiAlias boo
 	}, alpha
 }
 
-// rasterizeOutline returns the w×h mask of an outline whose points at maps to
-// pixels of the mask, y down.
-func rasterizeOutline(outline goFont.GlyphOutline, w, h int, at func(ot.SegmentPoint) (x, y float32), antiAlias bool) []byte {
-	r := vector.NewRasterizer(w, h)
-	for _, seg := range outline.Segments {
-		ax, ay := at(seg.Args[0])
-		switch seg.Op {
-		case ot.SegmentOpMoveTo:
-			r.MoveTo(ax, ay)
-		case ot.SegmentOpLineTo:
-			r.LineTo(ax, ay)
-		case ot.SegmentOpQuadTo:
-			bx, by := at(seg.Args[1])
-			r.QuadTo(ax, ay, bx, by)
-		case ot.SegmentOpCubeTo:
-			bx, by := at(seg.Args[1])
-			cx, cy := at(seg.Args[2])
-			r.CubeTo(ax, ay, bx, by, cx, cy)
-		}
+// outlineRasterizer paints the mask of an outline from its segments, which are in
+// pixels of the mask, y down. Its two callers each work the points out in the call
+// itself: through a shared function arm64 rounds them differently, which changes
+// anti-aliased masks by up to 5 of 255.
+type outlineRasterizer interface {
+	MoveTo(ax, ay float32)
+	LineTo(bx, by float32)
+	QuadTo(bx, by, cx, cy float32)
+	CubeTo(bx, by, cx, cy, dx, dy float32)
+	draw(w, h int) []byte
+}
+
+// newOutlineRasterizer returns the rasterizer of a w×h mask.
+func newOutlineRasterizer(w, h int, antiAlias bool) outlineRasterizer {
+	if !antiAlias {
+		return &scanRasterizer{}
 	}
+	return coverageRasterizer{vector.NewRasterizer(w, h)}
+}
+
+// coverageRasterizer gives each pixel the part of it that the outline covers.
+type coverageRasterizer struct{ *vector.Rasterizer }
+
+func (r coverageRasterizer) draw(w, h int) []byte {
 	alpha := image.NewAlpha(image.Rect(0, 0, w, h))
 	r.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
 	return alpha.Pix

@@ -93,6 +93,21 @@ func (of *openedFont) glyphRaster(m Matrix) (size float32, gm glyphMatrix) {
 	return float32(of.size), gm
 }
 
+// splitUnhinted splits text of the given size under m as Skia does for a glyph
+// it does not hint, to 1/64 pixel: the size its outline is scaled to, and the
+// matrix left to apply. That is m in 1024ths ([Matrix.relaxed]) with the size
+// along the text's y axis taken out (strikeSize), which the font scaler then
+// truncates (Scale26Dot6::new, skrifa 0.49.0, src/outline/glyf/mod.rs:433-441 @
+// 47a301615fd95acf0da9fb7dbcd0ea7c7df36943).
+func (m glyphMatrix) splitUnhinted(size float32) (float32, glyphMatrix) {
+	m = glyphMatrixOf(Matrix{XX: float64(m.xx), YX: float64(m.yx), XY: float64(m.xy), YY: float64(m.yy)}.relaxed())
+	s := m.strikeSize(1)
+	if s == 0 {
+		return 0, identityGlyphMatrix
+	}
+	return float32(math.Trunc(float64(size*s)*64) / 64), glyphMatrix{xx: m.xx / s, yx: m.yx / s, xy: m.xy / s, yy: m.yy / s}
+}
+
 // maxGlyphMaskSize is the device text size above which glyphs are filled as
 // paths, ShouldDrawAsPath's memoryLimit.
 const maxGlyphMaskSize = 256
@@ -206,13 +221,15 @@ func (dc *DrawContextImpl) drawGlyphsTransformed(of *openedFont, m Matrix, affin
 // fillGlyphOutlines fills the outlines of a run as paths, and returns the
 // glyphs that are drawn from a colour bitmap instead. Where the strike for
 // deviceSize lacks the bitmap, Skia goes on to mask the outline, which looks the
-// same but here has no size limit.
+// same but here has no size limit. The paths have the edges the masks have
+// (src/core/SkGlyphRunPainter.cpp:264-266 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b).
 func (dc *DrawContextImpl) fillGlyphOutlines(of *openedFont, run placedGlyphs, deviceSize float32) (rest placedGlyphs) {
 	dc.withScratchPath(func() {
 		saved := dc.gs
 		dc.gs.fillPattern = NewSolidPattern(dc.gs.color)
 		dc.gs.fillRule = FillRuleWinding
-		dc.gs.antiAlias = true
+		dc.gs.antiAlias = fontAntiAlias()
 		for i, gid := range run.glyphs {
 			if of.hasBitmapAsPath(gid, deviceSize) {
 				rest.add(run, i)
@@ -374,6 +391,9 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 	if !ok {
 		return &GlyphInfo{}, nil
 	}
+	if !antiAlias {
+		outline, scale = snapOutline(outline, scale)
+	}
 	// Font units, y up, to device pixels, y down, relative to the pen.
 	pt := func(p ot.SegmentPoint) (float32, float32) {
 		x, y := p.X*scale, -p.Y*scale
@@ -417,10 +437,28 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		return &GlyphInfo{}, nil
 	}
 
-	alpha := rasterizeOutline(outline, w, h, func(p ot.SegmentPoint) (float32, float32) {
+	r := newOutlineRasterizer(w, h, antiAlias)
+	at := func(p ot.SegmentPoint) (float32, float32) {
 		x, y := pt(p)
 		return fitX(x) - offX, y - offY
-	}, antiAlias)
+	}
+	for _, seg := range outline.Segments {
+		ax, ay := at(seg.Args[0])
+		switch seg.Op {
+		case ot.SegmentOpMoveTo:
+			r.MoveTo(ax, ay)
+		case ot.SegmentOpLineTo:
+			r.LineTo(ax, ay)
+		case ot.SegmentOpQuadTo:
+			bx, by := at(seg.Args[1])
+			r.QuadTo(ax, ay, bx, by)
+		case ot.SegmentOpCubeTo:
+			bx, by := at(seg.Args[1])
+			cx, cy := at(seg.Args[2])
+			r.CubeTo(ax, ay, bx, by, cx, cy)
+		}
+	}
+	alpha := r.draw(w, h)
 
 	return &GlyphInfo{
 		DrMinX: int16(pixMinX),
@@ -440,6 +478,8 @@ type transformedGlyphKey struct {
 	size float32
 	gid  uint32
 	m    glyphMatrix
+	// antiAlias is what [SetFontAntiAlias] set.
+	antiAlias bool
 }
 
 // transformedGlyph is a glyph as transformedGlyphCache keeps it: a mask, or a
@@ -471,7 +511,7 @@ type transformedGlyphCache struct {
 // nor an outline has an empty mask.
 func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid uint32, m glyphMatrix) *transformedGlyph {
 	c := &tl.transformed
-	key := transformedGlyphKey{face: of.face, size: size, gid: gid, m: m}
+	key := transformedGlyphKey{face: of.face, size: size, gid: gid, m: m, antiAlias: fontAntiAlias()}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if g, ok := c.glyphs[key]; ok {
@@ -484,11 +524,14 @@ func (tl *HarfBuzzTextLayout) transformedGlyph(of *openedFont, size float32, gid
 		cost += g.color.rasterize(transformedGlyphCacheBytes - cost)
 	} else {
 		var info *GlyphInfo
+		if !key.antiAlias && !m.isAxisAligned() && !m.isQuarterTurn() {
+			size, m = m.splitUnhinted(size)
+		}
 		scale := size / float32(of.face.Upem())
 		if m == identityGlyphMatrix {
-			info, g.alpha = renderGlyph(of.face, goFont.GID(gid), scale, true)
+			info, g.alpha = renderGlyph(of.face, goFont.GID(gid), scale, key.antiAlias)
 		} else {
-			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m, true)
+			info, g.alpha = renderGlyphTransformed(of.face, goFont.GID(gid), scale, m, key.antiAlias)
 		}
 		g.info = *info
 		cost += len(g.alpha)

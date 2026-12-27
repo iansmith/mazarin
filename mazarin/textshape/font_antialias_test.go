@@ -156,6 +156,26 @@ func under(y float32, curve ot.Segment) goFont.GlyphOutline {
 	return goFont.GlyphOutline{Segments: append([]ot.Segment{o.Segments[0], curve}, o.Segments[1:]...)}
 }
 
+// aliasedMask returns the w×h mask without anti-aliasing of an outline whose
+// points are in pixels of the mask.
+func aliasedMask(o goFont.GlyphOutline, w, h int) []byte {
+	r := newOutlineRasterizer(w, h, false)
+	for _, seg := range o.Segments {
+		a, b, c := seg.Args[0], seg.Args[1], seg.Args[2]
+		switch seg.Op {
+		case ot.SegmentOpMoveTo:
+			r.MoveTo(a.X, a.Y)
+		case ot.SegmentOpLineTo:
+			r.LineTo(a.X, a.Y)
+		case ot.SegmentOpQuadTo:
+			r.QuadTo(a.X, a.Y, b.X, b.Y)
+		case ot.SegmentOpCubeTo:
+			r.CubeTo(a.X, a.Y, b.X, b.Y, c.X, c.Y)
+		}
+	}
+	return r.draw(w, h)
+}
+
 // maskRows returns a mask without anti-aliasing, a row a string, '#' for a
 // painted pixel.
 func maskRows(mask []byte, w int) []string {
@@ -204,7 +224,7 @@ func TestAliasedMaskFollowsSkia(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mask := rasterizeOutline(tc.outline, 4, 4, func(p ot.SegmentPoint) (float32, float32) { return p.X, p.Y }, false)
+			mask := aliasedMask(tc.outline, 4, 4)
 			if got, want := maskRows(mask, 4), strings.Fields(tc.want); !slices.Equal(got, want) {
 				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
@@ -304,4 +324,26 @@ func trimmed(rows []string) []string {
 		out[i] = row[min(left, len(row)):]
 	}
 	return out
+}
+
+// TestSnapOutline: points go to 1/64 pixel, and a point halfway between two
+// control points goes halfway between the rounded ones, at the start of a
+// contour too.
+func TestSnapOutline(t *testing.T) {
+	const scale = 0.3 / 64
+	// The curves go through (2.5, -2.5), halfway between their control points,
+	// and through (4.5, -1), which is not. A line and a contour without curves.
+	from := goFont.GlyphOutline{Segments: append(polygons([]float32{2.5, -2.5}).Segments[:1:1],
+		append([]ot.Segment{quad(4, -4, 4.5, -1), quad(1, -1, 2.5, -2.5)}, polygons([]float32{1, 2, 3, 4}).Segments...)...)}
+	// 4 is 1.2 of 1/64 pixel, 1 is 0.3. Halfway is 0.75 in the font but 0 here.
+	want := goFont.GlyphOutline{Segments: append(polygons([]float32{0, 0}).Segments[:1:1],
+		append([]ot.Segment{quad(1, -1, 1, 0), quad(0, 0, 0, 0)}, polygons([]float32{0, 1, 1, 1}).Segments...)...)}
+	before := slices.Clone(from.Segments)
+	got, toPixels := snapOutline(from, scale)
+	if toPixels != 1.0/64 || !slices.Equal(got.Segments, want.Segments) {
+		t.Errorf("got %v at scale %v\nwant %v", got.Segments, toPixels, want.Segments)
+	}
+	if !slices.Equal(from.Segments, before) {
+		t.Error("the font's outline changed")
+	}
 }
