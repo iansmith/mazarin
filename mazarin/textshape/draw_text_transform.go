@@ -43,6 +43,8 @@ func newGlyphMatrix(m Matrix) glyphMatrix {
 		if math.Abs(m.XX-m.YY) < matrixEpsilon {
 			gm.yy = gm.xx
 		}
+	} else if math.Abs(m.XX) < matrixEpsilon && math.Abs(m.YY) < matrixEpsilon {
+		gm.xx, gm.yy = 0, 0
 	}
 	return gm
 }
@@ -61,6 +63,12 @@ var identityGlyphMatrix = glyphMatrix{xx: 1, yy: 1}
 
 // isAxisAligned reports whether m only scales (or mirrors) along the axes.
 func (m glyphMatrix) isAxisAligned() bool { return m.xy == 0 && m.yx == 0 }
+
+// isQuarterTurn reports whether m turns the glyph a quarter turn, whatever its
+// scale along each axis and mirrored or not. Skia hints such a glyph as it
+// does an upright one (isAxisAligned, src/ports/SkTypeface_fontations.cpp:113-116,
+// 327-331 @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
+func (m glyphMatrix) isQuarterTurn() bool { return m.xx == 0 && m.yy == 0 }
 
 // glyphRaster splits the 2×2 of m, for glyphs of the font of, into the
 // pixels per em to rasterize at and the matrix left to apply to the
@@ -285,9 +293,16 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 // pen (DrMin*, DrMax*, Width, Height); Advance is not set.
 //
 // Under an axis-aligned m the vertical extent is grid-fitted as in
-// RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY). Any
-// other m gets no grid-fitting, as FreeType does not hint a rotated or
-// skewed outline: both mask origins are floored.
+// RenderGlyph (the exact top edge on mask row 0, a rounded DrMinY), and under
+// a quarter turn the horizontal one is: the top edge of the glyph is on a
+// whole pixel. A quarter turn with a different scale along each axis is fitted
+// alike, at the size the glyph has across its line on the device; the scale
+// along the line only stretches it, as in Skia, which hints at that size
+// (SkScalerContextRec::computeMatrices with PreMatrixScale::kVertical,
+// src/core/SkScalerContext.cpp:1060-1065, 1092-1093 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b). Any other m gets no
+// grid-fitting, as Skia does not hint a rotated or skewed outline: both mask
+// origins are floored.
 func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m glyphMatrix) (*GlyphInfo, []byte) {
 	outline, ok := glyphOutline(face, gid)
 	if !ok {
@@ -309,9 +324,21 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 		}
 	}
 
+	// shift moves the outline to put the top edge of a glyph under a quarter
+	// turn, its right edge here or its left one, on a whole pixel.
+	var shift float32
+	if m.isQuarterTurn() {
+		top := maxX
+		if m.xy > 0 {
+			top = minX
+		}
+		shift = float32(math.Round(float64(top))) - top
+	}
+
 	// Pixel bounds, with 1px of trailing padding for anti-aliasing.
-	pixMinX := int(math.Floor(float64(minX)))
-	w := int(math.Ceil(float64(maxX))) + 1 - pixMinX
+	pixMinX := int(math.Floor(float64(minX + shift)))
+	offX := float32(pixMinX) - shift
+	w := int(math.Ceil(float64(maxX+shift))) + 1 - pixMinX
 	pixMinY := int(math.Floor(float64(minY)))
 	offY := float32(pixMinY)
 	h := int(math.Ceil(float64(maxY))) + 1 - pixMinY
@@ -325,7 +352,6 @@ func renderGlyphTransformed(face *goFont.Face, gid goFont.GID, scale float32, m 
 	}
 
 	r := vector.NewRasterizer(w, h)
-	offX := float32(pixMinX)
 	at := func(p ot.SegmentPoint) (float32, float32) {
 		x, y := pt(p)
 		return x - offX, y - offY
