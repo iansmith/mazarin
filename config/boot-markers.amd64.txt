@@ -25,19 +25,22 @@
 #     another process`: xfertest prints `[filetest] SKIP` for both, because
 #     they start a child process and the amd64 kernel cannot (MAZ-157).
 #
-# As of 2026-12-24 an amd64 boot grades as failed, for two reasons that are
+# As of 2026-12-24 an amd64 boot grades as failed, for three reasons that are
 # kernel gaps and not faults of the tests. The list below is what a good boot
 # must print, so it stays as it is until they are fixed:
 #
 #   - forkexectest's three fork/exec stages print `FAIL ... fork/exec
 #     /forkexecchild.elf: function not implemented` (process clone is ENOSYS
-#     on amd64, MAZ-157). Its last two stages print SKIP for
-#     the same reason.
+#     on amd64, MAZ-157). Its last two stages print SKIP for the same reason.
 #   - `[fpregs] FAIL preempt` and `[fpregs] FAIL syscall`: a thread gets its
 #     MXCSR back with the inexact flag (bit 5) set by other code. The x86_64
 #     kernel saves X0..X15 for a thread and not MXCSR. Found when xfertest
 #     was first run on x86_64 (MAZ-277); `[fpregs] PASS all cases` is then
 #     missing too.
+#   - Two crash lines, `F:00007FFD00000000@...` and `!F:0000700000000000@...`,
+#     which `[sigtest] si_code` causes on purpose (MAZ-231). The kernel dumps
+#     every user page fault that it cannot resolve, also when the program has
+#     a handler for it. ARM64 does not.
 #
 # How long to boot: under TCG xfertest's last line came 180 to 210 s after
 # QEMU started (measured 2026-12-24 on a Linux host with five boots at once).
