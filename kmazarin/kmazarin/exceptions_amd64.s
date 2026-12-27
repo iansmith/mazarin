@@ -626,9 +626,8 @@ syscall_g_setup:
 	// GMP diagnostic dump). DX = g0; AX/DX are dead (the dispatch reloads
 	// its args from the frame below). NOTE: does NOT cover the GC-STW
 	// mcache-mid-flush window where p!=0 — that is MAZ-140. amd64 reaches
-	// here only for a syscall from userspace (the only path that
-	// borrows g0; kernel INT-0x80 keeps its own g), so this guard scopes to
-	// the user-syscall borrow exactly.
+	// here only for a syscall that borrows g0: from userspace, or by SYSCALL.
+	// Kernel INT-0x80 keeps its own g.
 	MOVQ	48(DX), AX		// m = g0.m
 	MOVQ	208(AX), AX		// p = m.p
 	TESTQ	AX, AX
@@ -2196,7 +2195,7 @@ lc_kernel_tls:
 	WRMSR
 	FLD(R12, ThreadContext_TLSG, DX)
 	TESTQ	DX, DX
-	JZ	skip_fsbase_and_tls	// a new thread; it stores its g itself
+	JZ	skip_fsbase_and_tls	// no g was saved
 	MOVQ	DX, -8(BX)
 skip_fsbase_and_tls:
 

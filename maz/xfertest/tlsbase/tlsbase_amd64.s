@@ -27,6 +27,8 @@ TEXT ·Switch(SB), NOSPLIT, $0-48
 	// Find the thread's own FS_BASE; the kernel has no ARCH_GET_FS. g lives in
 	// m.tls[0], and FS_BASE is the address of the word after it. m.curg is equal
 	// to g too, so look for the word that changes with FS:-8.
+	// Change it to 0 and not to anything else: the runtime's signal handler
+	// ignores a preemption signal that arrives while g is 0.
 	LOAD_TLSG_AX
 	MOVQ	AX, DX			// DX = g
 	MOVQ	48(DX), BX		// BX = g.m
@@ -35,7 +37,7 @@ TEXT ·Switch(SB), NOSPLIT, $0-48
 find:
 	CMPQ	(BX), DX
 	JNE	next
-	LEAQ	1(DX), AX
+	XORL	AX, AX
 	STORE_AX_TLSG
 	MOVQ	(BX), CX
 	MOVQ	DX, AX
