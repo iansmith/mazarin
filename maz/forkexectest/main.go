@@ -24,6 +24,9 @@
 //	Stage 4 (DoD 4): clean failure — wait4 with no child returns ECHILD, no hang.
 //	Stage 5 (MAZ-228): children that exit inside a signal handler, one after
 //	                 the other; each must still receive its signal.
+//	Stage 6 (MAZ-231): children that give the kernel a signal frame, handler or
+//	                 signal stack it cannot use. The kernel must kill each of
+//	                 them, and nothing else.
 //
 // Every step that waits for a child (Start, Wait, Output, wait4) runs under a
 // time limit (maz/internal/teststage). A child exit that is never reported
@@ -63,6 +66,9 @@ const (
 	// quitExit is the status the Go runtime exits with on SIGQUIT.
 	quitExit = 2
 
+	// killedExit is the status of a child that the kernel killed with SIGSEGV.
+	killedExit = 128 + 11
+
 	// childLimit is the limit of one step that starts a child or waits for
 	// one. Measured under software emulation (TCG, five boots at once, with
 	// xfertest's stages running beside it): 4 to 10 s to start one child and
@@ -86,8 +92,10 @@ func main() {
 	ok = stages.Run("clean failure", noChildLimit, stageCleanFailure) && ok
 	if canStart {
 		ok = stageExitInHandler() && ok
+		ok = stageSignalKills() && ok
 	} else {
 		stages.Say("SKIP exit in handler: no child can be started")
+		stages.Say("SKIP signal kills: no child can be started")
 	}
 
 	if ok {
@@ -289,6 +297,52 @@ func stageExitInHandler() bool {
 	}
 	stages.Say(fmt.Sprintf("PASS exit in handler: %d children", quitChildren))
 	return true
+}
+
+// signalKillCases are forkexecchild's --signal cases.
+// "no-fp-record" is for ARM64; take it out for x86_64 when a child can start there.
+var signalKillCases = [...]string{"bad-pc", "no-frame", "bad-handler", "no-fp-record", "lost-stack-fault", "lost-stack-tgkill"}
+
+// stageSignalKills starts one child for each case and expects the kernel to kill
+// it. The children run at the same time, because starting one takes long. The
+// limit is per child, as in stageConcurrent.
+func stageSignalKills() bool {
+	var cmds [len(signalKillCases)]*exec.Cmd
+	ok := true
+	for i, name := range signalKillCases {
+		if !stages.Run("signal kills: start of "+name, childLimit, func(st *teststage.Stage) bool {
+			cmd := exec.Command(childPath, "--signal", name)
+			wireStdio(cmd)
+			if err := cmd.Start(); err != nil {
+				st.Say(fmt.Sprintf("FAIL signal kills: %s: %v", name, err))
+				return false
+			}
+			cmds[i] = cmd
+			return true
+		}) {
+			ok = false
+		}
+	}
+	for i, name := range signalKillCases {
+		if cmds[i] == nil {
+			continue
+		}
+		if !stages.Run("signal kills: "+name, childLimit, func(st *teststage.Stage) bool {
+			err := cmds[i].Wait()
+			code, _, exited := exitInfo(cmds[i], err)
+			if !exited || code != killedExit {
+				st.Say(fmt.Sprintf("FAIL signal kills: %s: status=%d want=%d (72: it went on) err=%v", name, code, killedExit, err))
+				return false
+			}
+			return true
+		}) {
+			ok = false
+		}
+	}
+	if ok {
+		stages.Say(fmt.Sprintf("PASS signal kills: %d children", len(signalKillCases)))
+	}
+	return ok
 }
 
 // exitInfo extracts (exitCode, pid, ok) from a finished exec.Cmd. ok is false

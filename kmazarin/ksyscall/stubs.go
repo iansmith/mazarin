@@ -6,6 +6,7 @@ import (
 	"mazzy/kmazarin/kmem"
 	"mazzy/kmazarin/ktime"
 	"mazzy/kmazarin/proc"
+	"mazzy/kmazarin/usermode"
 	"mazzy/shared/constants"
 	"sync/atomic"
 	_ "unsafe" // for go:linkname
@@ -42,12 +43,9 @@ func isValidUserAddr(addr uint64) bool {
 		return true // Kernel context - any non-NULL address is valid
 	}
 
-	// For userspace (shepherd) threads, reject kernel addresses
-	// Kernel addresses have the upper 16 bits set (TTBR1 space)
-	if (addr & 0xFFFF000000000000) != 0 {
-		return false
-	}
-	return true
+	// For userspace (shepherd) threads, reject kernel addresses. On x86_64
+	// some of them are low (see usermode.Range).
+	return usermode.Range(addr, 1)
 }
 
 // ============================================================================
@@ -404,12 +402,12 @@ func SyscallGetitimer(_, _, _, _, _, _ uint64) int64 {
 	return 0
 }
 
-// SyscallTkill sends a signal to a thread (deprecated in favor of tgkill).
-// Forward to tgkill implementation.
+// SyscallTkill sends a signal to a thread (deprecated in favor of tgkill): it is
+// tgkill for the caller's own process.
 //
 //go:nosplit
-func SyscallTkill(_, _, _, _, _, _ uint64) int64 {
-	return 0 // Success
+func SyscallTkill(tid, sig, _, _, _, _ uint64) int64 {
+	return SyscallTgkill(uint64(GetThreadPID(GetCurrentThread())), tid, sig, 0, 0, 0)
 }
 
 // ============================================================================

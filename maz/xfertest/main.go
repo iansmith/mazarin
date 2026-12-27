@@ -188,6 +188,10 @@ func runSmokeTests() bool {
 	// runs early so that a hang in a later stage cannot hide it.
 	ok = testFPRegs() && ok
 
+	// --- MAZ-231 stage: signal frames and signal system calls. Prints one
+	// [sigtest] PASS/FAIL line per case.
+	ok = testSignals() && ok
+
 	// --- MAZ-287 stage (x86_64): a program moves its thread-local area.
 	// Prints a [tlstest] PASS/FAIL line.
 	ok = testTLSBase() && ok

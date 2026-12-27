@@ -186,12 +186,20 @@ func getThreadPIDForKsyscall(threadPtr uintptr) int16 {
 }
 
 //go:linkname restoreFromSignalFrameForKsyscall mazzy/kmazarin/ksyscall.RestoreFromSignalFrame
-//go:nosplit
-func restoreFromSignalFrameForKsyscall(threadPtr uintptr) {
+func restoreFromSignalFrameForKsyscall(threadPtr uintptr) bool {
 	t := (*Thread)(unsafe.Pointer(threadPtr))
-	RestoreFromSignalFrame(t)
+	if !RestoreFromSignalFrame(t) {
+		return false
+	}
 	t.InSignalHandler = 0
 	t.SigreturnPending = 1
+	return true
+}
+
+//go:linkname inSignalHandlerForKsyscall mazzy/kmazarin/ksyscall.InSignalHandler
+//go:nosplit
+func inSignalHandlerForKsyscall(threadPtr uintptr) bool {
+	return (*Thread)(unsafe.Pointer(threadPtr)).InSignalHandler != 0
 }
 
 //go:linkname wakeThreadForSignalForKsyscall mazzy/kmazarin/ksyscall.WakeThreadForSignal

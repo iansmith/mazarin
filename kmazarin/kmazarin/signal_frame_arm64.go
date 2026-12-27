@@ -3,8 +3,8 @@
 package main
 
 import (
-	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/usermode"
 )
 
 // ARM64 signal frame layout constants.
@@ -62,20 +62,21 @@ const (
 // The signal frame is in userspace memory, so all writes go through the kernel
 // linear map (VA→PA walk + KernelVAOffset).
 //
+// It returns false when the program gave the kernel a signal stack or a handler
+// that cannot be used. The caller must then end the program; the thread's
+// Context is unchanged.
+//
 //go:nosplit
-func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
-	// Determine signal stack to use
+func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) bool {
 	signalSP := thread.SignalSP
-	if signalSP == 0 {
-		klog.Errf("[signal] ERROR: no signal stack for TID=%d\n", thread.TID)
-		return
-	}
-
 	l0PA := thread.PageTableL0PA
 
 	// Allocate space on signal stack (grows downward)
 	frameSP := signalSP - uint64(arm64SignalFrameSize)
 	frameSP &= ^uint64(0xF) // 16-byte align
+	if !signalStackHolds(thread, frameSP) || !usermode.PC(action.Handler) {
+		return false
+	}
 
 	// NOTE: Signal stack pages must already be backed by physical memory.
 	// The sigaltstack runtime overlay pre-touches the top 2 pages to trigger
@@ -85,8 +86,12 @@ func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
 	siginfoAddr := frameSP
 	uctxAddr := frameSP + uint64(arm64SiginfoSize)
 
-	// Zero the entire frame through kernel mapping
-	kmem.ZeroUserMemoryWithL0(uintptr(frameSP), uintptr(arm64SignalFrameSize), l0PA)
+	// Zero the entire frame through kernel mapping. This fails if a page of
+	// it is not there. The writes below are to the same pages, so they cannot
+	// fail.
+	if !kmem.ZeroUserMemoryWithL0(uintptr(frameSP), uintptr(arm64SignalFrameSize), l0PA) {
+		return false
+	}
 
 	// --- Populate siginfo ---
 	siPtr := uintptr(siginfoAddr)
@@ -156,40 +161,39 @@ func BuildSignalFrame(thread *Thread, signum int, action *SignalAction) {
 	// R29 (FP) = 0 for clean frame
 	thread.Context.X[29] = 0
 	// SPSR remains unchanged (same EL, same interrupt state)
+	return true
 }
 
-// RestoreFromSignalFrame reads the ucontext from the signal frame and
-// copies register values back into the thread's Context.
+// RestoreFromSignalFrame copies the registers in the signal frame back into the
+// thread's Context. The program can have changed them, so what it may not have
+// is left out: the code goes on in user mode with interrupts on.
 //
-//go:nosplit
-func RestoreFromSignalFrame(t *Thread) {
+// It returns false when the program cannot go on: the frame cannot be read, its
+// PC is not a user address, or it has no FP/SIMD record. Context is then a mix
+// of old and new.
+func RestoreFromSignalFrame(t *Thread) bool {
 	ucPtr := uintptr(t.SignalUctxAddr)
 	if ucPtr == 0 {
-		return
+		return false
 	}
 
 	l0PA := t.PageTableL0PA
-
-	// Restore GPRs from ucontext.uc_mcontext.regs[0..30]
-	for i := 0; i < 31; i++ {
-		val, ok := kmem.ReadUserUint64WithL0(ucPtr+ucMcontextRegs+uintptr(i)*8, l0PA)
-		if ok {
-			t.Context.X[i] = val
-		}
+	ok := true
+	word := func(off uintptr) uint64 {
+		v, read := kmem.ReadUserUint64WithL0(ucPtr+off, l0PA)
+		ok = ok && read
+		return v
 	}
-	if val, ok := kmem.ReadUserUint64WithL0(ucPtr+ucMcontextSP, l0PA); ok {
-		t.Context.SP = val
+	for i := range t.Context.X {
+		t.Context.X[i] = word(ucMcontextRegs + uintptr(i)*8)
 	}
-	if val, ok := kmem.ReadUserUint64WithL0(ucPtr+ucMcontextPC, l0PA); ok {
-		t.Context.ELR = val
-	}
-	if val, ok := kmem.ReadUserUint64WithL0(ucPtr+ucMcontextPstate, l0PA); ok {
-		t.Context.SPSR = val
-	}
-
-	restoreFPSIMDFromSignalFrame(t, ucPtr+ucReserved, l0PA)
+	t.Context.SP = word(ucMcontextSP)
+	t.Context.ELR = word(ucMcontextPC)
+	t.Context.SPSR = usermode.PSTATE(word(ucMcontextPstate))
 
 	t.SignalUctxAddr = 0 // Consumed
+	return ok && usermode.PC(t.Context.ELR) &&
+		restoreFPSIMDFromSignalFrame(t, ucPtr+ucReserved, l0PA)
 }
 
 // restoreFPSIMDFromSignalFrame finds the fpsimd_context record in the
@@ -200,27 +204,21 @@ func RestoreFromSignalFrame(t *Thread) {
 // multiple of 16, is smaller than a header or runs past the area, or at a
 // word that cannot be read.
 //
-// When there is no fpsimd_context record of the right size, the thread's FP/SIMD
-// state is NOT restored: the thread goes on with what Context holds, which is
-// what its registers were when it was last switched out or when the signal
-// was delivered, whichever came later. That is logged, since a frame the kernel
-// built always has the record and only a handler that overwrote it can remove
-// it. Linux kills the process with SIGSEGV in that case; the kernel has no
-// path yet that ends a process from inside rt_sigreturn.
-//
-//go:nosplit
-func restoreFPSIMDFromSignalFrame(t *Thread, resPtr uintptr, l0PA uintptr) {
+// It returns false when there is no readable fpsimd_context record of the right
+// size. A frame the kernel built always has it, so a handler overwrote it.
+// Linux kills the program then too.
+func restoreFPSIMDFromSignalFrame(t *Thread, resPtr uintptr, l0PA uintptr) bool {
 	for off := uintptr(0); off+sigRecordHeaderLen <= ucReservedSize; {
 		head, ok := kmem.ReadUserUint64WithL0(resPtr+off, l0PA)
 		if !ok {
-			break
+			return false
 		}
 		magic, size := uint32(head), uintptr(head>>32)
 		if magic == 0 && size == 0 {
-			break // terminator
+			return false // terminator
 		}
 		if size < sigRecordHeaderLen || size%16 != 0 || off+size > ucReservedSize {
-			break
+			return false
 		}
 		if magic != fpsimdMagic || size != fpsimdSize {
 			off += size
@@ -228,16 +226,20 @@ func restoreFPSIMDFromSignalFrame(t *Thread, resPtr uintptr, l0PA uintptr) {
 		}
 		rec := resPtr + off
 		// fpsr and fpcr are the two halves of one 64-bit word.
-		if ctl, ok := kmem.ReadUserUint64WithL0(rec+fpsimdFPSROffset, l0PA); ok {
-			t.Context.FPSR = ctl & 0xFFFFFFFF
-			t.Context.FPCR = ctl >> 32
+		ctl, ok := kmem.ReadUserUint64WithL0(rec+fpsimdFPSROffset, l0PA)
+		if !ok {
+			return false
 		}
+		t.Context.FPSR = ctl & 0xFFFFFFFF
+		t.Context.FPCR = ctl >> 32
 		for i := range t.Context.V {
-			if val, ok := kmem.ReadUserUint64WithL0(rec+fpsimdVOffset+uintptr(i)*8, l0PA); ok {
-				t.Context.V[i] = val
+			val, ok := kmem.ReadUserUint64WithL0(rec+fpsimdVOffset+uintptr(i)*8, l0PA)
+			if !ok {
+				return false
 			}
+			t.Context.V[i] = val
 		}
-		return
+		return true
 	}
-	klog.Errf("[signal] ERROR: rt_sigreturn TID=%d: no fpsimd_context record in the signal frame; FP/SIMD state not restored\n", t.TID)
+	return false
 }

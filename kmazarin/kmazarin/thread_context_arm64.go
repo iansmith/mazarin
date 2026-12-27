@@ -2,7 +2,10 @@
 
 package main
 
-import "mazzy/kmazarin/serial"
+import (
+	"mazzy/kmazarin/serial"
+	"mazzy/kmazarin/usermode"
+)
 
 // ThreadContext holds saved CPU state for a thread (ARM64).
 type ThreadContext struct {
@@ -70,6 +73,12 @@ func (ctx *ThreadContext) GetProcessorState() uint64 { return ctx.SPSR }
 //
 //go:nosplit
 func (ctx *ThreadContext) SetProcessorState(v uint64) { ctx.SPSR = v }
+
+// IsUserMode says whether the saved state is that of user code. A thread that
+// was parked inside a system call has kernel state.
+//
+//go:nosplit
+func (ctx *ThreadContext) IsUserMode() bool { return usermode.IsUserPSTATE(ctx.SPSR) }
 
 // FixIRQEnabled clears DAIF.I (bit 7) in saved SPSR to enable interrupts.
 //

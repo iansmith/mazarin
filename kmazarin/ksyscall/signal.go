@@ -1,14 +1,61 @@
 package ksyscall
 
 import (
+	"mazzy/kmazarin/klog"
 	"mazzy/kmazarin/kmem"
+	"mazzy/kmazarin/proc"
+	"mazzy/kmazarin/usermode"
+	"runtime"
+	"unsafe"
 )
 
 // Signal constants matching Linux definitions.
 const (
 	sigNSIG      = 65 // Linux signal count (1-64 + sentinel)
-	ssDisable    = 2
+	sigSEGV      = 11
 )
+
+// structWords is the size in words of the largest struct below.
+const structWords = 4
+
+// readStruct copies n words from addr. For a program the whole struct must be
+// in its own memory. The kernel's Go runtime makes these calls too, with
+// kernel addresses, on stacks where only the nosplit way is safe.
+//
+//go:nosplit
+func readStruct(dst *[structWords]uint64, addr, n uint64) bool {
+	if proc.CurrentShepherd() != nil {
+		return addr != 0 && usermode.Range(addr, n*8) &&
+			kmem.CopyFromUser((*[structWords * 8]byte)(unsafe.Pointer(dst))[:], uintptr(addr), int(n*8))
+	}
+	for i := uint64(0); i < n && i < structWords; i++ {
+		v, ok := kmem.ReadUserUint64(uintptr(addr + i*8))
+		if !ok {
+			return false
+		}
+		dst[i] = v
+	}
+	return true
+}
+
+// writeStruct is readStruct the other way.
+//
+//go:nosplit
+func writeStruct(addr uint64, src *[structWords]uint64, n uint64) bool {
+	if n > structWords {
+		return false
+	}
+	if proc.CurrentShepherd() != nil {
+		return addr != 0 && usermode.Range(addr, n*8) &&
+			kmem.CopyToUser(uintptr(addr), (*[structWords * 8]byte)(unsafe.Pointer(src))[:n*8])
+	}
+	for i := uint64(0); i < n; i++ {
+		if !kmem.WriteUserUint64(uintptr(addr+i*8), src[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 // signalAction mirrors main.SignalAction for use in ksyscall.
 // Layout matches Go runtime's sigactiont struct.
@@ -41,27 +88,22 @@ func SyscallRtSigaction(signum, actPtr, oactPtr, sigsetsize, _, _ uint64) int64 
 		return -22 // EINVAL
 	}
 
-	// If oactPtr is non-nil, copy the old action to it.
+	// Read the new action before the old one is written: they may be the same
+	// memory. Nothing changes if either cannot be used.
+	var act, old [structWords]uint64
+	if actPtr != 0 && !readStruct(&act, actPtr, 4) {
+		return -14 // EFAULT
+	}
 	if oactPtr != 0 {
-		oldAction := GetSignalAction(sig)
-		addr := uintptr(oactPtr)
-		kmem.WriteUserUint64(addr, oldAction.Handler)
-		kmem.WriteUserUint64(addr+8, oldAction.Flags)
-		kmem.WriteUserUint64(addr+16, oldAction.Restorer)
-		kmem.WriteUserUint64(addr+24, oldAction.Mask)
+		o := GetSignalAction(sig)
+		old = [structWords]uint64{o.Handler, o.Flags, o.Restorer, o.Mask}
+		if !writeStruct(oactPtr, &old, 4) {
+			return -14 // EFAULT
+		}
 	}
-
-	// If actPtr is non-nil, install the new action.
 	if actPtr != 0 {
-		addr := uintptr(actPtr)
-		handler, _ := kmem.ReadUserUint64(addr)
-		flags, _ := kmem.ReadUserUint64(addr + 8)
-		restorer, _ := kmem.ReadUserUint64(addr + 16)
-		mask, _ := kmem.ReadUserUint64(addr + 24)
-
-		SetSignalAction(sig, handler, flags, restorer, mask)
+		SetSignalAction(sig, act[0], act[1], act[2], act[3])
 	}
-
 	return 0
 }
 
@@ -83,54 +125,64 @@ func SyscallSigaltstack(newPtr, oldPtr, _, _, _, _ uint64) int64 {
 		return 0 // No thread context, ignore
 	}
 
+	var ss, old [structWords]uint64
+	if newPtr != 0 && !readStruct(&ss, newPtr, 3) {
+		return -14 // EFAULT
+	}
+
 	// Return current state if oldPtr is non-nil.
 	if oldPtr != 0 {
 		base, _, size := GetThreadSignalStack(tPtr)
-		addr := uintptr(oldPtr)
-		if base != 0 {
-			kmem.WriteUserUint64(addr, base)      // ss_sp
-			kmem.WriteUserUint32(addr+8, 0)       // ss_flags (active)
-			kmem.WriteUserUint64(addr+16, size)    // ss_size
-		} else {
-			kmem.WriteUserUint64(addr, 0)                    // ss_sp
-			kmem.WriteUserUint32(addr+8, uint32(ssDisable))  // SS_DISABLE
-			kmem.WriteUserUint64(addr+16, 0)                 // ss_size
+		flags := uint64(0)
+		if base == 0 {
+			flags = usermode.SSDisable
+		} else if InSignalHandler(tPtr) {
+			flags = usermode.SSOnStack
+		}
+		old = [structWords]uint64{base, flags, size}
+		if !writeStruct(oldPtr, &old, 3) {
+			return -14 // EFAULT
 		}
 	}
+	if newPtr == 0 {
+		return 0
+	}
 
-	// Install new signal stack if newPtr is non-nil.
-	if newPtr != 0 {
-		addr := uintptr(newPtr)
-		sp, _ := kmem.ReadUserUint64(addr)
-		flagsVal, _ := kmem.ReadUserUint32(addr + 8)
-		size, _ := kmem.ReadUserUint64(addr + 16)
-
-		if flagsVal == uint32(ssDisable) {
-			SetThreadSignalStack(tPtr, 0, 0, 0)
-		} else {
-			// Pre-fault the top 2 pages of the signal stack BEFORE installing
-			// it on the thread. BuildSignalFrame writes the signal frame at
-			// the top of this stack from nosplit kernel context where the
-			// nosplit budget is too tight for demand-paging allocation. If
-			// pre-fault fails the stack is bad — return EFAULT here and
-			// leave the thread's prior altstack untouched so later signal
-			// delivery doesn't try to use the rejected stack.
-			l0PA := uintptr(kmem.ReadCurrentL0PA())
-			if l0PA != 0 && size > 0 {
-				top := uintptr(sp + uint64(size) - 1)
-				if _, ok := kmem.EnsureUserPageMappedWithL0(top, l0PA); !ok {
-					return -14 // EFAULT
-				}
-				if size > 4096 {
-					if _, ok := kmem.EnsureUserPageMappedWithL0(top-4096, l0PA); !ok {
-						return -14 // EFAULT
-					}
-				}
+	// Install new signal stack.
+	sp, flags, size := ss[0], uint32(ss[1]), ss[2]
+	if proc.CurrentShepherd() != nil {
+		if InSignalHandler(tPtr) {
+			return -1 // EPERM: the stack is in use
+		}
+		min := uint64(usermode.MinStackAMD64)
+		if runtime.GOARCH == "arm64" {
+			min = usermode.MinStackARM64
+		}
+		if e := usermode.CheckStack(sp, size, flags, min); e != 0 {
+			return e
+		}
+	}
+	if flags&usermode.SSDisable != 0 {
+		SetThreadSignalStack(tPtr, 0, 0, 0)
+		return 0
+	}
+	if proc.CurrentShepherd() != nil {
+		// Pre-fault the top of the signal stack BEFORE installing it on the
+		// thread. BuildSignalFrame writes the signal frame there from nosplit
+		// kernel context where the nosplit budget is too tight for
+		// demand-paging allocation. A frame is less than two pages, so it is in
+		// at most three. If pre-fault fails the stack is bad — return EFAULT
+		// here and leave the thread's prior altstack untouched so later signal
+		// delivery doesn't try to use the rejected stack.
+		l0PA := uintptr(kmem.ReadCurrentL0PA())
+		last := (sp + size - 1) &^ 4095
+		for i := uint64(0); i < 3 && last-i*4096 >= sp&^4095; i++ {
+			if _, ok := kmem.EnsureUserPageMappedWithL0(uintptr(last-i*4096), l0PA); !ok {
+				return -14 // EFAULT
 			}
-			SetThreadSignalStack(tPtr, sp, sp+uint64(size), uint64(size))
 		}
 	}
-
+	SetThreadSignalStack(tPtr, sp, sp+size, size)
 	return 0
 }
 
@@ -193,16 +245,26 @@ func SyscallTgkill(tgid, tid, sig, _, _, _ uint64) int64 {
 //
 // The return value is ignored — the thread resumes at the pre-signal PC.
 //
+// Only programs return from a signal: the kernel's own threads get none. A
+// program whose frame cannot be used ends with SIGSEGV, as on Linux.
+//
 //go:nosplit
 func SyscallRtSigreturn(_, _, _, _, _, _ uint64) int64 {
 	tPtr := GetCurrentThread()
-	if tPtr == 0 {
+	if tPtr == 0 || proc.CurrentShepherd() == nil {
 		return -22 // EINVAL
 	}
+	return sigreturnImpl(tPtr)
+}
 
-	// RestoreFromSignalFrame reads ucontext, copies regs to thread.Context,
-	// clears InSignalHandler, and sets SigreturnPending = 1.
-	RestoreFromSignalFrame(tPtr)
-
-	return 0
+// sigreturnImpl is the non-nosplit body of SyscallRtSigreturn, like
+// exitGroupImpl.
+//
+//go:noinline
+func sigreturnImpl(tPtr uintptr) int64 {
+	if RestoreFromSignalFrame(tPtr) {
+		return 0
+	}
+	klog.Criticalf("", "[signal] rt_sigreturn with a frame that cannot be used\n")
+	return exitGroupImpl(128 + sigSEGV)
 }

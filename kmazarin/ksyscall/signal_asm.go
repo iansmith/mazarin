@@ -45,10 +45,15 @@ func SetThreadSignalStack(threadPtr uintptr, base, sp, size uint64)
 func GetThreadPID(threadPtr uintptr) int16
 
 // RestoreFromSignalFrame restores registers from signal frame ucontext,
-// clears InSignalHandler, and sets SigreturnPending flag.
+// clears InSignalHandler, and sets SigreturnPending flag. If it returns false
+// it has done neither, and the program must be ended.
 // Provided by main.restoreFromSignalFrameForKsyscall.
+func RestoreFromSignalFrame(threadPtr uintptr) bool
+
+// InSignalHandler says whether the thread is running a signal handler.
+// Provided by main.inSignalHandlerForKsyscall.
 //go:nosplit
-func RestoreFromSignalFrame(threadPtr uintptr)
+func InSignalHandler(threadPtr uintptr) bool
 
 // WakeThreadForSignal moves a blocked thread (futex/sleep/softIRQ) to the
 // ready queue so that pending signals are delivered at the next context switch.

@@ -1,10 +1,11 @@
 package main
 
-// mapExceptionToSignal maps an x86_64 exception vector number to a Linux signal.
+// mapExceptionToSignal maps an x86_64 exception to a Linux signal. The vector
+// is in the low 8 bits of excInfo; above it is the error code of a page fault.
 //
 //go:nosplit
-func mapExceptionToSignal(vector uint64) int {
-	switch vector {
+func mapExceptionToSignal(excInfo uint64) int {
+	switch excInfo & 0xFF {
 	case 0: // #DE - Divide Error
 		return _SIGFPE
 	case 6: // #UD - Invalid Opcode
@@ -30,13 +31,15 @@ func mapExceptionToSignal(vector uint64) int {
 	}
 }
 
-// mapExceptionToSICode maps an x86_64 exception vector to a Linux si_code.
-// For SIGSEGV page faults, defaults to SEGV_MAPERR (we don't have the
-// page fault error code here to distinguish present vs not-present).
+// mapExceptionToSICode maps an x86_64 exception to a Linux si_code. Bit 0 of a
+// page fault's error code is set when there is a page, but not for this access.
 //
 //go:nosplit
-func mapExceptionToSICode(signum int, vector uint64) int32 {
+func mapExceptionToSICode(signum int, excInfo uint64) int32 {
 	if signum == _SIGSEGV {
+		if excInfo&0xFF == 14 && excInfo>>8&1 != 0 {
+			return _SEGV_ACCERR
+		}
 		return _SEGV_MAPERR
 	}
 	return 1

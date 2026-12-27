@@ -1933,22 +1933,9 @@ func CloneThread(sf *SchedulerFunc, stack, returnAddr, spsr, mp, gp, fn uint64) 
 		}
 	}
 
-	// Capture gsignal stack bounds for signal delivery.
-	// Path: m → m.gsignal → gsignal.stack.hi / gsignal.stack.lo
-	if t.MPtr != 0 {
-		mPtr := uintptr(t.MPtr)
-		gsignalVal, ok := kmem.ReadUserUint64(mPtr + kirq.PreemptMGsignalOffset)
-		gsignalPtr := uintptr(gsignalVal)
-		if ok && gsignalPtr != 0 {
-			stackHiVal, ok1 := kmem.ReadUserUint64(gsignalPtr + kirq.PreemptStackHiOffset)
-			stackLoVal, ok2 := kmem.ReadUserUint64(gsignalPtr + kirq.PreemptStackLoOffset)
-			if ok1 && ok2 {
-				t.SignalSP = stackHiVal // Stack grows down
-				t.SignalStackBase = stackLoVal
-				t.SignalStackSize = stackHiVal - stackLoVal
-			}
-		}
-	}
+	// The thread has no signal stack until it calls sigaltstack. The kernel
+	// used to find Go's here, by following pointers from mp. A program chooses
+	// mp, so they could lead into kernel memory (MAZ-231).
 
 	// Set HomeCPU to current CPU for cache locality.
 	// Cloned threads will prefer to run on the CPU that created them.
@@ -3681,9 +3668,6 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 
 	frame := (*[40]uint64)(unsafe.Pointer(uintptr(framePtr)))
 
-	// Save current thread's context from exception frame
-	SaveContextFromFrame(uintptr(framePtr))
-
 	// DEBUG: detect kernel-address PC saved for a userspace thread.
 	// This would mean preemption happened while the thread was inside
 	// a syscall handler, which svcDepth should have prevented.
@@ -3704,6 +3688,11 @@ func checkThreadPreemptionImpl(sf *SchedulerFunc, framePtr uint64) uint64 {
 		sf.EnableAndRestoreDAIF(savedDAIF)
 		return 0
 	}
+
+	// Save current thread's context from exception frame. Not before the check
+	// above: the context of a thread that is not Running is already saved, and
+	// may already be set up for a signal handler (MAZ-282).
+	SaveContextFromFrame(uintptr(framePtr))
 
 	oldThread.State = ThreadReady
 

@@ -295,6 +295,8 @@ yield_kernel_tls:
 yield_skip_tls:
 
 	// Check for corrupted RIP
+	CMPQ	ThreadContext_CS(R12), $0x08
+	JNE	yr_rip_ok		// user code may be anywhere
 	FLD(R12, ThreadContext_RIP, AX)
 	CMPQ	AX, $0x100000
 	JAE	yr_rip_ok

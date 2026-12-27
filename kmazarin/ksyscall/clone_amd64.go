@@ -2,7 +2,11 @@
 
 package ksyscall
 
-import "mazzy/shared/linuxabi"
+import (
+	"mazzy/kmazarin/proc"
+	"mazzy/kmazarin/usermode"
+	"mazzy/shared/linuxabi"
+)
 
 // CLONE_SETTLS tells the kernel to set the child's FS_BASE from the newtls parameter.
 // Without this, the child inherits the parent's FS_BASE and corrupts the parent's TLS
@@ -45,6 +49,9 @@ func SyscallClone(flags, stack, ptid, ctid, tls, _ uint64) int64 {
 	// clone.abi0 passes &m.tls[1] here. Without this, the child writes its
 	// g pointer to FS:-8 using the PARENT's FS_BASE, corrupting the parent's TLS.
 	if flags&cloneSETTLS != 0 && tls != 0 {
+		if proc.CurrentShepherd() != nil && tls >= usermode.End {
+			return -1 // EPERM. Loading an address that is not canonical faults.
+		}
 		SetSyscallCloneTLS(tls)
 	}
 
@@ -55,7 +62,8 @@ func SyscallClone(flags, stack, ptid, ctid, tls, _ uint64) int64 {
 	tid := CloneThread(stack, returnAddr, spsr, mp, gp, fn)
 
 	if tid < 0 {
-		return -1 // EAGAIN - no free thread slots
+		SetSyscallCloneTLS(0) // not for the next clone
+		return -1             // EAGAIN - no free thread slots
 	}
 
 	// Return TID to parent

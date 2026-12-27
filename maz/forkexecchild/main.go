@@ -1,6 +1,6 @@
 // forkexecchild is the trivial child binary for the MAZ-114 fork+exec+wait4
 // acceptance smoke. It is fork+exec'd by /forkexectest.elf (the parent) and
-// exercised in five scenarios, and by xfertest; its only job is to behave like a real Linux
+// exercised in six scenarios, and by xfertest; its only job is to behave like a real Linux
 // child so the parent can observe the round trip via wait4.
 //
 // Built as a FULL ELF (the net.elf / fs.elf shape), NOT a .maz plugin: the
@@ -31,6 +31,10 @@
 //	    xfertest's [filetest] stage (MAZ-260), as is the next one.
 //	forkexecchild --wait-size <path>
 //	    wait for a byte on stdin, then exit with the size stat reports.
+//
+//	forkexecchild --signal <case>
+//	    do something for which the kernel must kill the process with SIGSEGV
+//	    (MAZ-231, see signal.go). Exit 72 when it did not.
 //
 // argv parsing is deliberately hand-rolled (no flag package) to keep the child
 // minimal and its syscall surface tiny — every syscall it makes is one the
@@ -99,6 +103,9 @@ func main() {
 			os.Exit(71)
 		}
 		os.Exit(int(fi.Size()))
+	}
+	if args[1] == "--signal" && len(args) == 3 {
+		os.Exit(runSignalCase(args[2]))
 	}
 	if args[1] == "--quit" {
 		for start := time.Now(); time.Since(start) < quitLimit; time.Sleep(time.Millisecond) {
