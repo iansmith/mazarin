@@ -2317,7 +2317,7 @@ func MapExistingUserPageWithL0(userVA, pa uintptr, elfFlags uint32, l0PA uintptr
 
 // ReleaseKernelPage clears the PTE for a kernel VA (heap page) and returns
 // the physical address that was mapped, or 0 if not mapped.
-// The caller must free the returned PA via ReleasePageByPA.
+// The caller must free the returned PA via ReleaseKernelHeapFrame.
 // This is used by madvise(MADV_DONTNEED/MADV_FREE) to return kernel heap
 // pages to the physical frame allocator.
 //

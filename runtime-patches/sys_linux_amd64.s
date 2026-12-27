@@ -30,6 +30,7 @@
 #define SYS_sched_yield  24
 #define SYS_gettid       186
 #define SYS_clone        56
+#define SYS_madvise      28
 
 // kmazarinUART - write a byte to COM1 via port I/O
 // func kmazarinUART(c byte)
@@ -389,8 +390,33 @@ TEXT runtime·sysMunmap(SB),NOSPLIT,$0
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$16-16
 	RET
 
-// madvise - stub, return 0
+// madvise - give heap pages back, as on ARM64. The runtime then takes them for
+// zeroed and does not clear them before it allocates them again, so this must
+// not report success without doing it (MAZ-284). Before SetSyscallReady it
+// clears the memory instead. Other advice, about huge pages, needs no action.
 TEXT runtime·madvise(SB),NOSPLIT,$0
+	MOVQ	addr+0(FP), DI
+	MOVQ	n+8(FP), SI
+	MOVL	advice+16(FP), DX
+	CMPL	DX, $4			// MADV_DONTNEED
+	JE	madvise_release
+	CMPL	DX, $8			// MADV_FREE
+	JNE	madvise_done
+madvise_release:
+	MOVL	runtime·kmazarinSyscallReady(SB), AX
+	TESTL	AX, AX
+	JZ	madvise_early
+	MOVL	$SYS_madvise, AX
+	INT	$0x80
+	MOVL	AX, ret+24(FP)
+	RET
+madvise_early:
+	MOVQ	SI, CX
+	SHRQ	$3, CX			// whole pages, so a multiple of 8
+	XORL	AX, AX
+	CLD
+	REP;	STOSQ
+madvise_done:
 	MOVL	$0, ret+24(FP)
 	RET
 

@@ -485,8 +485,8 @@ func topHalfTabletHandler() {
 // ============================================================================
 
 var (
-	epochStatusChan = make(chan struct{}, 1) // Epoch status request from timer top-half
-	pageAuditChan   = make(chan struct{}, 1) // Page audit request from timer top-half (~30s)
+	epochStatusChan = make(chan struct{}, 1) // Epoch status request, sent by relayReportRequests
+	pageAuditChan   = make(chan struct{}, 1) // Page audit request, sent by relayReportRequests
 )
 
 // SetupUartSoftIRQ records the UART IRQ number so NonTimerIRQTopHalf
@@ -499,18 +499,10 @@ func SetupUartSoftIRQ(irqNum uint32) {
 // Epoch Status Bottom Half
 // ============================================================================
 
-// epochStatusBottomHalf runs printEpochStatus in safe Go context.
-// Bridged from ProcessDeadlinesTopHalf via epochStatusChan every ~10s.
-// Deduplicates by comparing epochStatusCounter against a local copy,
-// so multiple channel wakeups between prints produce only one output.
+// epochStatusBottomHalf runs printEpochStatus on a goroutine, once per request
+// that relayReportRequests passes on.
 func epochStatusBottomHalf() {
-	var lastSeen uint64
 	for range epochStatusChan {
-		cur := atomic.LoadUint64(&epochStatusCounter)
-		if cur == lastSeen {
-			continue
-		}
-		lastSeen = cur
 		printEpochStatus()
 	}
 }
@@ -520,7 +512,7 @@ func epochStatusBottomHalf() {
 // ============================================================================
 
 // pageAuditBottomHalf calls kmem.LogPageAudit in safe Go context.
-// Bridged from processDeadlinesPostLock via pageAuditChan every ~30s.
+// processDeadlinesPostLock asks for it every ~30s, through relayReportRequests.
 // It also logs the page totals (kmem.LogMemoryStats) on the same cadence.
 func pageAuditBottomHalf() {
 	for range pageAuditChan {

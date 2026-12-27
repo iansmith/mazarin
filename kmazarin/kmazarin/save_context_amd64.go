@@ -93,8 +93,8 @@ func gLooksValid(v uint64) bool {
 // branch writes into Context.TLSG (and that load_context_and_iretq later restores
 // into TLS-g). Returns (effG, true) only for a kernel-mode frame (CS==kernelCS)
 // once kmazarinG0Addr is established; (0, false) for framePtr==0, a user-mode
-// frame, or pre-init. gspUnsafeKernelResume (MAZ-143) and g0PreemptHoldsMLocks
-// (MAZ-147) use it; SaveContextFromFrame has its own copy of the same choice. SAFETY: dereferences only the exception frame (always mapped) — never
+// frame, or pre-init. gspUnsafeKernelResume (MAZ-143) uses it;
+// SaveContextFromFrame has its own copy of the same choice. SAFETY: dereferences only the exception frame (always mapped) — never
 // the captured g.
 //
 //go:nosplit

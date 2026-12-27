@@ -659,3 +659,95 @@ var (
 func GetKGPCounters() (seen, notWanted, unsafe_, injected uint64) {
 	return atomic.Load64(&kgpSignalSeen), atomic.Load64(&kgpNotWanted), atomic.Load64(&kgpUnsafe), atomic.Load64(&kgpInjected)
 }
+
+// The answers of KernelSwitchRefusal. The kernel prints them as numbers in its
+// status report, and kmazarin/kirq/switch_refusal_test.go checks them.
+const (
+	kernelSwitchOK          = 0
+	kernelSwitchLocks       = 1 // m.locks != 0
+	kernelSwitchMallocing   = 2 // in the allocator, or preemption is switched off
+	kernelSwitchNoGoroutine = 3 // m0 has no goroutine that is running
+	kernelSwitchOtherStack  = 4 // on g0 or gsignal
+	kernelSwitchNoP         = 5 // m0 has no P, or the P is stopped
+	kernelSwitchUnknownCode = 6
+	kernelSwitchUnsafePoint = 7 // the compiler marked it, a write barrier for example
+	kernelSwitchAssembly    = 8
+	kernelSwitchRuntimeCode = 9
+)
+
+// KernelSwitchRefusal reports whether the kernel may switch from thread 0,
+// interrupted at pc and sp, to another thread: 0 if it may, else the reason
+// why not.
+//
+// A user thread's system calls and faults run on m0 and m0's P. They may
+// allocate, store pointers and take runtime locks. That is only correct if
+// thread 0 was not interrupted in the middle of such work itself. wbBufFlush1
+// is an example: it sets p.wbBuf.next to 0 for the time of the flush, and a
+// write barrier that runs meanwhile gets address 0 for its slots (MAZ-284).
+//
+// The conditions are those of isAsyncSafePoint, without the ones that concern
+// scanning the stack or injecting a call: a thread switch does neither, it
+// saves and restores every register. The caller passes the interrupted state
+// because getg() is always m0's g0 here. sp decides whether the goroutine or
+// g0 was running. The g in the interrupted registers cannot decide it: on
+// amd64 it is stale for a moment after systemstack.
+//
+// Called with interrupts masked, on the exception stack. It takes no lock and
+// allocates nothing.
+//
+//go:linkname KernelSwitchRefusal
+func KernelSwitchRefusal(pc, sp uintptr) uint32 {
+	mp := &m0
+	// First, because the table lookups below raise and lower the locks of
+	// the current M, which is m0 too.
+	if mp.locks != 0 {
+		return kernelSwitchLocks
+	}
+	if mp.mallocing != 0 || mp.preemptoff != "" {
+		return kernelSwitchMallocing
+	}
+	gp := mp.curg
+	if gp == nil || readgstatus(gp)&^_Gscan != _Grunning {
+		return kernelSwitchNoGoroutine
+	}
+	if sp < gp.stack.lo || sp >= gp.stack.hi {
+		return kernelSwitchOtherStack
+	}
+	if mp.p == 0 || mp.p.ptr().status != _Prunning {
+		return kernelSwitchNoP
+	}
+	f := findfunc(pc)
+	if !f.valid() {
+		return kernelSwitchUnknownCode
+	}
+	u, uf := newInlineUnwinder(f, pc)
+	name := u.srcFunc(uf).name()
+	switch name {
+	case "main.WaitForInterrupt", "main.EnableIRQs", "mazzy/kmazarin/ksync.RestoreIRQs":
+		// The assembly functions, or a wrapper that the compiler made. An
+		// interrupt that arrived while interrupts were masked is taken in the
+		// last two, and an idle thread 0 waits in the first. Neither the
+		// runtime nor a write barrier calls them. Refusing them would delay
+		// almost every wake of an idle machine to the next tick.
+		return kernelSwitchOK
+	}
+	if f.flag&abi.FuncFlagAsm != 0 {
+		return kernelSwitchAssembly
+	}
+	if stringslite.HasPrefix(name, "runtime.") ||
+		stringslite.HasPrefix(name, "internal/runtime/") ||
+		stringslite.HasPrefix(name, "reflect.") ||
+		// sync.Pool holds a mutex of its own for a moment with m.locks 0.
+		// A system call that logs takes it too, and cannot wait on g0.
+		stringslite.HasPrefix(name, "sync.") ||
+		stringslite.HasPrefix(name, "sync/atomic.") ||
+		stringslite.HasPrefix(name, "internal/sync.") {
+		return kernelSwitchRuntimeCode
+	}
+	// Also true of a nosplit function, except at its calls, so this comes after
+	// the exceptions above.
+	if pcdatavalue1(f, abi.PCDATA_UnsafePoint, pc, false) == abi.UnsafePointUnsafe {
+		return kernelSwitchUnsafePoint
+	}
+	return kernelSwitchOK
+}

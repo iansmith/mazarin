@@ -141,7 +141,7 @@ func runGSPGuardSelfTest() {
 // kernel g0 (kmazarinG0Addr) but whose saved RSP (frame[19]) is OUTSIDE g0's stack.
 // Faithfully checkpointing and later restoring that (g,SP) resumes a prologue with
 // SP < g0.stackguard0 → `morestack on g0`. checkThreadPreemptionImpl calls this
-// FIRST and skips the switch when it returns true, deferring preemption ~one tick;
+// before it saves anything and skips the switch when it returns true, deferring preemption ~one tick;
 // the thread clears the 1-instruction window on resume, so there is no livelock.
 //
 // Why this IS the morestack-on-g0 root, and why it is amd64-only: amd64 keeps g in
