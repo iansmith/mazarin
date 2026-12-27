@@ -33,18 +33,23 @@ type glyphMatrix struct {
 	xx, yx, xy, yy float32
 }
 
+// glyphMatrixOf returns the 2×2 of m as it is.
+func glyphMatrixOf(m Matrix) glyphMatrix {
+	return glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
+}
+
 // newGlyphMatrix returns the 2×2 of m without the rounding noise of a
 // composed matrix (matrixEpsilon): scale(s) rotate(360deg) is the glyph
 // matrix of scale(s), and takes the same route to the same pixels. A turn is a
 // quarter turn when its 2×2 is one in 1024ths, as Skia rounds it (relaxed).
 func newGlyphMatrix(m Matrix) glyphMatrix {
-	gm := glyphMatrix{xx: float32(m.XX), yx: float32(m.YX), xy: float32(m.XY), yy: float32(m.YY)}
+	gm := glyphMatrixOf(m)
 	if m.isAxisAligned() {
 		gm.xy, gm.yx = 0, 0
 		if math.Abs(m.XX-m.YY) < matrixEpsilon {
 			gm.yy = gm.xx
 		}
-	} else if r := m.relaxed(); r.XX == 0 && r.YY == 0 {
+	} else if glyphMatrixOf(m.relaxed()).isQuarterTurn() {
 		gm.xx, gm.yy = 0, 0
 	}
 	return gm
@@ -69,7 +74,9 @@ func (m glyphMatrix) isAxisAligned() bool { return m.xy == 0 && m.yx == 0 }
 // scale along each axis and mirrored or not. Skia hints such a glyph as it
 // does an upright one (isAxisAligned, src/ports/SkTypeface_fontations.cpp:113-116,
 // 327-331 @ skia 0426edc17189413179d678b2cb18ba27d97a364b).
-func (m glyphMatrix) isQuarterTurn() bool { return m.xx == 0 && m.yy == 0 }
+func (m glyphMatrix) isQuarterTurn() bool {
+	return m.xx == 0 && m.yy == 0 && m.xy != 0 && m.yx != 0
+}
 
 // glyphRaster splits the 2×2 of m, for glyphs of the font of, into the
 // pixels per em to rasterize at and the matrix left to apply to the
@@ -290,24 +297,35 @@ func (dc *DrawContextImpl) fillGlyphOutline(of *openedFont, gid uint32, x, y flo
 }
 
 // fitAcrossLine returns the grid-fitting of an outline from lo to hi across its
-// line, in pixels from the baseline: a stretch of the part on each side of the
-// baseline that puts its edge on a whole pixel. The baseline stays, so the
-// glyphs of a line keep a common one. It stands for the hinting of the font,
-// which aligns the baseline and the edges alike. An outline too thin to reach
-// a whole pixel on either side is not fitted, as nothing would be left of it.
+// line, in pixels from the baseline: a stretch that puts both edges on whole
+// pixels, at least one apart. It stands for the hinting of the font. The
+// baseline stays, so the glyphs of a line keep a common one: the outline is
+// stretched on each side of it by itself. One wholly on one side, as a hyphen,
+// is stretched from its edge nearest to the baseline.
+//
+// Each glyph is fitted by itself, so the overshoot of a round letter can round
+// to a pixel more than the flat edge of its neighbour does.
 func fitAcrossLine(lo, hi float32) func(float32) float32 {
 	fitLo, fitHi := float32(math.Round(float64(lo))), float32(math.Round(float64(hi)))
-	if fitLo == 0 && fitHi == 0 {
-		return func(v float32) float32 { return v }
+	if fitLo == fitHi {
+		// The pixel is on the side with more of the outline.
+		if -lo > hi {
+			fitLo--
+		} else {
+			fitHi++
+		}
 	}
+	// The point the outline is stretched from, and its place.
+	fixed, fitFixed := min(max(lo, 0), hi), min(max(fitLo, 0), fitHi)
+	// Dividing first keeps the edges exactly on their pixels.
 	return func(v float32) float32 {
 		switch {
-		case v < 0:
-			return v * fitLo / lo
-		case v > 0:
-			return v * fitHi / hi
+		case v < fixed:
+			return fitFixed - (fixed-v)/(fixed-lo)*(fitFixed-fitLo)
+		case v > fixed:
+			return fitFixed + (v-fixed)/(hi-fixed)*(fitHi-fitFixed)
 		}
-		return v
+		return fitFixed
 	}
 }
 
