@@ -232,6 +232,15 @@ func TestAliasedMaskFollowsSkia(t *testing.T) {
 	}
 }
 
+// glyphUnder returns the glyph for ch in a font of the given size, as text under
+// m is drawn with.
+func glyphUnder(face *goFont.Face, size int32, m Matrix, ch rune) *transformedGlyph {
+	of := &openedFont{face: face, size: size}
+	gid, _ := face.NominalGlyph(ch)
+	pixelsPerEm, gm := of.glyphRaster(m)
+	return new(HarfBuzzTextLayout).transformedGlyph(of, pixelsPerEm, uint32(gid), gm)
+}
+
 // TestAliasedMaskIsChromes: glyphs of 16px text under matrix(.96, .28, -.28, .96)
 // as Chrome 159 (feb46ee808abee961e9321277b70b55697d3f8ad) paints them on Linux
 // with --enable-blink-features=NoFontAntialiasing. It does not hint them, so
@@ -292,11 +301,9 @@ func TestAliasedMaskIsChromes(t *testing.T) {
 		},
 	}
 	defer SetFontAntiAlias(false)()
-	dc := newTextTestContext(t, 1, 1)
-	of := dc.tl.openedFont(openTestFont(t, dc, testFontLatin, 16))
+	face := loadTestFace(t, testFontLatin).fonts[0].face
 	for ch, want := range chrome {
-		gid, _ := of.face.NominalGlyph(ch)
-		g := dc.tl.transformedGlyph(of, 16, uint32(gid), glyphMatrix{xx: 0.96, yx: 0.28, xy: -0.28, yy: 0.96})
+		g := glyphUnder(face, 16, Matrix{XX: 0.96, YX: 0.28, XY: -0.28, YY: 0.96}, ch)
 		if got := trimmed(maskRows(g.alpha, int(g.info.Width))); !slices.Equal(got, trimmed(want)) {
 			t.Errorf("%c: got\n%s\nwant\n%s", ch, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
@@ -334,12 +341,6 @@ func trimmed(rows []string) []string {
 func TestAliasedMaskOfScaledText(t *testing.T) {
 	defer SetFontAntiAlias(false)()
 	face := loadTestFace(t, testFontLatin).fonts[0].face
-	mask := func(size int32, m Matrix, ch rune) *transformedGlyph {
-		of := &openedFont{face: face, size: size}
-		gid, _ := face.NominalGlyph(ch)
-		pixelsPerEm, gm := of.glyphRaster(m)
-		return new(HarfBuzzTextLayout).transformedGlyph(of, pixelsPerEm, uint32(gid), gm)
-	}
 	for _, tc := range []struct {
 		name string
 		m    Matrix
@@ -352,10 +353,41 @@ func TestAliasedMaskOfScaledText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			scaled := Matrix{XX: 8 * tc.m.XX, YX: 8 * tc.m.YX, XY: 8 * tc.m.XY, YY: 8 * tc.m.YY}
 			for _, ch := range "agO" {
-				got, want := mask(16, scaled, ch), mask(128, tc.m, ch)
+				got, want := glyphUnder(face, 16, scaled, ch), glyphUnder(face, 128, tc.m, ch)
 				if got.info != want.info || !bytes.Equal(got.alpha, want.alpha) {
 					t.Errorf("%c: 16px scaled by 8 is not as 128px: %+v, want %+v", ch, got.info, want.info)
 				}
+			}
+		})
+	}
+}
+
+// TestAliasedTextUnderRelaxedMatrix: Skia keys and draws glyphs by the matrix in
+// 1024ths (sk_relax, src/core/SkScalerContext.cpp:1167, 1227-1235 @ skia
+// 0426edc17189413179d678b2cb18ba27d97a364b), for a plain scale too, so matrices
+// that are the same in 1024ths draw the same pixels.
+func TestAliasedTextUnderRelaxedMatrix(t *testing.T) {
+	defer SetFontAntiAlias(false)()
+	draw := func(m Matrix) []uint8 {
+		dc := newTextTestContext(t, 700, 60)
+		fontID := openTestFont(t, dc, testFontLatin, 18)
+		dc.MultiplyMatrix(m.XX, m.YX, m.XY, m.YY, 0, 0)
+		// Glyph by glyph at half pixels of the device, which the pen rounds.
+		for i, ch := range "abcdefghkmnopqrsuvwxyzABCDEGOQRS" {
+			dc.DrawText(string(ch), fontID, (float64(20*i)+10.5)/m.XX, 40/m.YY)
+		}
+		return bytes.Clone(dc.im.Pix)
+	}
+	for _, tc := range []struct {
+		name string
+		m    Matrix
+	}{
+		{"a scale between two 1024ths", Matrix{XX: 1.1, YY: 1.1}},
+		{"a turn of less than half a 1024th", Matrix{XX: 1.5, YX: -0.0003, XY: 0.0003, YY: 1.5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !bytes.Equal(draw(tc.m), draw(tc.m.relaxed())) {
+				t.Error("not the pixels of the matrix in 1024ths")
 			}
 		})
 	}
