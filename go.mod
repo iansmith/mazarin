@@ -119,7 +119,7 @@ require (
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-getter v1.8.6 // indirect
 	github.com/hashicorp/go-version v1.8.0 // indirect
-	github.com/iansmith/catherine v0.0.0-20261227151609-41eef19e88d9 // indirect
+	github.com/iansmith/catherine v0.0.0-20261227180726-b5ce30986898 // indirect
 	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
@@ -188,7 +188,7 @@ replace louis14 => /Users/iansmith/louis14
 // louis14 needs goja with fixes and names it in a replace, which holds only
 // for the module that is built: keep this line the same as the one in
 // louis14's go.mod.
-replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227170315-140774745c74
+replace github.com/dop251/goja => github.com/iansmith/goja v0.0.0-20261227183720-b76d516f847f
 
 // Tool directives - these can be run with "go tool <name>"
 tool (
