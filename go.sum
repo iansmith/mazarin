@@ -227,8 +227,8 @@ github.com/hashicorp/go-version v1.8.0 h1:KAkNb1HAiZd1ukkxDFGmokVZe1Xy9HG6NUp+bP
 github.com/hashicorp/go-version v1.8.0/go.mod h1:fltr4n8CU8Ke44wwGCBoEymUuxUHl09ZGVZPK5anwXA=
 github.com/hexops/gotextdiff v1.0.3 h1:gitA9+qJrrTCsiCl7+kh75nPqQt1cx4ZkudSTLoUqJM=
 github.com/hexops/gotextdiff v1.0.3/go.mod h1:pSWU5MAI3yDq+fZBTazCSJysOMbxWL1BSow5/V2vxeg=
-github.com/iansmith/catherine v0.0.0-20261227151609-41eef19e88d9 h1:whzPeFs/hK3zInQgJyoYeKmEuz2/SIryXa/jPpPB5Bc=
-github.com/iansmith/catherine v0.0.0-20261227151609-41eef19e88d9/go.mod h1:lJIXE8Hhhmp3K2uSZUhiD3hISeRC26nL24BqujGJpGI=
+github.com/iansmith/catherine v0.0.0-20261227180726-b5ce30986898 h1:SWsjLipw6LCiP/zamZzmgc5GXmQwsvdwCMxI0r9uw1E=
+github.com/iansmith/catherine v0.0.0-20261227180726-b5ce30986898/go.mod h1:Ms5PBvbj34ZC6b7guJFz+nx44rqjuPtLWnTL4/ViY1Y=
 github.com/iansmith/goja v0.0.0-20261227170315-140774745c74 h1:mWtVDzTqxNjB48IzFqKmcuoOI4Sn9kBUp1O3smPQaao=
 github.com/iansmith/goja v0.0.0-20261227170315-140774745c74/go.mod h1:+PIj8dk1BsKknvn0Uy/0wk6cWYgIYTAr31KnwR5N190=
 github.com/joho/godotenv v1.5.1 h1:7eLL/+HRGLY0ldzfGMeQkb7vMd0as4CfYvUVzLqw0N0=
